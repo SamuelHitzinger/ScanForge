@@ -1,0 +1,73 @@
+# ScanForge — accurate 3D scans of objects with your iPhone
+
+Native iOS app (Swift/SwiftUI, iOS 18+) for **LiDAR iPhones/iPads** (iPhone 12 Pro or newer Pro).
+
+1. **Find object** (optional): say or type what to scan ("the blue mug"), or tap it, or let it
+   pick the object resting on the table nearest the centre. On-device Vision segmentation +
+   speech; it highlights the object and guides you to centre it.
+2. **Capture**: Apple Object Capture (guided, LiDAR-assisted, photos with depth + gravity),
+   multiple passes, optional flip for the underside. The table is excluded by the object box.
+3. **Build**: on-device photogrammetry → textured **USDZ** + **OBJ**.
+4. **Download**: USDZ, OBJ (zip), **STL / PLY in millimetres** (verified after writing), share
+   sheet / Files app (all projects are also visible in Files → On My iPhone → ScanForge).
+5. **Maximum accuracy**: *Export for PC* produces a RealityScan-ready zip (full-res JPEGs per
+   pass, optional `*.jpg.mask.png` masks, manifest, README). Reconstruct on a Windows PC.
+
+Why this design: see [`docs/PLAN.md`](docs/PLAN.md). In short, published studies put phone-LiDAR
+meshes at about 1–3 cm error, while photogrammetry reaches sub-cm. So photogrammetry is the core
+and LiDAR supplies scale and robustness. The iPhone can only build Apple's `.reduced` detail
+level, so full detail comes from the PC route.
+
+## Building it from Windows (no Mac needed)
+
+iOS apps must be compiled with Xcode on macOS. Two options:
+
+### A. GitHub Actions (free) + Sideloadly
+1. Push this folder to a GitHub repository (private is fine).
+2. The workflow `.github/workflows/build.yml` runs on a macOS runner and runs XcodeGen, then
+   `xcodebuild`. It uploads **ScanForge-unsigned.ipa** as an artifact (Actions → run → Artifacts).
+3. On Windows, install **iTunes from apple.com** (not the Microsoft Store version) and **Sideloadly**.
+4. Connect the iPhone, drag the IPA into Sideloadly, and sign in with your Apple ID. The free
+   account signature lasts 7 days; re-sideload after that.
+5. On the iPhone, open Settings → General → VPN & Device Management and trust your Apple ID.
+   On iOS 16+ also enable Settings → Privacy & Security → Developer Mode.
+
+### B. Any Mac with Xcode 16+ (or 26)
+```
+brew install xcodegen
+xcodegen generate
+open ScanForge.xcodeproj   # set your Team under Signing, run on the iPhone
+```
+
+Object Capture does not run in the Simulator. Use a real LiDAR device.
+
+## Using it well
+- Matte, textured, rigid objects; diffuse light; walk slowly; 2–3 heights; flip if rigid.
+- For a trustworthy size: place a ruler nearby. Check 2–3 dimensions with calipers.
+- STL is geometry-only, in mm, Z-up. Inspect it in your slicer before printing.
+
+## Project layout
+```
+project.yml                  XcodeGen spec (bundle id com.scanforge.app, iOS 18)
+ScanForge/App                entry point
+ScanForge/Models             project model + on-disk store (Documents/Projects/<id>)
+ScanForge/Find               Find-object step: Vision instance masks, prompt matcher, speech
+ScanForge/Capture            ObjectCaptureSession wrapper + UI
+ScanForge/Reconstruct        PhotogrammetrySession (USDZ + OBJ, .reduced)
+ScanForge/Export             STL/PLY writer (mm, verified), PC export zip, thumbnails
+ScanForge/Views              library, new scan, flow, detail/export, tips
+docs/                        research-driven plan and its revisions
+```
+
+## Status / limitations
+- Written on Windows without a compiler, so **the first CI build is the first compile**.
+  Expect possible small fixes.
+- Not yet tested on a device. Camera handoff, thermal behaviour and export fidelity need a
+  real-phone test before relying on it.
+- Prompt matching is heuristic (Vision labels + word embeddings + colour). It says when it's
+  unsure and always lets you tap. Object Capture's own box is what actually defines the scan.
+
+## Roadmap (deferred on purpose)
+Custom masks fed into on-device reconstruction, Apple Foundation Models prompt parsing (iOS 26),
+open-vocabulary Core ML detector (e.g. EdgeSAM / YOLOE), mask review UI, GLB export,
+Gaussian-splat preview.

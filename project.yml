@@ -1,0 +1,39 @@
+name: ScanForge
+options:
+  bundleIdPrefix: com.scanforge
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    ENABLE_PREVIEWS: YES
+targets:
+  ScanForge:
+    type: application
+    platform: iOS
+    sources:
+      - path: ScanForge
+    info:
+      path: ScanForge/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: ScanForge
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIRequiredDeviceCapabilities: [arkit, arm64]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSCameraUsageDescription: ScanForge uses the camera and LiDAR to capture the object you want to turn into a 3D model.
+        NSMicrophoneUsageDescription: ScanForge listens to your spoken prompt (e.g. "the mug") to pick the object to scan.
+        NSSpeechRecognitionUsageDescription: Your spoken prompt is transcribed on-device to pick the object to scan.
+        NSPhotoLibraryAddUsageDescription: ScanForge can save renders of your models to Photos.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.scanforge.app
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
