@@ -63,6 +63,23 @@ final class CaptureModel {
                 self.tracking = value
             }
         })
+        // The update streams only deliver *changes*, and on device (iOS 26) the switch to
+        // `.ready` was never delivered, leaving the UI stuck on "Starting…". Also read the
+        // session's current values a few times per second; this is cheap and can't miss.
+        observers.append(Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let current = self.session else { return }
+                self.sync(from: current)
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        })
+    }
+
+    private func sync(from session: ObjectCaptureSession) {
+        if session.state != state { state = session.state }
+        if session.feedback != feedback { feedback = session.feedback }
+        if session.numberOfShotsTaken != shotsTaken { shotsTaken = session.numberOfShotsTaken }
+        if session.userCompletedScanPass != passCompleted { passCompleted = session.userCompletedScanPass }
     }
 
     // MARK: - Actions
