@@ -6,3 +6,7 @@ Payload/
 .DS_Store
 xcuserdata/
 dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.log

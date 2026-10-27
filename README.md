@@ -1,5 +1,21 @@
 # ScanForge — accurate 3D scans of objects with your iPhone
 
+ScanForge has two parts:
+
+- **ScanForge Web + PC server** (no app install). Open a web page on the iPhone, say or type
+  what to scan ("the blue mug"), take photos or a video, and your Windows PC (NVIDIA GPU) does
+  the rest:
+  - AI isolation of that object (Grounding DINO + SAM 2.1, made consistent across all photos with 3D geometry)
+  - full-detail photogrammetry (COLMAP + OpenMVS)
+  - real-world scale from the printable ScanForge scale sheet
+  - a textured model to view in AR or download (GLB, OBJ, STL in mm, PLY)
+
+  See [`server/README.md`](server/README.md) and [`docs/WEB-PLAN.md`](docs/WEB-PLAN.md).
+- **Native iOS app** (below). It uses LiDAR with Apple Object Capture, and "Send to my PC" pushes
+  its capture to the same server, where the iPhone's motion tracking supplies metric scale.
+
+## Native iOS app
+
 Native iOS app (Swift/SwiftUI, iOS 18+) for **LiDAR iPhones/iPads** (iPhone 12 Pro or newer Pro).
 
 1. **Find object** (optional): say or type what to scan ("the blue mug"), or tap it, or let it

@@ -1,0 +1,380 @@
+"""HTTP API + web app. Run with ``python -m scanforge_server`` (see __main__.py)."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Body, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .config import settings
+from .jobs import STAGE_NAMES, STAGES, JobStore, Worker
+
+store = JobStore()
+worker = Worker(store)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    worker.resume_pending()
+    yield
+
+
+app = FastAPI(title="ScanForge", version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
+COOKIE = "sf_token"
+OPEN_PATHS = {"/api/pair", "/api/health"}
+
+
+# ----------------------------------------------------------------------------- auth
+
+def _authorised(request: Request) -> bool:
+    token = settings.token()
+    supplied = request.cookies.get(COOKIE) or ""
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        supplied = auth[7:].strip()
+    return bool(supplied) and hmac.compare_digest(supplied, token)
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in OPEN_PATHS and not _authorised(request):
+        return JSONResponse({"detail": "Not paired. Open the pairing link from the PC once."}, status_code=401)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.post("/api/pair")
+def pair(response: Response, body: dict = Body(...)):
+    token = str(body.get("token", ""))
+    if not hmac.compare_digest(token, settings.token()):
+        time.sleep(1.0)  # slow down guessing
+        raise HTTPException(403, "Wrong pairing code")
+    response.set_cookie(COOKIE, token, max_age=3600 * 24 * 365, httponly=True, secure=True, samesite="lax")
+    return {"ok": True}
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "version": __version__}
+
+
+@app.get("/api/me")
+def me():
+    return {"paired": True, "busy": worker.current is not None}
+
+
+# ----------------------------------------------------------------------------- jobs
+
+def _job_or_404(job_id: str) -> dict:
+    try:
+        return store.get(job_id)
+    except KeyError:
+        raise HTTPException(404, "No such scan")
+
+
+def _summary(job: dict) -> dict:
+    keys = ("id", "name", "created", "status", "stage", "stage_text", "progress", "error", "input_type",
+            "prompt", "image_count", "result")
+    out = {k: job.get(k) for k in keys}
+    out["thumbnail"] = (store.dir(job["id"]) / "output" / "thumbnail.jpg").exists()
+    return out
+
+
+@app.get("/api/jobs")
+def list_jobs():
+    return [_summary(j) for j in store.list()]
+
+
+@app.post("/api/jobs")
+def create_job(body: dict = Body(...)):
+    kind = body.get("input_type", "photos")
+    if kind not in ("photos", "video", "native"):
+        raise HTTPException(400, "input_type must be photos, video or native")
+    job = store.create(str(body.get("name") or "Scan"), kind, str(body.get("prompt") or ""),
+                       str(body.get("quality") or "high"), bool(body.get("auto_confirm", False)))
+    return job
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    job = _job_or_404(job_id)
+    d = store.dir(job_id)
+    extra = {"stages": [{"name": n, "label": label} for n, _, label in STAGES]}
+    kf = d / "seg" / "keyframes.json"
+    if kf.exists():
+        extra["keyframes"] = json.loads(kf.read_text(encoding="utf-8"))
+    rep = d / "output" / "report.json"
+    if rep.exists():
+        extra["report"] = json.loads(rep.read_text(encoding="utf-8"))
+    thumbs = d / "seg" / "thumbs"
+    extra["mask_thumbs"] = sorted(p.name for p in thumbs.glob("*.jpg")) if thumbs.exists() else []
+    mr = d / "seg" / "masks_report.json"
+    if mr.exists():
+        extra["mask_counts"] = json.loads(mr.read_text(encoding="utf-8")).get("counts")
+    job_public = {k: v for k, v in job.items() if k not in ("cache_dir",)}
+    return {**job_public, **extra, "queue_busy": worker.current not in (None, job_id)}
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(job_id: str):
+    _job_or_404(job_id)
+    worker.cancel(job_id)
+    store.delete(job_id)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    _job_or_404(job_id)
+    worker.cancel(job_id)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: str):
+    job = _job_or_404(job_id)
+    if job["status"] in ("running", "queued"):
+        raise HTTPException(409, "Already running")
+    stage = job.get("stage")
+    if stage in STAGE_NAMES and stage != "review":
+        store.reset_from(job_id, stage)
+    worker.enqueue(job_id)
+    return {"ok": True}
+
+
+# ----------------------------------------------------------------------------- uploads
+# Resumable uploads. Files are identified by a client fingerprint (SHA-256 of head + tail + size +
+# name, cheap on a phone even for big videos); every chunk carries its own SHA-256 which is
+# verified before it is stored, re-sending a chunk is harmless, and the final size is checked.
+
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _files(job: dict) -> dict:
+    return job.setdefault("files", {})
+
+
+@app.post("/api/jobs/{job_id}/files")
+def register_file(job_id: str, body: dict = Body(...)):
+    job = _job_or_404(job_id)
+    if job["status"] != "uploading":
+        raise HTTPException(409, "This scan is no longer accepting files")
+    fp = str(body.get("fingerprint", "")).lower()
+    size = int(body.get("size", -1))
+    name = Path(str(body.get("name", "file"))).name[:120]
+    if not _SHA.match(fp) or size <= 0:
+        raise HTTPException(400, "fingerprint and size are required")
+    files = _files(job)
+    for fid, f in files.items():
+        if f["fingerprint"] == fp:
+            return {"file_id": fid, "received": f["received"], "complete": f["complete"]}
+    total = sum(f["size"] for f in files.values()) + size
+    if total > settings.max_upload_bytes:
+        raise HTTPException(413, "Upload too large")
+    fid = fp[:16]
+    files[fid] = {"name": name, "size": size, "fingerprint": fp, "received": 0, "complete": False}
+    store.save(job)
+    return {"file_id": fid, "received": 0, "complete": False}
+
+
+def _part_path(job_id: str, fid: str, f: dict) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", f["name"])
+    return store.dir(job_id) / "upload" / fid / (safe + ".part")
+
+
+@app.put("/api/jobs/{job_id}/files/{fid}")
+async def upload_chunk(job_id: str, fid: str, request: Request, offset: int):
+    job = _job_or_404(job_id)
+    f = _files(job).get(fid)
+    if not f:
+        raise HTTPException(404, "Unknown file")
+    data = await request.body()
+    if len(data) > settings.chunk_bytes * 2:
+        raise HTTPException(413, "Chunk too large")
+    want = request.headers.get("x-chunk-sha256", "").lower()
+    if not _SHA.match(want) or hashlib.sha256(data).hexdigest() != want:
+        raise HTTPException(400, "Chunk checksum mismatch, please resend")
+    part = _part_path(job_id, fid, f)
+    part.parent.mkdir(parents=True, exist_ok=True)
+    current = part.stat().st_size if part.exists() else 0
+    if offset > current:
+        raise HTTPException(409, f"Expected offset {current}")
+    if offset + len(data) > f["size"]:
+        raise HTTPException(400, "Chunk exceeds file size")
+    if offset + len(data) <= current:
+        return {"received": current}  # duplicate chunk, already stored
+    with open(part, "r+b" if part.exists() else "wb") as fh:
+        fh.seek(offset)
+        fh.write(data)
+        fh.truncate(offset + len(data))
+    received = offset + len(data)
+    store.update(job_id, {"files": {**_files(store.get(job_id)), fid: {**f, "received": received}}})
+    return {"received": received}
+
+
+@app.post("/api/jobs/{job_id}/files/{fid}/complete")
+def complete_file(job_id: str, fid: str):
+    job = _job_or_404(job_id)
+    f = _files(job).get(fid)
+    if not f:
+        raise HTTPException(404, "Unknown file")
+    if f["complete"]:
+        return {"ok": True}
+    part = _part_path(job_id, fid, f)
+    if not part.exists() or part.stat().st_size != f["size"]:
+        raise HTTPException(409, "File incomplete")
+    h = hashlib.sha256()
+    with open(part, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    os.replace(part, part.with_suffix(""))
+    store.update(job_id, {"files": {**_files(store.get(job_id)),
+                                    fid: {**f, "complete": True, "received": f["size"], "sha256": h.hexdigest()}}})
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/start")
+def start_job(job_id: str):
+    job = _job_or_404(job_id)
+    files = _files(job)
+    if not files or not all(f["complete"] for f in files.values()):
+        raise HTTPException(409, "Upload not finished")
+    worker.enqueue(job_id)
+    return {"ok": True}
+
+
+# ----------------------------------------------------------------------------- review
+
+@app.post("/api/jobs/{job_id}/review")
+def review(job_id: str, body: dict = Body(...)):
+    job = _job_or_404(job_id)
+    d = store.dir(job_id)
+    action = body.get("action")
+    prompts_path = d / "seg" / "prompts.json"
+    prompts = json.loads(prompts_path.read_text(encoding="utf-8")) if prompts_path.exists() else {}
+    if action == "confirm":
+        (d / "stages").mkdir(exist_ok=True)
+        (d / "stages" / "review.done").touch()
+    elif action == "prompt":
+        text = str(body.get("prompt", ""))[:200]
+        store.update(job_id, {"prompt": text})
+        prompts = {"prompt": text}
+        store.reset_from(job_id, "keyframes")
+    elif action == "points":
+        kfs = json.loads((d / "seg" / "keyframes.json").read_text(encoding="utf-8"))["keyframes"]
+        by_name = {k["name"]: k for k in kfs}
+        from .pipeline.segment import upright_pt_to_raw
+        import numpy as np
+        out = {}
+        for name, pts in (body.get("points") or {}).items():
+            k = by_name.get(name)
+            if not k or not pts:
+                continue
+            w, h = k["raw_size"]
+            o = k["orientation"]
+            up_w, up_h = (h, w) if o in (6, 8) else (w, h)
+            raw = []
+            for nx, ny, label in pts[:12]:
+                p = upright_pt_to_raw(np.array([float(nx) * up_w, float(ny) * up_h]), o, w, h)
+                raw.append([float(p[0]), float(p[1]), 1 if label else 0])
+            out[name] = {"points": raw}
+        if not out:
+            raise HTTPException(400, "No points")
+        prompts["keyframes"] = out
+        store.reset_from(job_id, "keyframes")
+    else:
+        raise HTTPException(400, "action must be confirm, prompt or points")
+    prompts_path.parent.mkdir(parents=True, exist_ok=True)
+    prompts_path.write_text(json.dumps(prompts), encoding="utf-8")
+    worker.enqueue(job_id)
+    return {"ok": True}
+
+
+# ----------------------------------------------------------------------------- scale
+
+@app.post("/api/jobs/{job_id}/scale")
+def set_scale(job_id: str, body: dict = Body(...)):
+    """Manual scale from the viewer: a distance measured on the current model (in its output
+    units) and the real length in millimetres. Or `sheet_line_mm`: the printed 100 mm line."""
+    job = _job_or_404(job_id)
+    d = store.dir(job_id)
+    if "sheet_line_mm" in body:
+        store.update(job_id, {"sheet_factor": float(body["sheet_line_mm"]) / 100.0})
+    else:
+        rep = json.loads((d / "output" / "report.json").read_text(encoding="utf-8"))
+        T = rep["transform_model_to_output"]
+        import numpy as np
+        out_per_model = float(np.linalg.norm(np.array(T)[:3, 0]))
+        if not rep["scaled"]:
+            # unscaled output was normalised after the transform; recover the factor from bounds
+            out_per_model = float(rep.get("output_units_per_model_unit") or out_per_model)
+        measured = float(body["model_distance"])
+        real_m = float(body["real_mm"]) / 1000.0
+        if measured <= 0 or real_m <= 0:
+            raise HTTPException(400, "Distances must be positive")
+        store.update(job_id, {"manual_scale": {"meters_per_unit": real_m * out_per_model / measured}})
+    store.reset_from(job_id, "export")
+    worker.enqueue(job_id)
+    return {"ok": True}
+
+
+# ----------------------------------------------------------------------------- files
+
+def _safe_file(base: Path, name: str) -> Path:
+    p = (base / name).resolve()
+    if not str(p).startswith(str(base.resolve())) or not p.is_file():
+        raise HTTPException(404, "Not found")
+    return p
+
+
+@app.get("/api/jobs/{job_id}/review/{name}")
+def review_image(job_id: str, name: str):
+    _job_or_404(job_id)
+    return FileResponse(_safe_file(store.dir(job_id) / "seg" / "review", name), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/jobs/{job_id}/thumbs/{name}")
+def mask_thumb(job_id: str, name: str):
+    _job_or_404(job_id)
+    return FileResponse(_safe_file(store.dir(job_id) / "seg" / "thumbs", name))
+
+
+@app.get("/api/jobs/{job_id}/output/{name}")
+def output_file(job_id: str, name: str, download: int = 0):
+    job = _job_or_404(job_id)
+    p = _safe_file(store.dir(job_id) / "output", name)
+    headers = {"Cache-Control": "no-store"}
+    filename = re.sub(r"[^A-Za-z0-9_.-]", "_", job["name"]) + "_" + name if download else None
+    return FileResponse(p, headers=headers, filename=filename)
+
+
+@app.get("/api/jobs/{job_id}/log", response_class=PlainTextResponse)
+def job_log(job_id: str):
+    _job_or_404(job_id)
+    logs = sorted((store.dir(job_id) / "logs").glob("*.log"), key=lambda p: p.stat().st_mtime)
+    if not logs:
+        return ""
+    text = logs[-1].read_text(encoding="utf-8", errors="replace")
+    return f"== {logs[-1].name}\n" + text[-6000:]
+
+
+@app.get("/api/scale-sheet.pdf")
+def scale_sheet():
+    return FileResponse(settings.web_dir / "assets" / "scanforge-scale-sheet.pdf", filename="scanforge-scale-sheet.pdf")
+
+
+# ----------------------------------------------------------------------------- web app
+
+app.mount("/", StaticFiles(directory=settings.web_dir, html=True), name="web")

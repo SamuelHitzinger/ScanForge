@@ -1,0 +1,71 @@
+"""Paths, tools and settings. Everything can be overridden with environment variables."""
+from __future__ import annotations
+
+import os
+import secrets
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _env_path(name: str, default: Path) -> Path:
+    value = os.environ.get(name)
+    return Path(value) if value else default
+
+
+@dataclass
+class Settings:
+    home: Path = field(default_factory=lambda: _env_path("SCANFORGE_HOME", Path.home() / "ScanForgeServer"))
+    host: str = os.environ.get("SCANFORGE_HOST", "127.0.0.1")
+    port: int = int(os.environ.get("SCANFORGE_PORT", "8765"))
+    python: Path = Path(sys.executable)
+
+    # Limits
+    max_upload_bytes: int = 8 * 1024**3          # whole job
+    max_images: int = 300
+    max_video_seconds: int = 240
+    chunk_bytes: int = 8 * 1024 * 1024
+
+    @property
+    def data(self) -> Path:
+        return self.home / "data"
+
+    @property
+    def jobs_dir(self) -> Path:
+        return self.data / "jobs"
+
+    @property
+    def models_cache(self) -> Path:
+        return self.data / "hf-cache"
+
+    @property
+    def colmap(self) -> Path:
+        return _env_path("SCANFORGE_COLMAP", self.home / "tools" / "colmap" / "COLMAP.bat")
+
+    @property
+    def openmvs_dir(self) -> Path:
+        return _env_path("SCANFORGE_OPENMVS", self.home / "tools" / "openmvs" / "cuda")
+
+    @property
+    def ffmpeg(self) -> str:
+        return os.environ.get("SCANFORGE_FFMPEG", "ffmpeg")
+
+    @property
+    def web_dir(self) -> Path:
+        return REPO_ROOT / "web"
+
+    @property
+    def token_file(self) -> Path:
+        return self.data / "token.txt"
+
+    def token(self) -> str:
+        """Shared secret used for pairing devices. Created on first use."""
+        self.data.mkdir(parents=True, exist_ok=True)
+        if not self.token_file.exists():
+            self.token_file.write_text(secrets.token_urlsafe(24), encoding="utf-8")
+        return self.token_file.read_text(encoding="utf-8").strip()
+
+
+settings = Settings()

@@ -19,6 +19,10 @@ struct ProjectDetailView: View {
     @State private var confirmDelete = false
     @State private var confirmRescan = false
     @State private var exportTask: Task<Void, Never>?
+    @State private var pcConfig: PCServerConfig? = PCServerConfig.load()
+    @State private var showPCSetup = false
+    @State private var sentJobURL: URL?
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Group {
@@ -45,6 +49,18 @@ struct ProjectDetailView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
+        }
+        .sheet(isPresented: $showPCSetup) {
+            PCServerSetupView(config: $pcConfig)
+        }
+        .alert("Sent to your PC", isPresented: Binding(get: { sentJobURL != nil },
+                                                       set: { if !$0 { sentJobURL = nil } })) {
+            Button("Follow progress") {
+                if let sentJobURL { openURL(sentJobURL) }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your PC is building the full-detail model. You'll confirm the object and download the result in the ScanForge web app.")
         }
         .alert("Export failed", isPresented: Binding(get: { exportError != nil },
                                                      set: { if !$0 { exportError = nil } })) {
@@ -121,6 +137,17 @@ struct ProjectDetailView: View {
 
             if !paths.capturedImages().isEmpty {
                 Section {
+                    if let pcConfig {
+                        Button { sendToPC(project, paths, pcConfig) } label: {
+                            Label("Send to my PC (ScanForge server)", systemImage: "arrow.up.forward.app")
+                        }
+                        Button("Change PC connection") { showPCSetup = true }
+                            .font(.footnote)
+                    } else {
+                        Button { showPCSetup = true } label: {
+                            Label("Connect my PC (ScanForge server)…", systemImage: "link")
+                        }
+                    }
                     Toggle("Include automatic masks", isOn: $includeMasks)
                     Toggle("Include original HEIC files", isOn: $includeOriginals)
                     Button { exportForPC(project, paths) } label: {
@@ -129,7 +156,7 @@ struct ProjectDetailView: View {
                 } header: {
                     Text("Maximum accuracy")
                 } footer: {
-                    Text("The iPhone builds a simplified model (under 50k triangles). For full detail, reconstruct these photos on your PC with RealityScan (free). The zip includes a step-by-step README. Masks help when you flipped the object, but review them before use.")
+                    Text("The iPhone builds a simplified model (under 50k triangles). For full detail, send the photos to the ScanForge server on your PC: it isolates the object, reconstructs at full detail and uses the iPhone's tracking for real-world scale. Or export a zip for RealityScan.")
                 }
             }
 
@@ -195,6 +222,32 @@ struct ProjectDetailView: View {
                 await MainActor.run {
                     busyMessage = "Preparing photos for PC…\n\(message) (\(Int(fraction * 100))%)"
                 }
+            }
+        }
+    }
+
+    private func sendToPC(_ project: ScanProject, _ paths: ProjectPaths, _ config: PCServerConfig) {
+        let options = PCExporter.Options(includeMasks: false, includeOriginals: false)
+        busyMessage = "Packing photos…"
+        exportTask = Task {
+            do {
+                let zip = try await Self.runOffMain {
+                    try await PCExporter.export(project: project, paths: paths, options: options) { fraction, message in
+                        await MainActor.run { busyMessage = "Packing photos…\n\(message) (\(Int(fraction * 100))%)" }
+                    }
+                }
+                let client = PCServerClient(config: config)
+                let (_, url) = try await client.send(zip: zip, name: project.name, prompt: project.prompt) { fraction in
+                    Task { @MainActor in busyMessage = "Sending to your PC… \(Int(fraction * 100))%" }
+                }
+                try? FileManager.default.removeItem(at: zip)
+                busyMessage = nil
+                sentJobURL = url
+            } catch is CancellationError {
+                busyMessage = nil
+            } catch {
+                busyMessage = nil
+                exportError = error.localizedDescription
             }
         }
     }
