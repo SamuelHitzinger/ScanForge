@@ -155,9 +155,10 @@ def retry_job(job_id: str):
 
 
 # ----------------------------------------------------------------------------- uploads
-# Resumable uploads. Files are identified by a client fingerprint (SHA-256 of head + tail + size +
-# name, cheap on a phone even for big videos); every chunk carries its own SHA-256 which is
-# verified before it is stored, re-sending a chunk is harmless, and the final size is checked.
+# Resumable uploads. Files are identified by a client fingerprint (SHA-256 of the first and last
+# MiB plus the size; cheap on a phone even for big videos). Every chunk carries its own SHA-256
+# which is verified before it is stored; re-sending a chunk is harmless; the final size is checked
+# and the whole-file SHA-256 is recorded. All job.json edits are atomic (store.mutate).
 
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -168,29 +169,37 @@ def _files(job: dict) -> dict:
 
 @app.post("/api/jobs/{job_id}/files")
 def register_file(job_id: str, body: dict = Body(...)):
-    job = _job_or_404(job_id)
-    if job["status"] != "uploading":
-        raise HTTPException(409, "This scan is no longer accepting files")
+    _job_or_404(job_id)
     fp = str(body.get("fingerprint", "")).lower()
-    size = int(body.get("size", -1))
-    name = Path(str(body.get("name", "file"))).name[:120]
+    try:
+        size = int(body.get("size", -1))
+    except (TypeError, ValueError):
+        size = -1
+    name = Path(str(body.get("name", "file"))).name[:120] or "file"
     if not _SHA.match(fp) or size <= 0:
         raise HTTPException(400, "fingerprint and size are required")
-    files = _files(job)
-    for fid, f in files.items():
-        if f["fingerprint"] == fp:
-            return {"file_id": fid, "received": f["received"], "complete": f["complete"]}
-    total = sum(f["size"] for f in files.values()) + size
-    if total > settings.max_upload_bytes:
-        raise HTTPException(413, "Upload too large")
-    fid = fp[:16]
-    files[fid] = {"name": name, "size": size, "fingerprint": fp, "received": 0, "complete": False}
-    store.save(job)
-    return {"file_id": fid, "received": 0, "complete": False}
+    result = {}
+
+    def register(job):
+        if job["status"] != "uploading":
+            raise HTTPException(409, "This scan is no longer accepting files")
+        files = _files(job)
+        for fid, f in files.items():
+            if f["fingerprint"] == fp:
+                result.update(file_id=fid, received=f["received"], complete=f["complete"])
+                return
+        if sum(f["size"] for f in files.values()) + size > settings.max_upload_bytes:
+            raise HTTPException(413, "Upload too large")
+        fid = fp[:16]
+        files[fid] = {"name": name, "size": size, "fingerprint": fp, "received": 0, "complete": False}
+        result.update(file_id=fid, received=0, complete=False)
+
+    store.mutate(job_id, register)
+    return result
 
 
 def _part_path(job_id: str, fid: str, f: dict) -> Path:
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", f["name"])
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", f["name"]) or "file"
     return store.dir(job_id) / "upload" / fid / (safe + ".part")
 
 
@@ -200,16 +209,26 @@ async def upload_chunk(job_id: str, fid: str, request: Request, offset: int):
     f = _files(job).get(fid)
     if not f:
         raise HTTPException(404, "Unknown file")
-    data = await request.body()
-    if len(data) > settings.chunk_bytes * 2:
+    if job["status"] != "uploading" or f["complete"]:
+        raise HTTPException(409, "This file is already complete")
+    limit = settings.chunk_bytes * 2
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
         raise HTTPException(413, "Chunk too large")
+    buf = bytearray()
+    async for piece in request.stream():  # bounded read: never buffer more than `limit`
+        buf.extend(piece)
+        if len(buf) > limit:
+            raise HTTPException(413, "Chunk too large")
+    data = bytes(buf)
     want = request.headers.get("x-chunk-sha256", "").lower()
     if not _SHA.match(want) or hashlib.sha256(data).hexdigest() != want:
         raise HTTPException(400, "Chunk checksum mismatch, please resend")
+    # No awaits from here on: within the event loop this section runs atomically per process.
     part = _part_path(job_id, fid, f)
     part.parent.mkdir(parents=True, exist_ok=True)
     current = part.stat().st_size if part.exists() else 0
-    if offset > current:
+    if offset < 0 or offset > current:
         raise HTTPException(409, f"Expected offset {current}")
     if offset + len(data) > f["size"]:
         raise HTTPException(400, "Chunk exceeds file size")
@@ -220,7 +239,11 @@ async def upload_chunk(job_id: str, fid: str, request: Request, offset: int):
         fh.write(data)
         fh.truncate(offset + len(data))
     received = offset + len(data)
-    store.update(job_id, {"files": {**_files(store.get(job_id)), fid: {**f, "received": received}}})
+
+    def record(j):
+        _files(j)[fid]["received"] = received
+
+    store.mutate(job_id, record)
     return {"received": received}
 
 
@@ -233,15 +256,24 @@ def complete_file(job_id: str, fid: str):
     if f["complete"]:
         return {"ok": True}
     part = _part_path(job_id, fid, f)
-    if not part.exists() or part.stat().st_size != f["size"]:
+    final = part.with_suffix("")
+    if part.exists() and part.stat().st_size == f["size"]:
+        source = part
+    elif not part.exists() and final.exists() and final.stat().st_size == f["size"]:
+        source = final  # finalised earlier but the server stopped before recording it
+    else:
         raise HTTPException(409, "File incomplete")
     h = hashlib.sha256()
-    with open(part, "rb") as fh:
+    with open(source, "rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):
             h.update(block)
-    os.replace(part, part.with_suffix(""))
-    store.update(job_id, {"files": {**_files(store.get(job_id)),
-                                    fid: {**f, "complete": True, "received": f["size"], "sha256": h.hexdigest()}}})
+    if source is part:
+        os.replace(part, final)
+
+    def done(j):
+        _files(j)[fid].update(complete=True, received=f["size"], sha256=h.hexdigest())
+
+    store.mutate(job_id, done)
     return {"ok": True}
 
 
@@ -262,6 +294,17 @@ def review(job_id: str, body: dict = Body(...)):
     job = _job_or_404(job_id)
     d = store.dir(job_id)
     action = body.get("action")
+    if job["status"] in ("running", "queued"):
+        raise HTTPException(409, "The scan is busy; wait until it pauses or finishes")
+    if action == "reopen":
+        # Back to the object check with the existing keyframes (e.g. isolation failed later on),
+        # so the user can tap the object; later stages will run again.
+        if not (d / "seg" / "keyframes.json").exists():
+            raise HTTPException(409, "No keyframes to review yet")
+        store.reset_from(job_id, "review")
+        store.update(job_id, {"status": "review", "stage": "review", "error": None,
+                              "stage_text": "Waiting for you to confirm the object"})
+        return {"ok": True}
     prompts_path = d / "seg" / "prompts.json"
     prompts = json.loads(prompts_path.read_text(encoding="utf-8")) if prompts_path.exists() else {}
     if action == "confirm":
@@ -309,22 +352,38 @@ def set_scale(job_id: str, body: dict = Body(...)):
     """Manual scale from the viewer: a distance measured on the current model (in its output
     units) and the real length in millimetres. Or `sheet_line_mm`: the printed 100 mm line."""
     job = _job_or_404(job_id)
+    if job["status"] in ("running", "queued"):
+        raise HTTPException(409, "Wait until the scan has finished")
     d = store.dir(job_id)
-    if "sheet_line_mm" in body:
-        store.update(job_id, {"sheet_factor": float(body["sheet_line_mm"]) / 100.0})
-    else:
-        rep = json.loads((d / "output" / "report.json").read_text(encoding="utf-8"))
-        T = rep["transform_model_to_output"]
-        import numpy as np
-        out_per_model = float(np.linalg.norm(np.array(T)[:3, 0]))
-        if not rep["scaled"]:
-            # unscaled output was normalised after the transform; recover the factor from bounds
-            out_per_model = float(rep.get("output_units_per_model_unit") or out_per_model)
-        measured = float(body["model_distance"])
-        real_m = float(body["real_mm"]) / 1000.0
-        if measured <= 0 or real_m <= 0:
-            raise HTTPException(400, "Distances must be positive")
-        store.update(job_id, {"manual_scale": {"meters_per_unit": real_m * out_per_model / measured}})
+    try:
+        if "sheet_line_mm" in body:
+            line = float(body["sheet_line_mm"])
+            if not 50 <= line <= 150:
+                raise HTTPException(400, "The printed line should measure about 100 mm")
+            store.update(job_id, {"sheet_factor": line / 100.0})
+        else:
+            rep_path = d / "output" / "report.json"
+            if not rep_path.exists():
+                raise HTTPException(409, "No model yet")
+            rep = json.loads(rep_path.read_text(encoding="utf-8"))
+            # distance measured in output units -> model units -> metres
+            if "output_units_per_model_unit" in rep:
+                out_per_model = float(rep["output_units_per_model_unit"])
+            elif rep.get("scaled"):  # older reports: the transform's scale is the factor
+                import numpy as np
+                out_per_model = float(np.linalg.norm(np.array(rep["transform_model_to_output"])[:3, 0]))
+            else:
+                store.reset_from(job_id, "export")
+                worker.enqueue(job_id)
+                raise HTTPException(409, "This model was made by an older version and is being re-exported. "
+                                         "Try again in a minute.")
+            measured = float(body["model_distance"])
+            real_m = float(body["real_mm"]) / 1000.0
+            if measured <= 0 or real_m <= 0:
+                raise HTTPException(400, "Distances must be positive")
+            store.update(job_id, {"manual_scale": {"meters_per_unit": real_m * out_per_model / measured}})
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(400, "Invalid measurement")
     store.reset_from(job_id, "export")
     worker.enqueue(job_id)
     return {"ok": True}

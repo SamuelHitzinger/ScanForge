@@ -129,7 +129,9 @@ def aruco_scale(model: Model, images_dir: Path, sheet_factor: float = 1.0, progr
     keep = np.abs(samples - med) <= max(3 * 1.4826 * mad, 1e-12)
     w = np.array(weights)[keep]
     value = float(np.sum(samples[keep] * w) / np.sum(w))
-    rel = float(1.4826 * mad / med / np.sqrt(max(keep.sum(), 1)) + 1e-4)
+    # Pairs share corners, so they are not independent: report the per-pair spread (MAD-based),
+    # not spread/sqrt(n). On the synthetic benchmark this gave 0.22 % vs a true error of 0.19 %.
+    rel = float(max(1.4826 * mad / med, 0.001))
     return {"method": "aruco", "meters_per_unit": value, "rel_uncertainty": rel, "markers": markers,
             "corners": len(corners3d), "pairs": int(keep.sum()), "sheet_factor": sheet_factor,
             "spread_pct": float(1.4826 * mad / med * 100)}
@@ -151,15 +153,20 @@ def arkit_scale(model: Model, arkit_centres: dict[str, list[float]]) -> dict | N
 
 # ----------------------------------------------------------------------------- orientation
 
-def estimate_up(model: Model) -> np.ndarray:
-    """Unit 'up' vector in model coordinates: normal of the dominant plane (the table) among
-    sparse points, oriented towards the cameras. Falls back to the mean camera position."""
+def estimate_table(model: Model) -> tuple[np.ndarray, float | None]:
+    """(up, table_offset): `up` is the unit normal of the dominant plane among sparse points (the
+    table), oriented towards the cameras; the table is the set {x : up . x = table_offset}.
+    Without a clear plane: up = towards the mean camera position, offset None."""
     pts = np.array([p.xyz for p in model.points.values()])
     centres = np.array([im.center for im in model.images.values()])
     rng = np.random.default_rng(1)
-    if len(pts) < 50:
+
+    def fallback():
         v = centres.mean(0) - pts.mean(0) if len(pts) else np.array([0, -1.0, 0])
-        return v / np.linalg.norm(v)
+        return v / np.linalg.norm(v), None
+
+    if len(pts) < 50:
+        return fallback()
     scale = np.median(np.linalg.norm(pts - np.median(pts, 0), axis=1))
     thresh = 0.01 * scale
     best_n, best_count, best_a = None, 0, None
@@ -174,15 +181,19 @@ def estimate_up(model: Model) -> np.ndarray:
         if count > best_count:
             best_n, best_count, best_a = n, count, a
     if best_n is None or best_count < 0.15 * len(pts):
-        v = centres.mean(0) - pts.mean(0)
-        return v / np.linalg.norm(v)
+        return fallback()
     # refine with least squares on inliers
     inl = pts[np.abs((pts - best_a) @ best_n) < thresh]
-    _, _, vt = np.linalg.svd(inl - inl.mean(0))
+    _, _, vt = np.linalg.svd(inl - inl.mean(0), full_matrices=False)
     n = vt[-1]
     if np.mean((centres - inl.mean(0)) @ n) < 0:
         n = -n
-    return n / np.linalg.norm(n)
+    n = n / np.linalg.norm(n)
+    return n, float(np.median(inl @ n))
+
+
+def estimate_up(model: Model) -> np.ndarray:
+    return estimate_table(model)[0]
 
 
 def save(path: Path, data: dict) -> None:

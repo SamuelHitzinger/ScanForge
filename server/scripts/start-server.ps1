@@ -1,19 +1,18 @@
 # Starts the ScanForge server and publishes it on your tailnet (HTTPS, tailnet-only).
 #   -Background   start hidden (used by the autostart entry)
+# Only adds a serve for -TailnetPort; existing `tailscale serve` entries on other ports are untouched.
 param([switch]$Background, [int]$Port = 8765, [int]$TailnetPort = 48765)
 $ErrorActionPreference = "Stop"
 $Home_ = Join-Path $env:USERPROFILE "ScanForgeServer"
 $Server = Split-Path -Parent $PSScriptRoot
 $Py = "$Home_\venv\Scripts\python.exe"
-$env:SCANFORGE_PORT = "$Port"
-
-# Tailscale: https://<pc>.<tailnet>.ts.net:<TailnetPort> -> 127.0.0.1:<Port>. Leaves other serves alone.
-try {
-  tailscale serve --bg --https=$TailnetPort "http://127.0.0.1:$Port" | Out-Null
-} catch { Write-Warning "tailscale serve failed: $_" }
 
 $dns = (tailscale status --json | ConvertFrom-Json).Self.DNSName.TrimEnd(".")
-$token = if (Test-Path "$Home_\data\token.txt") { Get-Content "$Home_\data\token.txt" } else { $null }
+$env:SCANFORGE_PORT = "$Port"
+$env:PYTHONUNBUFFERED = "1"   # so the pairing link reaches the log immediately
+$env:SCANFORGE_PUBLIC_URL = "https://$dns`:$TailnetPort"
+tailscale serve --bg --https=$TailnetPort "http://127.0.0.1:$Port" | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Warning "tailscale serve failed; the server is only reachable on this PC." }
 
 if ($Background) {
   $log = Join-Path $Home_ "data\server.log"
@@ -23,10 +22,5 @@ if ($Background) {
   exit 0
 }
 
-Write-Host ""
-Write-Host "ScanForge is starting. On your iPhone (Tailscale on) open:" -ForegroundColor Cyan
-if ($token) { Write-Host "  https://$dns`:$TailnetPort/#pair=$token" -ForegroundColor Green }
-else { Write-Host "  https://$dns`:$TailnetPort  (pairing link is printed below)" }
-Write-Host ""
 Set-Location $Server
-& $Py -m scanforge_server
+& $Py -m scanforge_server   # prints the full pairing link

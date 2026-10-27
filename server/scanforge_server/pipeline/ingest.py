@@ -186,17 +186,41 @@ def ingest_native(job_dir: Path, archive: Path, progress: ProgressFn) -> dict:
     ARKit metadata. v1 reconstructs the largest pass; ARKit camera centres provide metric scale."""
     extract = job_dir / "native"
     shutil.rmtree(extract, ignore_errors=True)
+    extract.mkdir(parents=True)
+    base = extract.resolve()
+    allowed = PHOTO_EXT | {".json", ".png"}
     with zipfile.ZipFile(archive) as z:
-        for member in z.infolist():
-            target = (extract / member.filename).resolve()
-            if not str(target).startswith(str(extract.resolve())):
+        members = [m for m in z.infolist() if not m.is_dir()]
+        if len(members) > 4 * settings.max_images + 50:
+            raise ToolError("The capture zip contains too many files.")
+        if sum(m.file_size for m in members) > settings.max_upload_bytes:
+            raise ToolError("The capture zip is too large when unpacked.")
+        written = 0
+        for m in members:
+            if Path(m.filename).suffix.lower() not in allowed:
+                continue  # only images, masks and the manifest are needed
+            target = (extract / m.filename).resolve()
+            if not target.is_relative_to(base):
                 raise ToolError("Invalid archive (path traversal)")
-        z.extractall(extract)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(m) as src, open(target, "wb") as dst:
+                while block := src.read(1 << 20):
+                    written += len(block)
+                    if written > settings.max_upload_bytes:  # don't trust declared sizes
+                        raise ToolError("The capture zip is too large when unpacked.")
+                    dst.write(block)
     manifests = list(extract.rglob("manifest.json"))
     if not manifests:
         raise ToolError("This zip has no manifest.json. Is it a ScanForge 'Export for PC' file?")
-    root = manifests[0].parent
+    root = manifests[0].parent.resolve()
     manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+
+    def capture_file(rel: str) -> Path | None:
+        """Manifest paths must stay inside the extracted capture and name an image file."""
+        p = (root / str(rel)).resolve()
+        if not p.is_relative_to(root) or not p.is_file() or p.suffix.lower() not in PHOTO_EXT:
+            return None
+        return p
     passes: dict[int, list[dict]] = {}
     for rec in manifest.get("images", []):
         passes.setdefault(int(rec.get("pass", 0)), []).append(rec)
@@ -207,7 +231,9 @@ def ingest_native(job_dir: Path, archive: Path, progress: ProgressFn) -> dict:
     if len(passes) > 1:
         warnings.append(f"Capture has {len(passes)} passes (flipped object). Pass {main_pass} was reconstructed; "
                         "merging flipped passes is not supported yet.")
-    files = [root / rec["file"] for rec in passes[main_pass] if (root / rec["file"]).exists()]
+    files = [p for p in (capture_file(rec.get("file", "")) for rec in passes[main_pass]) if p]
+    if len(files) < 10:
+        raise ToolError(f"Only {len(files)} usable photos in the capture.")
     result = ingest_photos(job_dir, files, progress)
     # ARKit camera centres (metric) for scale; matched by original file name.
     by_source = {Path(rec["file"]).name: rec for rec in passes[main_pass]}

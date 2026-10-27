@@ -114,7 +114,8 @@ final class PCServerClient {
         _ = try await json("POST", "/api/jobs/\(jobID)/files/\(fileID)/complete")
         _ = try await json("POST", "/api/jobs/\(jobID)/start")
         var web = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false)!
-        web.fragment = "/job/\(jobID)"
+        // Pairs Safari too (it has its own cookie jar), then opens the job page.
+        web.fragment = "pair=\(config.token)&next=/job/\(jobID)"
         return (jobID, web.url ?? config.baseURL)
     }
 
@@ -141,7 +142,7 @@ final class PCServerClient {
         return object
     }
 
-    /// SHA-256 of the first and last MiB plus size and name (matches the web app's scheme).
+    /// SHA-256 of the first and last MiB plus the size (matches the web app's scheme).
     static func fingerprint(of url: URL, size: Int) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -149,7 +150,7 @@ final class PCServerClient {
         var data = handle.readData(ofLength: mib)
         try handle.seek(toOffset: UInt64(max(0, size - mib)))
         data.append(handle.readData(ofLength: mib))
-        data.append(Data("|\(size)|\(url.lastPathComponent)|0".utf8))
+        data.append(Data("|\(size)".utf8))
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }

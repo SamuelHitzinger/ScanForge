@@ -45,7 +45,7 @@ label.field { display: block; font-size: 14px; color: var(--muted); margin-botto
 .stages li { padding: 3px 0; color: var(--muted); } .stages li.now { color: var(--text); font-weight: 600; }
 .stages li.done::before { content: "✓ "; color: var(--ok); } .stages li.now::before { content: "● "; color: var(--accent); }
 .stages li.todo::before { content: "○ "; }
-.kfgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kfgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: start; }
 .kf { position: relative; border-radius: 12px; overflow: hidden; background: #000; touch-action: manipulation; }
 .kf img { width: 100%; display: block; }
 .kf .dot { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; border: 3px solid white; pointer-events: none; }

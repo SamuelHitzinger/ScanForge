@@ -58,12 +58,14 @@ function showPairing(message) {
   document.getElementById("pairBtn").onclick = () => pair(document.getElementById("code").value.trim());
 }
 
-async function pair(token) {
+async function pair(token, next = "/") {
   try {
     const res = await fetch("/api/pair", { method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
     if (!res.ok) throw new Error("Wrong pairing code");
-    history.replaceState(null, "", location.pathname + "#/");
+    // only allow in-app destinations (e.g. "/job/<id>" from the native app's "Follow progress")
+    const dest = /^\/(job\/[\w-]+|new|tips)?$/.test(next) ? next : "/";
+    history.replaceState(null, "", location.pathname + "#" + dest);
     route();
   } catch (e) { showPairing(e.message); }
 }
@@ -72,8 +74,8 @@ async function pair(token) {
 async function route() {
   stopPolling();
   const h = location.hash || "#/";
-  const pairMatch = h.match(/^#pair=(.+)$/);
-  if (pairMatch) return pair(decodeURIComponent(pairMatch[1]));
+  const pairMatch = h.match(/^#pair=([^&]+)(?:&next=(.+))?$/);
+  if (pairMatch) return pair(decodeURIComponent(pairMatch[1]), decodeURIComponent(pairMatch[2] || "/"));
   try { await api("/api/me"); $conn.textContent = "connected"; } catch (e) { if (e.message !== "not paired") $conn.textContent = "offline"; return; }
   if (h === "#/new") return renderNew();
   if (h === "#/tips") return renderTips();
@@ -193,7 +195,8 @@ function renderNew() {
       type: st.type, quality: document.getElementById("max").checked ? "max" : "high", confirm: document.getElementById("confirm").checked };
     document.getElementById("go").disabled = true; document.getElementById("pick").disabled = true;
     document.getElementById("up").hidden = false;
-    try { await uploadAll(files, opts, pending); }
+    // Re-read the saved upload each time so a retry continues the scan created by the first attempt.
+    try { await uploadAll(files, opts, JSON.parse(localStorage.getItem("sf_pending") || "null")); }
     catch (e) { document.getElementById("uptext").innerHTML = `<span class="err">${esc(e.message)}</span> — tap Upload again to continue.`;
       document.getElementById("go").disabled = false; document.getElementById("pick").disabled = false; }
   };
@@ -202,7 +205,8 @@ function renderNew() {
 async function fingerprint(file) {
   const head = await file.slice(0, 1 << 20).arrayBuffer();
   const tail = await file.slice(Math.max(0, file.size - (1 << 20))).arrayBuffer();
-  const meta = new TextEncoder().encode(`|${file.size}|${file.name}|${file.lastModified}`);
+  // Content only: iOS hands out fresh temp copies (new names/dates) when photos are re-picked.
+  const meta = new TextEncoder().encode(`|${file.size}`);
   const all = new Uint8Array(head.byteLength + tail.byteLength + meta.byteLength);
   all.set(new Uint8Array(head), 0); all.set(new Uint8Array(tail), head.byteLength); all.set(meta, head.byteLength + tail.byteLength);
   return sha256(all.buffer);
@@ -211,7 +215,20 @@ async function fingerprint(file) {
 async function uploadAll(files, opts, pending) {
   const $bar = document.getElementById("upbar"), $text = document.getElementById("uptext");
   let jobId = pending?.jobId;
-  if (jobId) { try { const j = await api(`/api/jobs/${jobId}`); if (j.status !== "uploading") jobId = null; } catch { jobId = null; } }
+  if (jobId) {
+    try {
+      const j = await api(`/api/jobs/${jobId}`);
+      if (j.status !== "uploading") {
+        // Already started (e.g. the /start reply was lost): go there instead of uploading again.
+        localStorage.removeItem("sf_pending");
+        location.hash = `#/job/${jobId}`;
+        return;
+      }
+    } catch (e) {
+      if (e.status !== 404) throw e;   // only a scan that no longer exists gets replaced
+      jobId = null;
+    }
+  }
   if (!jobId) {
     const job = await api("/api/jobs", { method: "POST", body: JSON.stringify({ name: opts.name, input_type: opts.type,
       prompt: opts.prompt, quality: opts.quality, auto_confirm: !opts.confirm }) });
@@ -227,14 +244,17 @@ async function uploadAll(files, opts, pending) {
     $text.textContent = `Uploading ${fmtBytes(done)} of ${fmtBytes(total)}. Keep this page open.`;
   };
   $text.textContent = "Preparing files…";
-  let next = 0;
+  let next = 0, failed = null;
   const workerFn = async () => {
-    while (next < files.length) {
+    while (next < files.length && !failed) {
       const f = files[next++];
-      await uploadFile(jobId, f, (n) => { sent.set(f, n); report(); });
+      try { await uploadFile(jobId, f, (n) => { sent.set(f, n); report(); }); }
+      catch (e) { failed = failed || e; }
     }
   };
-  await Promise.all([workerFn(), workerFn()]);   // at most 2 chunks in flight
+  // at most 2 chunks in flight; wait for BOTH workers to stop before allowing a retry
+  await Promise.allSettled([workerFn(), workerFn()]);
+  if (failed) throw failed;
   $text.textContent = "Upload complete. Starting…";
   await api(`/api/jobs/${jobId}/start`, { method: "POST" });
   localStorage.removeItem("sf_pending");
@@ -288,7 +308,10 @@ async function renderJob(id) {
       <p class="small">${esc(job.stage_text || "")}${job.queue_busy ? " (waiting for another scan to finish)" : ""}</p>
       <ul class="stages">${job.stages.map((s, i) => `<li class="${i < doneUntil ? "done" : i === stageIdx ? "now" : "todo"}">${esc(s.label)}</li>`).join("")}</ul></div>` : ""}
     ${(job.warnings || []).map((w) => `<p class="warn">⚠︎ ${esc(w)}</p>`).join("")}
-    ${job.error ? `<div class="card"><p class="err">${esc(job.error)}</p><button class="primary" id="retry">Try again</button></div>` : ""}
+    ${job.error ? `<div class="card stack"><p class="err">${esc(job.error)}</p>
+      ${job.keyframes?.keyframes?.length && ["allmasks", "dense", "mesh"].includes(job.stage)
+        ? `<button class="primary" id="reopen">Fix the object outline (tap it)</button><button id="retry">Try again unchanged</button>`
+        : `<button class="primary" id="retry">Try again</button>`}</div>` : ""}
     ${job.mask_thumbs?.length ? `<h2>Object outline in each photo</h2><div class="thumbs">${job.mask_thumbs.map((t) => `<img loading="lazy" src="/api/jobs/${id}/thumbs/${t}">`).join("")}</div>` : ""}
     <div class="row" style="margin-top:18px">
       ${["running", "queued"].includes(job.status) ? `<button id="cancel">Cancel</button>` : ""}
@@ -300,6 +323,7 @@ async function renderJob(id) {
   if (job.status === "done") renderResult(main, job);
   const on = (idSel, fn) => { const el = document.getElementById(idSel); if (el) el.onclick = fn; };
   on("retry", async () => { await api(`/api/jobs/${id}/retry`, { method: "POST" }); renderJob(id); });
+  on("reopen", async () => { await api(`/api/jobs/${id}/review`, { method: "POST", body: JSON.stringify({ action: "reopen" }) }); renderJob(id); });
   on("cancel", async () => { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); renderJob(id); });
   on("del", async () => { if (confirm("Delete this scan?")) { await api(`/api/jobs/${id}`, { method: "DELETE" }); location.hash = "#/"; } });
   on("logBtn", async () => { const el = document.getElementById("log"); el.hidden = !el.hidden; if (!el.hidden) el.textContent = await api(`/api/jobs/${id}/log`); });
@@ -337,8 +361,11 @@ function renderReview(main, job) {
     document.getElementById("useTaps").disabled = !Object.values(pts).some((a) => a.some((p) => p[2] === 1));
   };
   document.querySelectorAll(".kf").forEach((el) => el.addEventListener("click", (e) => {
-    const r = el.getBoundingClientRect();
-    (pts[el.dataset.name] = pts[el.dataset.name] || []).push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, mode]);
+    // normalise against the displayed IMAGE (not the grid cell) so mixed portrait/landscape views map exactly
+    const r = el.querySelector("img").getBoundingClientRect();
+    const nx = (e.clientX - r.left) / r.width, ny = (e.clientY - r.top) / r.height;
+    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+    (pts[el.dataset.name] = pts[el.dataset.name] || []).push([nx, ny, mode]);
     drawDots();
   }));
   document.getElementById("mPos").onclick = () => { mode = 1; document.getElementById("mPos").classList.add("sel"); document.getElementById("mNeg").classList.remove("sel"); };
@@ -371,8 +398,14 @@ function renderResult(main, job) {
       exposure="1.05" ar ar-modes="webxr scene-viewer quick-look" ar-scale="fixed" auto-rotate interaction-prompt="none"
       alt="3D model of ${esc(job.name)}"></model-viewer>
     <div class="card stack">
-      ${d ? `<div><b>${d.width_mm.toFixed(1)} × ${d.depth_mm.toFixed(1)} × ${d.height_mm.toFixed(1)} mm</b>
-        <span class="muted small">(width × depth × height)</span></div>` : ""}
+      ${d ? (d.length_mm != null
+        ? `<div><b>${d.length_mm.toFixed(1)} × ${d.width_mm.toFixed(1)} × ${d.height_mm.toFixed(1)} mm</b>
+           <span class="muted small">(length × width × height)</span></div>
+           ${d.above_base && (Math.abs(d.length_mm - d.above_base.length_mm) > Math.max(1.5, 0.02 * d.length_mm) || Math.abs(d.width_mm - d.above_base.width_mm) > Math.max(1.5, 0.02 * d.width_mm))
+             ? `<div class="muted small">Footprint without the lowest ${d.above_base.cutoff_mm.toFixed(1)} mm:
+                ${d.above_base.length_mm.toFixed(1)} × ${d.above_base.width_mm.toFixed(1)} mm (a thin rim of table may be included above)</div>` : ""}`
+        : `<div><b>${(d.width_mm ?? 0).toFixed(1)} × ${(d.depth_mm ?? 0).toFixed(1)} × ${(d.height_mm ?? 0).toFixed(1)} mm</b>
+           <span class="muted small">(box: width × depth × height)</span></div>`) : ""}
       <span class="muted small">${scaleText}. Check one dimension with a ruler before relying on it.</span>
       <button id="measure">📏 Measure / set scale</button>
       <div id="measureBox" hidden class="stack">
@@ -423,7 +456,13 @@ function setupMeasure(job, rep) {
       document.getElementById("applyScale").onclick = async () => {
         const real = parseFloat(document.getElementById("realMm").value);
         if (!(real > 0)) return;
-        await api(`/api/jobs/${job.id}/scale`, { method: "POST", body: JSON.stringify({ model_distance: dist, real_mm: real }) });
+        try {
+          await api(`/api/jobs/${job.id}/scale`, { method: "POST", body: JSON.stringify({ model_distance: dist, real_mm: real }) });
+        } catch (e) {
+          // e.g. an older model being re-exported first: show why, then follow its progress
+          alert(e.message);
+          if (e.status !== 409) return;
+        }
         modelShownFor = null; renderJob(job.id);
       };
     }

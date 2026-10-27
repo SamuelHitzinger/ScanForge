@@ -72,6 +72,14 @@ class JobStore:
             job.update(changes)
             return self.save(job)
 
+    def mutate(self, job_id: str, fn) -> dict:
+        """Atomic read-modify-write: `fn(job)` edits the job in place under the store lock, so
+        concurrent requests (e.g. two parallel uploads) never overwrite each other."""
+        with self._lock:
+            job = self.get(job_id)
+            fn(job)
+            return self.save(job)
+
     def create(self, name: str, input_type: str, prompt: str = "", quality: str = "high",
                auto_confirm: bool = False) -> dict:
         job_id = new_id()
@@ -171,6 +179,8 @@ class Worker:
         before = 0.0
         try:
             for name, weight, label in STAGES:
+                if cancel.is_set():
+                    raise Cancelled()
                 marker = done_dir / f"{name}.done"
                 if marker.exists():
                     before += weight
@@ -197,6 +207,8 @@ class Worker:
                                      update_job=lambda changes: self.store.update(job_id, changes))
                 started = time.time()
                 STAGE_FUNCS[name](ctx)
+                if cancel.is_set():  # a CPU-only stage may finish after the user cancelled
+                    raise Cancelled()
                 timings = self.store.get(job_id).get("timings", {})
                 timings[name] = round(time.time() - started, 1)
                 warnings = self.store.get(job_id).get("warnings", [])
@@ -206,6 +218,8 @@ class Worker:
                 self.store.update(job_id, {"timings": timings, "warnings": warnings})
                 marker.touch()
                 before += weight
+            if cancel.is_set():
+                raise Cancelled()
             self.store.update(job_id, {"status": "done", "stage": None, "progress": 1.0, "stage_text": "Done"})
         except Cancelled:
             self.store.update(job_id, {"status": "cancelled", "stage_text": "Cancelled"})

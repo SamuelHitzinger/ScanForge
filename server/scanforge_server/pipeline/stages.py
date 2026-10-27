@@ -180,9 +180,9 @@ def st_scale(ctx: Context) -> None:
     if candidates:
         result = min(candidates, key=lambda c: c["rel_uncertainty"])
         result["alternatives"] = [c for c in candidates if c is not result]
-    up = scale.estimate_up(model)
+    up, table_offset = scale.estimate_table(model)
     ctx.write_json("scale.json", result or {"method": None})
-    ctx.write_json("orient.json", {"up": up.tolist()})
+    ctx.write_json("orient.json", {"up": up.tolist(), "table_offset": table_offset})
     ctx.update_job({"scale": _public_scale(result)})
     if result is None:
         ctx.warnings.append("No scale reference found. Sizes are unknown until you set one length in the viewer "

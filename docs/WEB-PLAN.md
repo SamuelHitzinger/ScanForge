@@ -27,6 +27,24 @@
 - Native app: "Send to my PC" uploads the Export-for-PC zip with the same protocol; ARKit
   poses give metric scale.
 
+## Measured on this PC (RTX 5080), synthetic ground truth
+Blender scene: textured mug (Ø 80 mm, 95 mm tall, handle) + ball + box distractors + ScanForge
+scale sheet; 60 renders at 2016×1512, three camera heights; prompt "blue mug".
+
+| Metric | Result |
+|---|---|
+| Photos registered | 60 / 60 (0.85 px reprojection) |
+| Object isolation | mug only, in all 60 photos (6 keyframes + 54 geometry-guided) |
+| Surface accuracy (recon → truth) | median 0.21 mm, mean 0.25 mm, p90 0.35 mm |
+| Completeness (truth → recon) | median 0.19 mm, p90 0.33 mm |
+| F-score @1 mm / @2 mm | 99.3 % / 99.7 % |
+| Scale from the sheet | 0.19 % error (reported uncertainty ±0.22 %) |
+| Dimensions (above base) | 125.8 × 80.5 × 95.5 mm vs truth 125.5 × 80 × 95 mm |
+| Time | ~14 min total; dense 11.6 min with mask-cropping (≈3× faster than full frames) |
+
+These are near-ideal conditions (sharp renders, good texture, even light). Real phone photos
+will be worse; the numbers show the pipeline itself doesn't limit accuracy.
+
 ## Deferred
 Merging flipped passes, LiDAR depth fusion, Gaussian-splat/neural surfaces (PGSR/2DGS), SAM 3,
 in-browser live capture.

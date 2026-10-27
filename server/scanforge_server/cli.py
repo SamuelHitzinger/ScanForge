@@ -24,6 +24,7 @@ def main() -> None:
     rs = sub.add_parser("resume", help="re-run an existing job from a stage")
     rs.add_argument("job_id")
     rs.add_argument("--from-stage", default=None)
+    rs.add_argument("--only", default=None, help="comma-separated stages to re-run, nothing else")
     rs.add_argument("--set", action="append", default=[], help="job field=value (e.g. no_crop=true)")
     args = ap.parse_args()
 
@@ -37,6 +38,8 @@ def main() -> None:
             store.update(args.job_id, changes)
         if args.from_stage:
             store.reset_from(args.job_id, args.from_stage)
+        for stage in filter(None, (args.only or "").split(",")):
+            (store.dir(args.job_id) / "stages" / f"{stage.strip()}.done").unlink(missing_ok=True)
         follow(store, args.job_id)
         return
 

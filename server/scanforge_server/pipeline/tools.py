@@ -69,8 +69,11 @@ def run(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Path | 
 
         threading.Thread(target=watchdog, daemon=True).start()
         assert proc.stdout is not None
+        last = ""
         for line in proc.stdout:
             log.write(line)
+            if line.strip() and not line.startswith("@@progress") and "Loading weights" not in line:
+                last = line.strip()
             m = _PROGRESS.match(line.strip())
             if m and progress:
                 progress(float(m.group(1)), m.group(2))
@@ -81,7 +84,10 @@ def run(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Path | 
     if cancel is not None and cancel.is_set():
         raise Cancelled()
     if code != 0:
-        raise ToolError(f"{Path(cmd[0]).name} failed (exit {code}); see {log_path.name}")
+        if Path(cmd[0]).stem.lower().startswith("python") and last:
+            raise ToolError(last[:300])  # our own stages print a user-facing reason last
+        detail = f": {last[:200]}" if last else ""
+        raise ToolError(f"{Path(cmd[0]).name} failed (exit {code}){detail}; see {log_path.name}")
 
 
 def kill_tree(pid: int) -> None:

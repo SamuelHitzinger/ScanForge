@@ -182,7 +182,7 @@ def load_upright(path: Path, orientation: int, max_side: int | None = None):
     scale = 1.0
     if max_side and max(up.size) > max_side:
         scale = max_side / max(up.size)
-        up = up.resize((round(up.width * scale), round(up.height * scale)), PILImage.LANCZOS)
+        up = up.resize((round(up.width * scale), round(up.height * scale)), PILImage.Resampling.LANCZOS)
     # scale relative to the full-resolution upright image
     full_long = max(raw_w, raw_h)
     return up, max(up.size) / full_long, (raw_w, raw_h)
@@ -207,7 +207,7 @@ def erode(mask: np.ndarray, radius: int) -> np.ndarray:
 def overlay(image: PILImage.Image, mask: np.ndarray, points=None) -> PILImage.Image:
     import cv2
     arr = np.asarray(image.convert("RGB")).copy()
-    m = np.asarray(PILImage.fromarray(mask.astype(np.uint8) * 255).resize(image.size, PILImage.NEAREST)) > 0
+    m = np.asarray(PILImage.fromarray(mask.astype(np.uint8) * 255).resize(image.size, PILImage.Resampling.NEAREST)) > 0
     tint = arr.copy()
     tint[m] = (0.45 * arr[m] + 0.55 * np.array([40, 220, 90])).astype(np.uint8)
     tint[~m] = (0.55 * arr[~m]).astype(np.uint8)
@@ -326,9 +326,24 @@ def stage_keyframes(job_dir: Path) -> None:
         if len(cands) < 2:
             cands = [n for n in names if n in detections]
         if not cands:
-            (files.seg / "keyframes.json").write_text(json.dumps({"keyframes": [], "status": "not_found",
-                                                                   "prompt": text}), encoding="utf-8")
-            log("object not found in any image")
+            # Nothing matched the prompt: show views spread around the scene so the user can tap.
+            pts = np.array([p.xyz for p in model.points.values()])
+            centre = np.median(pts, axis=0) if len(pts) else np.mean([im.center for im in images], axis=0)
+            dirs = np.array([im.center - centre for im in images])
+            dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+            picked = [images[i].name for i in farthest_directions(dirs, np.ones(len(images)), 6)]
+            keyframes = []
+            for j, name in enumerate(picked):
+                info = meta[name]
+                up, _, (w, h) = load_upright(files.images / name, info["orientation"], REVIEW_SIZE)
+                up.save(files.seg / "review" / f"kf_{j}.jpg", quality=88)
+                keyframes.append({"name": name, "review": f"kf_{j}.jpg", "score": 0.0, "source": "none",
+                                  "coverage": 0.0, "review_size": [up.width, up.height],
+                                  "orientation": info["orientation"], "raw_size": [w, h]})
+            (files.seg / "keyframes.json").write_text(json.dumps(
+                {"keyframes": keyframes, "status": "not_found", "prompt": text, "trusted": []}, indent=1),
+                encoding="utf-8")
+            log("object not found in any image; showing views for tapping")
             return
         origins, dirs = [], []
         for n in cands:
@@ -362,7 +377,7 @@ def stage_keyframes(job_dir: Path) -> None:
         mask_raw = to_raw(mask_up, info["orientation"])
         save_mask(files.seg / "kf_masks" / (name + ".png"), mask_raw)
         rs = REVIEW_SIZE / max(up.size)
-        small = up.resize((round(up.width * rs), round(up.height * rs)), PILImage.LANCZOS)
+        small = up.resize((round(up.width * rs), round(up.height * rs)), PILImage.Resampling.LANCZOS)
         pts_small = []
         if pts_raw:
             pts_small = [(x * rs, y * rs, int(p[2])) for (x, y), p in zip(pts_up.tolist(), pts_raw)]
@@ -391,8 +406,7 @@ def compute_seeds(model: Model, kf_masks: dict[str, np.ndarray]):
         eroded[name] = erode(m, r)
         dilated[name] = dilate(m, r)
     name_of = {im.id: im.name for im in model.images.values()}
-    pos, neg = [], []
-    need = min(2, len(kf_masks))
+    counts = {}
     for pid, p in model.points.items():
         inside = outside = 0
         for iid, idx in zip(p.image_ids, p.point2D_idxs):
@@ -408,11 +422,15 @@ def compute_seeds(model: Model, kf_masks: dict[str, np.ndarray]):
                 inside += 1
             elif not m_out[yi, xi]:
                 outside += 1
-        if inside >= need and outside == 0:
-            pos.append(pid)
-        elif outside >= 2 and inside == 0:
-            neg.append(pid)
-    return set(pos), set(neg)
+        counts[pid] = (inside, outside)
+    neg = {pid for pid, (i, o) in counts.items() if o >= 2 and i == 0}
+    # Prefer points seen inside >= 2 keyframes (robust to a single imperfect mask). Small or
+    # smooth objects have few sparse points, so fall back to one sighting inside the ERODED mask
+    # (never seen outside the dilated one) when that leaves too few seeds.
+    pos = {pid for pid, (i, o) in counts.items() if i >= min(2, len(kf_masks)) and o == 0}
+    if len(pos) < 30:
+        pos = {pid for pid, (i, o) in counts.items() if i >= 1 and o == 0}
+    return pos, neg
 
 
 def pick_spread(points: np.ndarray, k: int) -> np.ndarray:
@@ -441,9 +459,14 @@ def stage_allmasks(job_dir: Path) -> None:
     detections = json.loads((files.seg / "detections.json").read_text(encoding="utf-8"))
     pos, neg = compute_seeds(model, kf_masks)
     log(f"seeds: {len(pos)} positive, {len(neg)} negative from {len(kf_masks)} keyframes")
-    if len(pos) < 8:
-        raise SystemExit(f"too few 3D seed points on the object ({len(pos)}); try tapping the object")
-    pos_xyz = np.array([model.points[p].xyz for p in pos])
+    # Very few seeds (small/smooth object): use the per-photo prompt detections instead.
+    detection_mode = len(pos) < 8
+    if detection_mode:
+        log(f"only {len(pos)} seed points: using per-photo detections")
+        if not detections:
+            raise SystemExit("The object couldn't be followed across the photos. Tap it in more of the "
+                             "review photos, or describe it differently.")
+    pos_xyz = np.array([model.points[p].xyz for p in pos]).reshape(-1, 3)
 
     models = Models(Path(settings["cache_dir"]))
     report = {"seeds_pos": len(pos), "seeds_neg": len(neg), "images": {}}
@@ -457,6 +480,18 @@ def stage_allmasks(job_dir: Path) -> None:
         if im.name in kf_masks:
             mask_raw = kf_masks[im.name]
             status = "keyframe"
+        elif detection_mode:
+            if im.name in detections:
+                o = info["orientation"]
+                box = detections[im.name]["box"]
+                up, _, _ = load_upright(files.images / im.name, o, None)
+                mask_up, _ = models.segment(up, raw_box_to_upright(box, o, w, h))
+                mask_raw = to_raw(mask_up, o)
+                status = "ok_detection" if check_box(mask_raw, box) else "inconsistent"
+            else:
+                status = "no_detection"
+            if status != "ok_detection":
+                mask_raw = np.zeros((h, w), dtype=bool)
         else:
             obs_pos = np.array([im.xys[k] for k, pid in enumerate(im.point3D_ids) if pid in pos]).reshape(-1, 2)
             obs_neg = np.array([im.xys[k] for k, pid in enumerate(im.point3D_ids) if pid in neg]).reshape(-1, 2)
@@ -509,6 +544,17 @@ def stage_allmasks(job_dir: Path) -> None:
     report["counts"] = counts
     (files.seg / "masks_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     log(f"masks: {counts}")
+
+
+def check_box(mask: np.ndarray, box) -> bool:
+    """A detection-box mask is plausible if it mostly lies inside the box and fills a sensible
+    part of it."""
+    if not mask.any():
+        return False
+    x0, y0, x1, y1 = [int(round(v)) for v in box]
+    inside = mask[max(0, y0):y1, max(0, x0):x1].sum()
+    box_area = max((x1 - x0) * (y1 - y0), 1)
+    return inside >= 0.9 * mask.sum() and 0.15 <= inside / box_area <= 1.0
 
 
 def check(mask: np.ndarray, obs_pos: np.ndarray, support: np.ndarray) -> str:
