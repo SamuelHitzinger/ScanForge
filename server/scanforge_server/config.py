@@ -28,6 +28,17 @@ class Settings:
     max_video_seconds: int = 240
     chunk_bytes: int = 8 * 1024 * 1024
 
+    # Handheld ingest: independent tracking, pose and dense-view budgets.
+    hh_max_track_frames: int = 900
+    hh_track_hard_cap: int = 1200
+    hh_max_track_gap_s: float = 0.2
+    hh_track_side: int = 1024
+    hh_max_pose_frames: int = 300
+    hh_max_side: int = 1920
+    hh_max_dense_frames: int = 120
+    hh_max_decoded_bytes: int = 8 * 1024**3
+    hh_clock_bound_ms: float = 2.0
+
     @property
     def data(self) -> Path:
         return self.home / "data"

@@ -1,0 +1,266 @@
+"""Stage 1: immutable recording -> common-camera handheld observations.
+
+RGB is streamed twice (analysis, then selected output), never spooled at full
+resolution. hh/ingest.json records a conservative uncompressed storage estimate,
+actual published bytes, recording hashes, verification and budget decisions.
+All files are individually atomically replaced; stages/ingest.done is the
+transaction commit marker, owned by the runner (or by this standalone entry).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from ..config import settings
+from ..pipeline.tools import Cancelled, ToolError
+from . import adapter as a
+from .bundle import Bundle, BundleError, extract_zip, find_root
+from .provenance import StageProvenance, atomic_json, declare, sha256, tracked
+
+
+def _config(ctx):
+    return {k: v for k, v in vars(settings).items() if k.startswith('hh_')}
+
+
+def _inputs(ctx):
+    # The CLI may start with only a ZIP. Extraction is a preparation step; its
+    # products become dynamic inputs before any of them is consumed.
+    if (ctx.job_dir / 'bundle').exists():
+        return ['bundle']
+    return ['upload/*.zip']
+
+
+def _locate(ctx):
+    job = Path(ctx.job_dir).resolve()
+    named = ctx.job.get('recording', {}).get('root')
+    if named:
+        candidate = (job / named).resolve()
+        if not candidate.is_relative_to(job):
+            raise ToolError('Recording root must stay inside the job folder')
+        if candidate.exists():
+            return find_root(candidate)
+    try:
+        return find_root(job / 'bundle')
+    except BundleError:
+        archives = sorted((job / 'upload').rglob('*.zip'))
+        if not archives:
+            raise ToolError('No handheld recording or uploaded recording zip was found')
+        # Do not remove an existing bundle tree. extract_zip owns only this new
+        # isolated destination, which has been resolved inside the job folder.
+        destination = Path(tempfile.mkdtemp(prefix='recording_', dir=job))
+        try:
+            root = extract_zip(archives[0], destination)
+            relative = root.relative_to(destination)
+            final = job / 'bundle'
+            if final.exists():
+                raise ToolError('Existing bundle has no readable manifest; refusing to overwrite it')
+            os.replace(destination, final)
+            return final / relative
+        finally:
+            # An empty extraction directory may remain after a failed archive;
+            # keeping it is safer than deleting an unvalidated source tree.
+            if destination.exists() and not any(destination.iterdir()):
+                destination.rmdir()
+
+
+def _hashes(root):
+    return {p.relative_to(root).as_posix(): sha256(p) for p in sorted(root.rglob('*')) if p.is_file()}
+
+
+def _atomic_bytes(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name+'.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(payload)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _image(path, image):
+    ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 98])
+    if not ok:
+        raise ToolError(f'Could not encode {path.name}')
+    _atomic_bytes(path, encoded.tobytes())
+
+
+def _depth(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name+'.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            np.savez_compressed(f, **data)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def estimate_storage(bundle, cam, sp, cfg=settings):
+    """Bound selected uncompressed RGB/depth + streaming frame and map scratch.
+
+    Estimate precedes verify's depth decoding and both ffmpeg passes. JPEG/NPZ
+    overhead is covered with per-file allowance; source recording is retained and
+    accounted separately in the report, not charged as decoded storage.
+    """
+    n = sum('seg' in f for f in bundle.frames)
+    nw = min(n, cfg.hh_max_pose_frames)
+    nt = min(n, cfg.hh_track_hard_cap)
+    df = bundle.depth_format or {}
+    dw, dh = df.get('width') or 0, df.get('height') or 0
+    W, H = sp['working']; tw, th = sp['tracking']
+    # z, validity, confidence, two int32 source coordinates, NPZ metadata.
+    output = nw*(W*H*3+8192) + nt*(tw*th*3+dw*dh*14+16384)
+    scratch = np.prod(sp['native'])*6 + W*H*32
+    return int(output+scratch)
+
+
+def _analyse(bundle, cam, sp, ctx, warnings):
+    source = {f['id']: f for f in bundle.frames}
+    result, previous, previous_row = [], None, None
+    samples = bundle.depth_samples()
+    df = bundle.depth_format or {}
+    interval = 1/df['fps'] if df.get('fps') else float(np.median(np.diff([s['t'] for s in samples])))
+    if not np.isfinite(interval) or interval <= 0:
+        raise ToolError('Cannot determine a positive depth frame interval')
+    for id, image in a.decode_rgb(bundle, warnings=warnings, cancel=ctx.cancel):
+        f = source[id]
+        if image.shape[1::-1] != tuple(sp['native']):
+            raise ToolError('Video dimensions differ from the calibrated RGB dimensions')
+        if bundle.orientation['mirrored']:
+            image = np.fliplr(image)
+        small = cv2.resize(image, a.fit_size(sp['native'], 160), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        roi = Bundle.frame_roi(f)
+        crop = gray
+        if roi:
+            x0, y0, x1, y1 = roi
+            h, w = gray.shape
+            crop = gray[max(0, int(y0*h)):min(h, max(int(y0*h)+1, int(y1*h))),
+                        max(0, int(x0*w)):min(w, max(int(x0*w)+1, int(x1*w)))]
+        sharpness = float(cv2.Laplacian(crop, cv2.CV_64F).var()) if crop.size else 0.
+        transitions = []
+        difference, flow_px = 0., 0.
+        if previous is not None:
+            difference = float(np.mean(cv2.absdiff(gray, previous))/255)
+            if (roi is None) != (previous_row.get('roi') is None):
+                transitions.append('roi_loss' if roi is None else 'roi_return')
+            # Optical flow observes object/camera motion without assuming IMU
+            # measures object rotation. Only a transition-retention heuristic.
+            flow = cv2.calcOpticalFlowFarneback(previous, gray, None, .5, 2, 15, 2, 5, 1.1, 0)
+            magnitude = np.linalg.norm(flow, axis=2)
+            flow_px = float(np.percentile(magnitude, 90))
+            dt = max(float(f['t_rgb']-previous_row['t']), 1e-6)
+            if flow_px/max(gray.shape)/dt > .8 or (roi is not None and previous_row.get('roi') is not None and a._roi_iou(roi, previous_row['roi']) < .25):
+                transitions.append('fast_motion')
+            if difference > .12:
+                transitions.append('large_frame_difference')
+        row = dict(f, id=int(id), t=float(f['t_rgb']), phase=bundle.phase_at(f['t_rgb']),
+                   depth=a.pair_depth(f['t_rgb'], samples, interval), sharpness=sharpness, roi=roi,
+                   transitions=transitions, frame_difference=difference, flow_px=flow_px)
+        result.append(row)
+        previous, previous_row = gray, row
+        if len(result) % 30 == 0:
+            ctx.progress(.1+.35*len(result)/max(1, len(source)), 'Analysing handheld frames')
+    return result, interval
+
+
+@tracked(inputs=_inputs,
+         outputs=['hh/ingest.json', 'hh/frames.json', 'hh/camera.json', 'hh/spaces.json',
+                  'hh/track', 'hh/depth', 'images', 'image_meta.json'],
+         config=_config, model_revisions={})
+def st_ingest(ctx):
+    start = time.perf_counter()
+    own_provenance = not hasattr(ctx, 'provenance')
+    if own_provenance:
+        StageProvenance(ctx, 'ingest', st_ingest)
+    try:
+        root = _locate(ctx)
+        declare(ctx, inputs=[root.relative_to(ctx.job_dir.resolve()).as_posix()])
+        before = _hashes(root)
+        previous = ctx.job_dir / 'hh/ingest.json'
+        if previous.exists():
+            old = json.loads(previous.read_text(encoding='utf-8'))
+            if old.get('recording_sha256') != before:
+                raise ToolError('Recording files changed after ingest; the recording must remain immutable')
+        bundle = Bundle.load(root)
+        cam, sp = a.build_camera(bundle)
+        estimated = estimate_storage(bundle, cam, sp)
+        if estimated > settings.hh_max_decoded_bytes:
+            raise ToolError(f'Handheld decoded-storage limit exceeded: estimated {estimated:,} bytes, limit {settings.hh_max_decoded_bytes:,}. Reduce frame size/budgets or increase hh_max_decoded_bytes.')
+        verification = bundle.verify()
+        errors = bundle.validate_for_handheld(verification)
+        if errors:
+            raise ToolError('Cannot ingest handheld recording: '+'; '.join(errors))
+        warnings = bundle.handheld_warnings(verification)
+        if not cam['rectified']:
+            warnings.append('Lens rectification unavailable (no LUT, e.g. ARKit); PINHOLE resampling uses reported intrinsics, residual distortion is uncorrected.')
+        frames, interval = _analyse(bundle, cam, sp, ctx, warnings)
+        frames, budget = a.select_frames(frames, bundle.seed['frame_id'])
+        warnings.extend(budget['warnings'])
+        selected = {f['id']: f for f in frames if f['use']['track']}
+        coordinates = a.CoordinateSpaces(sp)
+        meta, published = {}, set()
+        for rel in ('images', 'hh/track', 'hh/depth'):
+            (ctx.job_dir / rel).mkdir(parents=True, exist_ok=True)
+        for id, image in a.decode_rgb(bundle, warnings=warnings, cancel=ctx.cancel):
+            if id not in selected:
+                continue
+            f = selected[id]
+            for target, path in [('tracking', a.track_image_path(ctx.job_dir, id)),
+                                 *([('working', a.working_image_path(ctx.job_dir, id))] if f['use']['pose'] else [])]:
+                mx, my = coordinates.remap(id, target)
+                corrected = cv2.remap(image, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+                _image(path, corrected)
+                published.add(path)
+                if target == 'working':
+                    meta[path.name] = dict(orientation=1, width=cam['width'], height=cam['height'], group='hh',
+                                          source=f"{root.relative_to(ctx.job_dir.resolve()).as_posix()}/video/seg_{f['seg']:04d}.mov#frame={f['seg_frame']}",
+                                          camera='hh PINHOLE', frame_id=id)
+            if f['depth'] is not None:
+                d = a.adapt_depth(bundle, f, f['depth'], cam, coordinates, settings.hh_clock_bound_ms)
+                if d is not None:
+                    path = ctx.job_dir / 'hh/depth' / f'f_{id:06d}.npz'
+                    _depth(path, d)
+                    published.add(path)
+            ctx.progress(.5+.45*len(meta)/max(1, budget['pose']), 'Writing calibrated handheld observations')
+        # A rerun with smaller budgets must not leave stale selected observations.
+        for rel, pattern in [('images', 'f_*.jpg'), ('hh/track', 'f_*.jpg'), ('hh/depth', 'f_*.npz')]:
+            for p in (ctx.job_dir / rel).glob(pattern):
+                if p not in published:
+                    p.unlink()
+        if _hashes(root) != before:
+            raise ToolError('Recording files changed while ingest was running')
+        warnings = list(dict.fromkeys(warnings))
+        ctx.warnings.extend(w for w in warnings if w not in ctx.warnings)
+        revision = hashlib.sha256(json.dumps(dict(recording=before, camera=cam, config=_config(ctx)), sort_keys=True).encode()).hexdigest()[:16]
+        cam['image_revision'] = sp['image_revision'] = revision
+        table = dict(version=1, rgb=dict(width=cam['width'], height=cam['height']),
+                     tracking=dict(width=sp['tracking'][0], height=sp['tracking'][1]),
+                     depth_interval_s=interval, frames=frames, image_revision=revision,
+                     seed={**bundle.seed, 'space': 'native_norm'}, phases=bundle.phases)
+        atomic_json(ctx.job_dir / 'hh/camera.json', cam)
+        atomic_json(ctx.job_dir / 'hh/spaces.json', sp)
+        atomic_json(ctx.job_dir / 'hh/frames.json', table)
+        atomic_json(ctx.job_dir / 'image_meta.json', meta)
+        atomic_json(ctx.job_dir / 'hh/ingest.json', dict(version=1, recording_sha256=before,
+                    recording_root=root.relative_to(ctx.job_dir.resolve()).as_posix(),
+                    committed_prefix_only=True, verification=verification, budget=budget,
+                    estimated_decoded_bytes=estimated, decoded_bytes=sum(p.stat().st_size for p in published),
+                    warnings=warnings, seconds=time.perf_counter()-start, image_revision=revision,
+                    transition_thresholds=dict(frame_difference=.12, flow_image_fraction_per_second=.8, roi_iou=.25)))
+        ctx.update_job(dict(image_count=len(meta), recording={**ctx.job.get('recording', {}),
+                           'root': root.relative_to(ctx.job_dir.resolve()).as_posix()},
+                           handheld=dict(frames=len(frames), tracking=budget['track'], selected=len(meta))))
+        if own_provenance:
+            ctx.provenance.publish()
+        ctx.progress(1., 'Handheld recording ingested')
+    except (BundleError, ValueError, KeyError, OSError) as e:
+        raise ToolError(f'Cannot ingest handheld recording: {e}') from e
