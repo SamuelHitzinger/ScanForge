@@ -44,7 +44,11 @@ Write-Host "New app build: $Out (run $($run.databaseId))" -ForegroundColor Green
 
 $goios = Join-Path $env:USERPROFILE "ScanForgeServer\tools\go-ios\ios.exe"
 if (Test-Path $goios) {
-  $devices = (& $goios list 2>$null | Select-Object -Last 1 | ConvertFrom-Json).deviceList
+  # go-ios prints a harmless warning on stderr; don't let it stop the script.
+  $ErrorActionPreference = "Continue"
+  $line = & cmd /c "`"$goios`" list 2>nul" | Select-Object -Last 1
+  $devices = $null
+  try { $devices = ($line | ConvertFrom-Json).deviceList } catch {}
   if ($devices) { Write-Host "iPhone connected." } else { Write-Warning "No iPhone connected over USB." }
 }
 Write-Host ""

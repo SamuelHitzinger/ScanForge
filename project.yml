@@ -22,6 +22,9 @@ targets:
       path: ScanForge/Resources/Info.plist
       properties:
         CFBundleDisplayName: ScanForge
+        # take versions from build settings (CI sets CURRENT_PROJECT_VERSION = run number)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIRequiredDeviceCapabilities: [arkit, arm64]
