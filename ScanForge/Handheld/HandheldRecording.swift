@@ -6,6 +6,7 @@ import Foundation
 enum HandheldSensor: String, CaseIterable, Identifiable {
     case avfLiDAR = "avf-lidar"
     case arkitSceneDepth = "arkit-scenedepth"
+    case frontTrueDepth = "avf-truedepth"
 
     var id: String { rawValue }
 
@@ -13,10 +14,17 @@ enum HandheldSensor: String, CaseIterable, Identifiable {
         switch self {
         case .avfLiDAR: return "Rear LiDAR (AVFoundation)"
         case .arkitSceneDepth: return "Rear LiDAR (ARKit sceneDepth)"
+        case .frontTrueDepth: return "Front TrueDepth (experimental)"
         }
     }
 
-    var labMode: LabMode { self == .avfLiDAR ? .rearLiDAR : .arkitSceneDepth }
+    var labMode: LabMode {
+        switch self {
+        case .avfLiDAR: return .rearLiDAR
+        case .arkitSceneDepth: return .arkitSceneDepth
+        case .frontTrueDepth: return .frontTrueDepth
+        }
+    }
 
     private static let key = "handheldSensor"
 

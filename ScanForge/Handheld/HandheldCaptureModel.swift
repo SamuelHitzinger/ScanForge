@@ -20,6 +20,20 @@ final class HandheldCaptureModel {
     private(set) var scanElapsed = 0.0
     var prompt = ""
     var sensor = HandheldSensor.current
+    var experimentalSelfie = UserDefaults.standard.bool(forKey: "handheldExperimentalSelfie") {
+        didSet {
+            UserDefaults.standard.set(experimentalSelfie, forKey: "handheldExperimentalSelfie")
+            if !experimentalSelfie && sensor == .frontTrueDepth { sensor = .avfLiDAR }
+        }
+    }
+    var liveGuidanceEnabled = LiveModelStore.installed && (UserDefaults.standard.object(forKey: "handheldLiveGuidance") as? Bool != false) {
+        didSet { UserDefaults.standard.set(liveGuidanceEnabled, forKey: "handheldLiveGuidance") }
+    }
+    private(set) var guidance = LiveGuidance.Snapshot()
+    private(set) var installingModels = false
+    private(set) var modelStatus = LiveModelStore.installed ? "EdgeTAM installed" : "EdgeTAM not installed — Phase 1 ROI feedback"
+    private var livePipeline: LiveGuidance?
+    private var liveLostAt: Double?
     private(set) var starting = false
     private let store: ProjectStore
     let projectID: UUID
@@ -42,6 +56,7 @@ final class HandheldCaptureModel {
         self.projectID = projectID
         self.store = store
         prompt = store.project(id: projectID)?.prompt ?? ""
+        if !experimentalSelfie && sensor == .frontTrueDepth { sensor = .avfLiDAR }
     }
 
     var isRecording: Bool {
@@ -63,10 +78,11 @@ final class HandheldCaptureModel {
 
     private func begin() {
         guard var project = store.project(id: projectID) else { return }
+        guard sensor != .frontTrueDepth || experimentalSelfie else { error = "Enable experimental selfie mode first."; return }
         let arkit = sensor == .arkitSceneDepth
         let formats = arkit ? LabFormat.arFormats() : (sensor.labMode.captureDevice().map(LabFormat.avFormats(for:)) ?? [])
         guard let format = HandheldConfig.pickFormat(formats, arkit: arkit) else {
-            error = "The selected rear depth camera is not available on this device."
+            error = "The selected depth camera is not available on this device."
             return
         }
         let estimate = HandheldConfig.sizeEstimate(for: format, arkit: arkit)
@@ -84,14 +100,16 @@ final class HandheldCaptureModel {
         let fps = HandheldConfig.fps(for: format, arkit: arkit)
         rgbFormat = ["codec": "hevc", "lossy": true, "width": format.width, "height": format.height,
                      "fps": fps, "stabilization": arkit ? "ARKit default (no public control)" : "off",
-                     "camera": "back_wide", "auto_macro": false,
+                     "camera": sensor == .frontTrueDepth ? "front_truedepth" : "back_wide", "auto_macro": false,
                      "locks": ["focus": false, "exposure": false, "white_balance": false]]
         let manifest: [String: Any] = [
             "format": "scanforge-rgbd", "version": 1, "capture_mode": "handheld",
             "mode": sensor.rawValue, "clock_domain": "host_uptime_s", "app": HandheldConfig.appInfo,
             "created": ISO8601DateFormatter().string(from: Date()), "device": LabCapabilities.deviceInfo(),
             "phases": [[String: Any]](), "rgb_format": rgbFormat,
-            "orientation": ["sensor": "landscape_native", "mirrored": false, "interface": "portrait", "camera_position": "back"],
+            // Pixels stay unmirrored; only HandheldPreview mirrors the front-camera display.
+            "orientation": ["sensor": "landscape_native", "mirrored": false, "preview_mirrored": sensor == .frontTrueDepth,
+                            "interface": "portrait", "camera_position": sensor == .frontTrueDepth ? "front" : "back"],
             "size_estimate": estimate.manifest,
         ]
         do {
@@ -106,11 +124,24 @@ final class HandheldCaptureModel {
             store.activeHandheldProjectID = projectID
             let writer = try RGBDRecordingWriter(folder: folder, manifest: manifest, fps: fps)
             recordingID = writer.recordingID
-            let source: LabCaptureSource = arkit
-                ? ARKitLabSource(mode: sensor.labMode, format: format, filtered: false)
-                : AVFLabSource(mode: sensor.labMode, format: format, filtered: false)
+            let source: LabCaptureSource
+            if arkit { source = ARKitLabSource(mode: sensor.labMode, format: format, filtered: false) }
+            else if sensor == .frontTrueDepth { source = SelfieCaptureSource(mode: sensor.labMode, format: format, filtered: false) }
+            else { source = AVFLabSource(mode: sensor.labMode, format: format, filtered: false) }
             source.profile = .handheld
             source.feedback = HandheldFeedback(queue: source.queue)
+            if liveGuidanceEnabled {
+                let pipeline = LiveGuidance(front: sensor == .frontTrueDepth)
+                livePipeline = pipeline
+                source.feedback?.liveGuidance = pipeline
+                pipeline.onUpdate = { [weak self, weak pipeline] snapshot in
+                    Task { @MainActor in
+                        guard let self, let pipeline, self.livePipeline === pipeline, self.isRecording else { return }
+                        self.guidance = snapshot
+                        if self.state == .scanning && self.sensor != .frontTrueDepth { self.cue(snapshot.coverage.prompt) }
+                    }
+                }
+            }
             source.onLive = { [weak self, weak source] live in Task { @MainActor in
                 guard let self, let source, self.source === source else { return }
                 self.apply(live)
@@ -185,7 +216,8 @@ final class HandheldCaptureModel {
             self.rgbFormat["locks"] = locks
             source.setManifestValue("rgb_format", self.rgbFormat)
             self.closePhase()
-            guard locks["focus"] as? Bool == true, locks["exposure"] as? Bool == true,
+            let focusReady = locks["focus"] as? Bool == true || (self.sensor == .frontTrueDepth && locks["fixed_focus"] as? Bool == true)
+            guard focusReady, locks["exposure"] as? Bool == true,
                   locks["white_balance"] as? Bool == true else {
                 self.error = "The camera could not lock focus, exposure and white balance. Retake using rear AVFoundation LiDAR."
                 self.stop(reason: "failed")
@@ -230,8 +262,16 @@ final class HandheldCaptureModel {
         self.live = live
         if live.frameID != nil { lastFrameAt = HostClock.now() }
         guard let feedback = live.feedback, selectedAt != nil else { return }
+        var tracking = feedback.tracking
+        var lostSeconds = feedback.lostSeconds
+        if livePipeline != nil, guidance.segmentation.frames > 0 {
+            tracking = guidance.segmentation.mask.map { HostClock.now() - $0.time < 0.35 } ?? false
+            if tracking { liveLostAt = nil }
+            else if liveLostAt == nil { liveLostAt = HostClock.now() }
+            lostSeconds = liveLostAt.map { HostClock.now() - $0 } ?? 0
+        }
         let text: String
-        if !feedback.tracking && feedback.lostSeconds > 0 { text = "Object lost. Keep it in view." }
+        if !tracking && lostSeconds > 0 { text = "Object lost. Keep it in view." }
         else if !feedback.inFrame { text = "Keep the whole object in view." }
         else if feedback.tooFast { text = "Move more slowly." }
         else if feedback.blurry { text = "The object looks blurry. Hold still briefly." }
@@ -239,11 +279,11 @@ final class HandheldCaptureModel {
         else if let distance = feedback.distance, distance > HandheldConfig.tooFar { text = "Move a little closer." }
         else { text = "Keep the object in view. Feedback is approximate." }
         feedbackText = text
-        if feedback.lostSeconds > 0 && !lossCued {
+        if lostSeconds > 0 && !lossCued {
             lossCued = true
             cue(text, force: true)
         } else if state == .scanning { cue(text) }
-        if feedback.lostSeconds >= HandheldConfig.lostStopSeconds { stop(reason: "target_lost") }
+        if lostSeconds >= HandheldConfig.lostStopSeconds { stop(reason: "target_lost") }
     }
 
     private func tick() {
@@ -274,6 +314,7 @@ final class HandheldCaptureModel {
         guard isRecording, let source else { return }
         sequence?.cancel()
         watchdog?.cancel()
+        livePipeline?.stop()
         if reason != "interrupted" { closePhase() }
         state = .finishing
         countdown = nil
@@ -292,6 +333,7 @@ final class HandheldCaptureModel {
         store.activeHandheldProjectID = nil
         UIApplication.shared.isIdleTimerDisabled = false
         source = nil
+        livePipeline = nil
         live.seedFrame = nil
         guard var project = store.project(id: projectID), var info = project.handheld else { state = .failed; return }
         let folder = store.paths(for: projectID).handheldBundle(info.bundleFolder)
@@ -312,6 +354,25 @@ final class HandheldCaptureModel {
         phases = []; scanStart = nil; selectedAt = nil; scanElapsed = 0
         lossCued = false
         live = LabLive(); error = nil; state = .intro
+        guidance = LiveGuidance.Snapshot()
+        liveLostAt = nil
+    }
+
+    func installLiveModels() {
+        guard !installingModels, let config = PCServerConfig.load() else {
+            modelStatus = "Pair this phone with the PC in Settings first."
+            return
+        }
+        installingModels = true
+        modelStatus = "Downloading and compiling EdgeTAM…"
+        Task { [weak self] in
+            do {
+                try await Task.detached { try await LiveModelStore.install(config: config) }.value
+                self?.modelStatus = "EdgeTAM installed"
+                self?.liveGuidanceEnabled = true
+            } catch { self?.modelStatus = error.localizedDescription }
+            self?.installingModels = false
+        }
     }
 
     func shutdown() {

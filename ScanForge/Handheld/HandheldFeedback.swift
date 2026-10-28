@@ -50,6 +50,8 @@ final class HandheldFeedback {
     }
 
     private(set) var state = State()
+    /// Optional Phase 2 worker. Nil preserves the Phase 1 capture path exactly.
+    var liveGuidance: LiveGuidance?
     private let queue: DispatchQueue
     private let seedQueue = DispatchQueue(label: "scanforge.handheld.seed", qos: .userInitiated)
     private var handler = VNSequenceRequestHandler()
@@ -71,6 +73,7 @@ final class HandheldFeedback {
     /// Segment precisely the recorded image the user tapped, not a later capture frame.
     func seed(at point: CGPoint, frame: LabSeedFrame, completion: @escaping (CGRect) -> Void) {
         queue.async { [self] in
+            liveGuidance?.seed(at: point, frame: frame)
             let generation = UUID()
             seedGeneration = generation
             request = nil
@@ -104,6 +107,7 @@ final class HandheldFeedback {
     // MARK: - Frames (capture queue)
 
     func process(_ frame: inout RGBDRecordingWriter.Frame) {
+        defer { liveGuidance?.submit(frame, feedback: state) }
         guard let pb = frame.pixelBuffer, let t = frame.rgbTime else { return }
         if let lostAt {
             state.tracking = false

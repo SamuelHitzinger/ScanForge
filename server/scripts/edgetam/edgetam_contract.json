@@ -1,0 +1,411 @@
+{
+  "version": 1,
+  "source": "AhmadYarAI/EdgeTAM-CoreML-Video",
+  "revision": "6bfdd4765e42508c7707566fff52e65add8b8e3a",
+  "compute_units": "cpuAndGPU",
+  "models": [
+    {
+      "name": "EdgeTAMVideoImageEncoder.mlpackage",
+      "inputs": [
+        {
+          "name": "image",
+          "shape": [
+            1,
+            3,
+            1024,
+            1024
+          ],
+          "dtype": "RGB8",
+          "kind": "image"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "raw_vision_features",
+          "shape": [
+            1,
+            256,
+            64,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "initial_vision_features",
+          "shape": [
+            1,
+            256,
+            64,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "high_res_feature_0",
+          "shape": [
+            1,
+            32,
+            256,
+            256
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "high_res_feature_1",
+          "shape": [
+            1,
+            64,
+            128,
+            128
+          ],
+          "dtype": "FLOAT16"
+        }
+      ]
+    },
+    {
+      "name": "EdgeTAMVideoInitializer.mlpackage",
+      "inputs": [
+        {
+          "name": "initial_vision_features",
+          "shape": [
+            1,
+            256,
+            64,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "high_res_feature_0",
+          "shape": [
+            1,
+            32,
+            256,
+            256
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "high_res_feature_1",
+          "shape": [
+            1,
+            64,
+            128,
+            128
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "point_coords",
+          "shape": [
+            1,
+            1,
+            2
+          ],
+          "dtype": "FLOAT16",
+          "shape_range": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              4
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "name": "point_labels",
+          "shape": [
+            1,
+            1
+          ],
+          "dtype": "INT32",
+          "shape_range": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              4
+            ]
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "low_res_mask",
+          "shape": [
+            1,
+            1,
+            256,
+            256
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "high_res_mask",
+          "shape": [
+            1,
+            1,
+            1024,
+            1024
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "best_iou",
+          "shape": [
+            1
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "object_pointer",
+          "shape": [
+            1,
+            256
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "object_score",
+          "shape": [
+            1,
+            1
+          ],
+          "dtype": "FLOAT16"
+        }
+      ]
+    },
+    {
+      "name": "EdgeTAMVideoMemoryEncoder.mlpackage",
+      "inputs": [
+        {
+          "name": "raw_vision_features",
+          "shape": [
+            1,
+            256,
+            64,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "high_res_mask",
+          "shape": [
+            1,
+            1,
+            1024,
+            1024
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "object_score",
+          "shape": [
+            1,
+            1
+          ],
+          "dtype": "FLOAT16"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "memory_features",
+          "shape": [
+            1,
+            512,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "memory_positions",
+          "shape": [
+            1,
+            512,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "temporal_positions",
+          "shape": [
+            7,
+            64
+          ],
+          "dtype": "FLOAT16"
+        }
+      ]
+    },
+    {
+      "name": "EdgeTAMVideoPropagator.mlpackage",
+      "inputs": [
+        {
+          "name": "raw_vision_features",
+          "shape": [
+            1,
+            256,
+            64,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "high_res_feature_0",
+          "shape": [
+            1,
+            32,
+            256,
+            256
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "high_res_feature_1",
+          "shape": [
+            1,
+            64,
+            128,
+            128
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "spatial_bank",
+          "shape": [
+            1,
+            7,
+            512,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "spatial_positions",
+          "shape": [
+            1,
+            7,
+            512,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "pointer_bank",
+          "shape": [
+            1,
+            16,
+            256
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "attention_bias",
+          "shape": [
+            1,
+            1,
+            1,
+            3648
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "rotary_weight",
+          "shape": [
+            1,
+            1792
+          ],
+          "dtype": "FLOAT16"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "low_res_mask",
+          "shape": [
+            1,
+            1,
+            256,
+            256
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "high_res_mask",
+          "shape": [
+            1,
+            1,
+            1024,
+            1024
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "best_iou",
+          "shape": [
+            1
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "object_pointer",
+          "shape": [
+            1,
+            256
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "object_score",
+          "shape": [
+            1,
+            1
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "memory_features",
+          "shape": [
+            1,
+            512,
+            64
+          ],
+          "dtype": "FLOAT16"
+        },
+        {
+          "name": "memory_positions",
+          "shape": [
+            1,
+            512,
+            64
+          ],
+          "dtype": "FLOAT16"
+        }
+      ]
+    }
+  ],
+  "preprocessing": {
+    "image": "native unmirrored RGB8, stretch to 1024x1024; model embeds normalization",
+    "coordinates": "native_norm top-left pixel edges; prompt xy = clamp(native_norm * 1024 - 0.5, 0, 1023); SAM adds 0.5 internally",
+    "mask": "low_res_mask logits > 0; nearest resample in native_norm; feedback only"
+  },
+  "memory": {
+    "conditioning_slots": 1,
+    "recent_slots": 6,
+    "tokens_per_spatial_slot": 512,
+    "channels": 64,
+    "pointer_slots": 16,
+    "pointer_channels": 256,
+    "positions": "conditioning + temporal_positions[6]; recent oldest to newest right-aligned in slots 1...6, add temporal_positions[6-slot]",
+    "attention_bias": "0 for occupied spatial tokens and pointer tokens (4 per pointer), -10000 for padding",
+    "rotary_weight": "1 for occupied slots' 256 2D spatial tokens, 0 for empty slots; shape [1,1792]",
+    "commit": "seed immutable; up to six recent accepted memories and fifteen recent pointers; rejected mask ends tracking until explicit retap"
+  },
+  "validation": "Interface extracted from protobuf. Swift bank orchestration requires device parity validation; no local Core ML runtime on Linux/Windows."
+}

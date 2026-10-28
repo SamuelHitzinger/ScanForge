@@ -64,20 +64,29 @@ struct HandheldCaptureView: View {
             }
             Section("Depth source") {
                 Picker("Sensor", selection: $model.sensor) {
-                    ForEach(HandheldSensor.allCases) { Text($0.title).tag($0) }
+                    ForEach(HandheldSensor.allCases.filter { $0 != .frontTrueDepth || model.experimentalSelfie }) { Text($0.title).tag($0) }
                 }
+                Toggle("Experimental — pending sensor test (E0)", isOn: $model.experimentalSelfie)
+                Text("Enables front TrueDepth with a mirrored preview. Sensor pixels remain unmirrored.").font(.caption)
                 Text("Sensor comparison is pending real recordings. ARKit controls its own stabilization; rear AVFoundation LiDAR is the default.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Live guidance") {
+                Toggle("Segmentation, depth preview and heuristic directions", isOn: $model.liveGuidanceEnabled)
+                Text(model.modelStatus).font(.caption)
+                Button(model.installingModels ? "Installing…" : "Install EdgeTAM from paired PC") { model.installLiveModels() }
+                    .disabled(model.installingModels)
+                NavigationLink("Sustained live benchmark (Sensor Lab)") { LiveBenchmarkView() }
+            }
             if let error = model.error { Text(error).foregroundStyle(.red) }
             Button(model.starting ? "Starting…" : "Continue") { model.start() }
-                .disabled(model.starting)
+                .disabled(model.starting || model.installingModels)
         }
     }
 
     private var capture: some View {
         VStack(spacing: 12) {
-            HandheldPreview(live: model.live, onSelect: { point, frame in model.select(point: point, frame: frame) })
+            HandheldPreview(live: model.live, front: model.sensor == .frontTrueDepth, onSelect: { point, frame in model.select(point: point, frame: frame) })
                 .overlay {
                     if let number = model.countdown {
                         Text("\(number)").font(.system(size: 96, weight: .bold)).foregroundStyle(.white).shadow(radius: 8)
@@ -90,13 +99,14 @@ struct HandheldCaptureView: View {
                     Text("Recording is running. Tap the object in the preview.").font(.caption).foregroundStyle(.secondary)
                 }
                 Text(model.feedbackText).font(.footnote).multilineTextAlignment(.center)
+                if model.liveGuidanceEnabled { LiveGuidanceView(snapshot: model.guidance) }
                 if let distance = model.live.feedback?.distance {
                     Text(String(format: "Object distance: %.0f cm (approximate)", distance * 100)).font(.caption)
                 }
                 if model.state == .scanning {
                     Text(String(format: "%.0f / 60 s", model.scanElapsed)).monospacedDigit()
                 }
-                Text("Feedback is approximate. It does not measure how many sides have been seen.")
+                Text(model.liveGuidanceEnabled ? "Live guidance is heuristic, not a reconstruction or completeness measurement." : "Feedback is approximate. It does not measure how many sides have been seen.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Stop and keep recording") { model.stop() }.buttonStyle(.borderedProminent)
             }.padding(.horizontal).padding(.bottom)

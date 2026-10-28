@@ -35,6 +35,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="ScanForge", version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
+app.include_router(__import__("scanforge_server.models_route", fromlist=["router"]).router)
 COOKIE = "sf_token"
 OPEN_PATHS = {"/api/pair", "/api/health"}
 
