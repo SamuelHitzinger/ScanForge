@@ -34,6 +34,17 @@ meshes at about 1–3 cm error, while photogrammetry reaches sub-cm. So photogra
 and LiDAR supplies scale and robustness. The iPhone can only build Apple's `.reduced` detail
 level, so full detail comes from the PC route.
 
+## Updating the app on the iPhone (day to day)
+
+The project lives in `C:\Users\samue\ScanForge` (pushed to GitHub `SamuelHitzinger/ScanForge`).
+1. Commit and push changes. GitHub Actions builds the app; every build gets its own build
+   number (shown in Settings → General → iPhone Storage → ScanForge).
+2. `powershell -ExecutionPolicy Bypass -File scripts\update-phone.ps1`. It waits for that build
+   and puts it at `dist\ScanForge.ipa`, which is always the same path.
+3. Plug in the iPhone, close ScanForge on the phone, and press **Start** in Sideloadly. That same
+   file stays selected, so Start is all it takes. Do the same every 7 days to renew the free
+   signature.
+
 ## Building it from Windows (no Mac needed)
 
 iOS apps must be compiled with Xcode on macOS. Two options:
