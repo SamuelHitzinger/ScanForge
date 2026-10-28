@@ -648,4 +648,11 @@ dimensions and reports together.
     (4+1 bins × 3σ).
   - Oracle-mask development runs: turntable / both / regrip register 225/225 frames in
     one component. Medians are 0.32° / 1.76 mm, 0.20° / 1.16 mm and 0.15° / 0.64 mm.
+- **ARKit handheld path (§7 "stabilisation off"):** ARKit offers no public stabilisation
+  control. The default handheld source is rear AVFoundation LiDAR (stabilisation `.off`).
+  ARKit sceneDepth stays selectable only as an experimental setting, because it is one of the
+  two E0 candidates.
+  - The setting is off by default and labelled "stabilisation can't be turned off; pending
+    E0".
+  - The manifest records `stabilization: "uncontrolled (ARKit)"` rather than claiming off.
 
