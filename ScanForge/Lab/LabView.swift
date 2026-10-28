@@ -99,6 +99,7 @@ final class LabRecorderModel {
     var error: String?
 
     private var source: LabCaptureSource?
+    private var recordingID: UUID?
     private var stopTask: Task<Void, Never>?
     private var countdownTask: Task<Void, Never>?
     private let store: LabStore
@@ -185,7 +186,7 @@ final class LabRecorderModel {
     /// Bytes per second this recording will need (video + depth, before depth compression).
     private var estimatedRate: Double {
         guard let format else { return 0 }
-        let fps = min(format.fps, mode == .arkitSceneDepth ? format.fps : 30)
+        let fps = HandheldConfig.fps(for: format, arkit: mode == .arkitSceneDepth)
         let video = Double(format.width * format.height) * fps * 0.25 / 8
         let depthPixels = format.depthWidth > 0 ? format.depthWidth * format.depthHeight : 256 * 192
         return video + Double(depthPixels * 5) * fps
@@ -263,12 +264,14 @@ final class LabRecorderModel {
             let report = LabCapabilities.report()
             let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: folder.appendingPathComponent("capabilities.json"))
-            let fps = mode == .arkitSceneDepth ? format.fps : min(format.fps, 30)
+            let fps = HandheldConfig.fps(for: format, arkit: mode == .arkitSceneDepth)
             let writer = try RGBDRecordingWriter(folder: folder, manifest: manifest, fps: fps)
+            recordingID = writer.recordingID
             store.activeFolder = folder
             source.beginRecording(writer)
             isRecording = true
             hasSeed = false
+            live.seedFrame = nil // The displayed frame may still belong to the previous recording.
             UIApplication.shared.isIdleTimerDisabled = true
             let limit = maxSeconds
             stopTask = Task { [weak self] in
@@ -282,7 +285,7 @@ final class LabRecorderModel {
     }
 
     func selectSeed(point: CGPoint, frame: LabSeedFrame) {
-        guard isRecording, !hasSeed, let source else { return }
+        guard isRecording, !hasSeed, frame.recordingID == recordingID, let source else { return }
         hasSeed = true
         source.selectSeed(frame, point: point, prompt: note) {}
         message = "Object selected on recorded frame \(frame.id)."
@@ -373,7 +376,7 @@ struct LabRecordView: View {
     }
 
     private var preview: some View {
-        let orientation: Image.Orientation = model.mode.isFront ? .leftMirrored : .right
+        let orientation: Image.Orientation = model.mode.isFront ? .rightMirrored : .right
         return HStack(spacing: 4) {
             HandheldPreview(live: model.live, front: model.mode.isFront, aspectFill: false,
                             onSelect: { point, frame in model.selectSeed(point: point, frame: frame) })

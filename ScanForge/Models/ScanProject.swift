@@ -140,7 +140,7 @@ struct HandheldInfo: Codable, Hashable {
         case "thermal": return "Stopped because the phone got hot. The data so far is kept."
         case "storage": return "Stopped: the iPhone is almost out of storage. The data so far is kept."
         case "time_limit": return "Stopped at the 60 s limit."
-        case "interrupted": return "The recording was interrupted. Everything up to the interruption is kept: send it as a partial recording, or retake it."
+        case "interrupted": return "The recording was interrupted. Data through the last saved checkpoint is kept: send it as a partial recording, or retake it."
         case "failed": return "Saving failed part-way. Only what was saved before the failure is kept."
         default: return nil
         }

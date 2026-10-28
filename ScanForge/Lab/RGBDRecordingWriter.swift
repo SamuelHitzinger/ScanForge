@@ -48,6 +48,8 @@ final class RGBDRecordingWriter {
     }
 
     let folder: URL
+    /// Frame IDs restart at zero for each recording; a preview seed also needs this identity.
+    let recordingID = UUID()
     private(set) var stats = Stats()
     var sourceDropped: (rgb: Int, depth: Int) = (0, 0)
     var thermalMax = 0
@@ -79,8 +81,8 @@ final class RGBDRecordingWriter {
         return compressedBytes
     }
 
-    /// Set once a disk write failed (any thread). The recording should then be stopped; it is
-    /// finished with status "failed" and only data written before the failure is referenced.
+    /// Set once a disk write failed (any thread). Stop recording; handheld keeps the last
+    /// checkpoint as interrupted, while the legacy Lab close records status "failed".
     var failure: String? {
         lock.lock(); defer { lock.unlock() }
         return diskError
@@ -256,9 +258,9 @@ final class RGBDRecordingWriter {
         lock.lock()
         acceptingMotion = false
         lock.unlock()
-        // An interruption commits nothing beyond the last published checkpoint. In-flight
+        // An interruption or write failure keeps the last published checkpoint. In-flight
         // IO finishes first; an open HEVC segment and pending JSONL lines are not published.
-        if status == "interrupted" && isHandheld {
+        if isHandheld && (status == "interrupted" || failure != nil || videoFailure != nil) {
             closed = true
             writer?.cancelWriting()
             writer = nil
@@ -268,7 +270,7 @@ final class RGBDRecordingWriter {
                 try? framesHandle.close()
                 try? motionHandle.close()
                 if HandheldFiles.recover(folder) == nil { fail(message: "Couldn't close the interrupted manifest.") }
-                let error = failure
+                let error = failure ?? videoFailure
                 DispatchQueue.main.async { completion(error) }
             }
             return
@@ -281,6 +283,15 @@ final class RGBDRecordingWriter {
         if let videoError { manifest["video_error"] = videoError }
         let base = snapshot()
         finishing.notify(queue: io) { [self] in
+            // An asynchronous write/encoder failure may arrive after finish() was called.
+            // The last atomic manifest, not partially updated hash states, is authoritative.
+            if isHandheld, let error = failure {
+                try? framesHandle.close()
+                try? motionHandle.close()
+                _ = HandheldFiles.recover(folder)
+                DispatchQueue.main.async { completion(error) }
+                return
+            }
             // Segment completion handlers have updated `segments` on the io queue by now, and
             // every frames/motion write queued before this block is on disk.
             var closing = base
@@ -299,7 +310,10 @@ final class RGBDRecordingWriter {
             if let calibrationHash { sums["calibration.json"] = calibrationHash }
             if let capabilitiesHash { sums["capabilities.json"] = capabilitiesHash }
             closing["checksums"] = sums
-            do { try writeManifestNow(closing) } catch { fail(error) }
+            do { try writeManifestNow(closing) } catch {
+                fail(error)
+                if isHandheld { _ = HandheldFiles.recover(folder) }
+            }
             try? framesHandle.close()
             try? motionHandle.close()
             let failure = failure
@@ -311,13 +325,22 @@ final class RGBDRecordingWriter {
 
     private func appendVideo(_ pb: CVPixelBuffer, time: Double) -> (Int, Int)? {
         guard videoError == nil else { return nil }
+        if let writer, writer.status == .failed || writer.status == .cancelled {
+            videoError = writer.error?.localizedDescription ?? "The video encoder stopped."
+            return nil
+        }
         if writer == nil || time - segmentStart >= segmentSeconds {
             finishSegment()
             startSegment(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), time: time)
         }
         guard let input, let adaptor, input.isReadyForMoreMediaData else { return nil }
         let pts = CMTime(seconds: time, preferredTimescale: 1_000_000)
-        guard adaptor.append(pb, withPresentationTime: pts) else { return nil }
+        guard adaptor.append(pb, withPresentationTime: pts) else {
+            if let writer, writer.status == .failed || writer.status == .cancelled {
+                videoError = writer.error?.localizedDescription ?? "The video encoder rejected a frame."
+            }
+            return nil
+        }
         let index = segmentFrames
         segmentFrames += 1
         let seg = segmentIndex

@@ -129,7 +129,8 @@ struct HandheldPreview: View {
                 let rotation: HandheldCoordinates.Rotation = front ? .counterclockwise : .clockwise
                 let rotated = HandheldCoordinates.displaySize(native, rotation: rotation)
                 let frame = live.seedFrame
-                Image(decorative: image, scale: 1, orientation: front ? .leftMirrored : .right)
+                // rightMirrored means counterclockwise, THEN horizontal mirror (EXIF 7).
+                Image(decorative: image, scale: 1, orientation: front ? .rightMirrored : .right)
                     .resizable()
                     .aspectRatio(rotated.width / rotated.height, contentMode: aspectFill ? .fill : .fit)
                     .frame(width: geometry.size.width, height: geometry.size.height)

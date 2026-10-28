@@ -24,6 +24,7 @@ final class HandheldCaptureModel {
     private let store: ProjectStore
     let projectID: UUID
     private var source: LabCaptureSource?
+    private var recordingID: UUID?
     private var sequence: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var startedAt = 0.0
@@ -104,21 +105,33 @@ final class HandheldCaptureModel {
             try store.save(project)
             store.activeHandheldProjectID = projectID
             let writer = try RGBDRecordingWriter(folder: folder, manifest: manifest, fps: fps)
+            recordingID = writer.recordingID
             let source: LabCaptureSource = arkit
                 ? ARKitLabSource(mode: sensor.labMode, format: format, filtered: false)
                 : AVFLabSource(mode: sensor.labMode, format: format, filtered: false)
             source.profile = .handheld
             source.feedback = HandheldFeedback(queue: source.queue)
-            source.onLive = { [weak self] live in Task { @MainActor in self?.apply(live) } }
-            source.onInterrupted = { [weak self] in Task { @MainActor in self?.stop(reason: "interrupted") } }
-            source.onTimeLimit = { [weak self] in Task { @MainActor in self?.stop(reason: "time_limit") } }
-            source.onError = { [weak self] error in Task { @MainActor in
-                self?.error = error
-                self?.stop(reason: "interrupted")
+            source.onLive = { [weak self, weak source] live in Task { @MainActor in
+                guard let self, let source, self.source === source else { return }
+                self.apply(live)
             } }
-            source.onWriteFailure = { [weak self] error in Task { @MainActor in
-                self?.error = error
-                self?.stop(reason: "failed")
+            source.onInterrupted = { [weak self, weak source] in Task { @MainActor in
+                guard let self, let source, self.source === source else { return }
+                self.stop(reason: "interrupted")
+            } }
+            source.onTimeLimit = { [weak self, weak source] in Task { @MainActor in
+                guard let self, let source, self.source === source else { return }
+                self.stop(reason: "time_limit")
+            } }
+            source.onError = { [weak self, weak source] error in Task { @MainActor in
+                guard let self, let source, self.source === source else { return }
+                self.error = error
+                self.stop(reason: "interrupted")
+            } }
+            source.onWriteFailure = { [weak self, weak source] error in Task { @MainActor in
+                guard let self, let source, self.source === source else { return }
+                self.error = error
+                self.stop(reason: "failed")
             } }
             self.source = source
             source.beginRecording(writer)
@@ -144,13 +157,16 @@ final class HandheldCaptureModel {
     }
 
     func select(point: CGPoint, frame: LabSeedFrame) {
-        guard state == .tapSeed, let source else { return }
+        guard state == .tapSeed, frame.recordingID == recordingID, let source else { return }
         state = .countdown
         selectedAt = HostClock.now()
         phase("settle")
         source.focus(at: point)
-        source.selectSeed(frame, point: point, prompt: prompt) { [weak self] in
-            Task { @MainActor in self?.beginCountdown() }
+        source.selectSeed(frame, point: point, prompt: prompt) { [weak self, weak source] in
+            Task { @MainActor in
+                guard let self, let source, self.source === source else { return }
+                self.beginCountdown()
+            }
         }
     }
 
@@ -272,6 +288,7 @@ final class HandheldCaptureModel {
     }
 
     private func finished(failure: String?) {
+        error = failure ?? error
         store.activeHandheldProjectID = nil
         UIApplication.shared.isIdleTimerDisabled = false
         source = nil

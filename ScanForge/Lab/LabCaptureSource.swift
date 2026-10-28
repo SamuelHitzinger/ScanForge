@@ -61,6 +61,7 @@ struct LabLive {
 /// A deep copy of the exact RGB frame displayed by the preview, already accepted by the
 /// encoder. Retained only until selection; capture never holds camera-owned buffers for UI.
 struct LabSeedFrame {
+    let recordingID: UUID
     let id: Int
     let time: Double
     let pixelBuffer: CVPixelBuffer
@@ -187,14 +188,17 @@ class LabCaptureSource: NSObject {
 
     func selectSeed(_ frame: LabSeedFrame, point: CGPoint, prompt: String?, completion: @escaping () -> Void) {
         queue.async { [self] in
-            guard let writer, !seedSelected else { return }
+            guard let writer, writer.recordingID == frame.recordingID, !seedSelected else { return }
             seedSelected = true
             var seed = HandheldCoordinates.seed(frameID: frame.id, time: frame.time, point: point, prompt: prompt)
             writer.setManifestValue("seed", seed)
             guard let feedback else { DispatchQueue.main.async { completion() }; return }
-            feedback.seed(at: point, frame: frame) { [weak self] box in
+            feedback.seed(at: point, frame: frame) { [weak self, weak writer] box in
+                // Segmentation can finish after stop/retake. Never attach its result to
+                // whichever writer happens to be running by then.
+                guard let self, let writer, self.writer === writer else { return }
                 seed["roi"] = HandheldCoordinates.roi(box)
-                self?.writer?.setManifestValue("seed", seed)
+                writer.setManifestValue("seed", seed)
                 DispatchQueue.main.async { completion() }
             }
         }
@@ -284,8 +288,8 @@ class LabCaptureSource: NSObject {
             if let written, written.rgbStored {
                 live.frameID = written.id
                 live.frameTime = frame.rgbTime
-                if !seedSelected, let time = frame.rgbTime, let copy = Self.deepCopy(pb) {
-                    live.seedFrame = LabSeedFrame(id: written.id, time: time, pixelBuffer: copy,
+                if !seedSelected, let writer, let time = frame.rgbTime, let copy = Self.deepCopy(pb) {
+                    live.seedFrame = LabSeedFrame(recordingID: writer.recordingID, id: written.id, time: time, pixelBuffer: copy,
                                                  depth: frame.depth, depthSize: frame.depthSize, info: frame.info)
                 }
             }
@@ -555,6 +559,9 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         guard let videoFormat = format.avFormat, let depthFormat = format.avDepthFormat else {
             throw LabError.configuration("no format selected")
         }
+        guard let duration = HandheldConfig.avFrameDuration(for: videoFormat), duration.seconds > 0 else {
+            throw LabError.configuration("the selected format has no supported frame rate")
+        }
         self.device = device
         session.beginConfiguration()
         defer { session.commitConfiguration() }
@@ -574,9 +581,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         try device.lockForConfiguration()
         device.activeFormat = videoFormat
         device.activeDepthDataFormat = depthFormat
-        let fps = min(30, Int(videoFormat.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30))
-        self.fps = Double(max(fps, 1))
-        let duration = CMTime(value: 1, timescale: CMTimeScale(max(fps, 1)))
+        self.fps = 1 / duration.seconds
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
         if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }

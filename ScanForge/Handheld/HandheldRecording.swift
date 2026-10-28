@@ -72,9 +72,25 @@ enum HandheldConfig {
             ?? (arkit ? nil : formats.first)
     }
 
-    /// Frame rate the source records at (AVFoundation is capped at 30; ARKit runs at its format's rate).
+    /// Prefer 30 fps, but never manufacture a frame duration outside the selected format's
+    /// supported ranges (fixed-rate and fractional-rate formats are possible).
+    static func avFrameDuration(for format: AVCaptureDevice.Format) -> CMTime? {
+        let ranges = format.videoSupportedFrameRateRanges
+        if ranges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) {
+            return CMTime(value: 1, timescale: 30)
+        }
+        if let below = ranges.filter({ $0.maxFrameRate < 30 }).max(by: { $0.maxFrameRate < $1.maxFrameRate }) {
+            return below.minFrameDuration
+        }
+        return ranges.min(by: { $0.minFrameRate < $1.minFrameRate })?.maxFrameDuration
+    }
+
+    /// Frame rate shared by configuration, manifest, encoder and storage estimate.
     static func fps(for format: LabFormat, arkit: Bool) -> Double {
-        arkit ? format.fps : min(format.fps, 30)
+        if !arkit, let av = format.avFormat, let duration = avFrameDuration(for: av), duration.seconds > 0 {
+            return 1 / duration.seconds
+        }
+        return format.fps
     }
 
     /// Bytes per second before compression (plan §7: LiDAR 256×192 Float32 at 30 fps ≈ 5.9 MB/s).
