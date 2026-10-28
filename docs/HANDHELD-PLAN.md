@@ -567,4 +567,34 @@ dimensions and reports together.
   - Edits that reset from `poses` or earlier also drop a manual scale or orientation, which
     were measured in the old pose frame.
   - Review clicks are merged per frame; too many points is a 400, not silent truncation.
+- **Hand-proxy metric (§4, §6 gate):** "fake geometry" counts reconstructed surface within
+  d mm of the hand proxy *and* more than d mm from the true object surface. Object surface
+  where the fingers touch is real geometry.
+  - Reports give both the literal "within d mm of the hand" figure and this off-surface
+    figure; the gate applies to the off-surface one.
+  - First oracle measurement (640×480 synthetic turntable): literal 1.19 %, off-surface
+    0.28 %.
+- **OpenMVS:** its CUDA DensifyPointCloud fails on the RTX 5080 (error 500), so the tested
+  OpenMVS densify alternative runs on the CPU. COLMAP PatchMatch remains the default.
+- **Masked COLMAP:** COLMAP's structure-less registration fallback is disabled.
+  "Registered" frames with no supporting points are marked invalid.
+- **Scale:** automatic metric scale needs calibration even for back-ends whose own output is
+  metric (e.g. BundleSDF). When no explicit calibration/withheld split exists, a recorded
+  temporal 70/30 split is used.
+- **Evidence `ev-1`:** support is tested at face centroids. Low residual = ≤3× the median
+  dense-point spacing, in model units so a later scale change can't change labels. The
+  sidecar hash covers `model.ply`'s bytes.
+- **Segmentation (as built):**
+  - The gallery is diversified by appearance novelty, because poses don't exist yet at that
+    stage.
+  - Working-resolution labels are nearest-neighbour upsampled; the optional SAM image
+    refinement is not used.
+  - Reverse checks skip rejected and pending intervals (no-replay rule).
+  - Automatic occluder seeding finds hands only; other occluders come from review clicks
+    and pass 2.
+- **Pose revisions:**
+  - A revision id hashes a canonical JSON array of its inputs and excludes the revision
+    fields themselves.
+  - Retention keeps the newest 3 revisions plus the selected one.
+  - Legacy geometry migrates to component 0.
 
