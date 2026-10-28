@@ -108,8 +108,8 @@ identity are frozen (`python -m scanforge_server.handheld.experiments.gates --he
      one regrip; a cluttered table with a similar-looking distractor and a hand or object
      passing in front;
    - plus one low-texture and one symmetric object (they should be rejected);
-   - for real pose references, stick a small printed ArUco board on the object
-     (`experiments/aruco.py`).
+   - for real pose references, stick the printed ArUco board on the object:
+     `web/assets/scanforge-aruco-board.pdf`, printed at 100 % (its line must measure 100 mm).
 3. **E3 scale:** objects you have measured with calipers (including the printed part),
    recorded at the E0 distances. Then run `python -m scanforge_server.handheld.experiments.e3 depth
    <measurements.json> --out <dir>` to write the depth calibration table.
