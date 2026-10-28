@@ -637,4 +637,15 @@ dimensions and reports together.
 - **Static-pass merge** reports its scale as `scale_source: static_merge` (a Phase 3
   addition to §8). Its validation is inherited from the static job's scale-sheet
   uncertainty and is never "calibrated" by itself.
+- **Masked COLMAP (diagnosis fixes):**
+  - Short recordings that fit the frame budgets keep every frame.
+  - Near-duplicate views with no baseline (e.g. the still upright phase) are deferred
+    before mapping and then registered independently by PnP against the model. They never
+    get a copied pose, and a view that can't be verified stays an explicit abstention.
+  - Auto-selection prefers the component with the most triangulated points, then frames.
+    This is a heuristic, not an accuracy certificate.
+  - The descriptor-support radius stays at 10.61 σ, derived from SiftGPU/VLFeat sampling
+    (4+1 bins × 3σ).
+  - Oracle-mask development runs: turntable / both / regrip register 225/225 frames in
+    one component. Medians are 0.32° / 1.76 mm, 0.20° / 1.16 mm and 0.15° / 0.64 mm.
 
