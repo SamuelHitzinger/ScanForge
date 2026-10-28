@@ -1,0 +1,93 @@
+{
+  "status": "evaluated",
+  "probe": {
+    "ok": true,
+    "status": "ok",
+    "environment": {
+      "ok": true,
+      "upstream_commit": "a1b694b83e633c2cb6115b9063d940a687759392",
+      "torch": "2.7.1+cu128",
+      "cuda": "12.8",
+      "capability": [
+        12,
+        0
+      ],
+      "gpu": "NVIDIA GeForce RTX 5080",
+      "weights": {
+        "weights/2024-01-11-20-02-45/model_best.pth": "81924d384bf5c26c646ee4783104982ae3d1e049c181c36641b6a7aeae494c26",
+        "weights/2024-01-11-20-02-45/config.yml": "a79db4de3b95885dd5ae86833b37b8698a75dad81e87d1086cd50b2fcd8dda3f",
+        "weights/2023-10-28-18-33-37/model_best.pth": "774700586ddc435d408fc01c9809c43e151232936369dfbea0f0f964ba471d60",
+        "weights/2023-10-28-18-33-37/config.yml": "28a6ba94a33230ee5fc3c51939486281578b0972542bd9e38ca6123e75605686"
+      },
+      "image_id": "sha256:07908790896411196ec36ca1b004cfef190de45b42bb8ed44df4e5a31843a18f"
+    }
+  },
+  "registration": {
+    "T": [
+      [
+        0.9999855430049679,
+        0.0035760623981340163,
+        -0.004015664177327363,
+        0.00010625009472170488
+      ],
+      [
+        -0.003600921918232688,
+        0.9999742928389739,
+        -0.006200566307515381,
+        -0.0003627544516640602
+      ],
+      [
+        0.003993387333982314,
+        0.006214936759110679,
+        0.9999727133370596,
+        -0.0008237688645075236
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "consistency": {
+      "ok": true,
+      "frames": 3,
+      "frame_ids": [
+        0,
+        1,
+        2
+      ],
+      "max_rotation_deg": 1.2686263224823369,
+      "max_translation_units": 0.0013602847352528161,
+      "per_frame": [
+        {
+          "id": 0,
+          "rotation_deg": 1.0880440853232263,
+          "translation_units": 0.0013602847352528161
+        },
+        {
+          "id": 1,
+          "rotation_deg": 0.44506024160374386,
+          "translation_units": 0.0
+        },
+        {
+          "id": 2,
+          "rotation_deg": 1.2686263224823369,
+          "translation_units": 0.0010042976883096611
+        }
+      ]
+    },
+    "upstream_commit": "a1b694b83e633c2cb6115b9063d940a687759392",
+    "runtime": {
+      "elapsed_s": 37.299997138000435,
+      "peak_cuda_bytes": 2745368064
+    },
+    "log_tail": "\n==========\n== CUDA ==\n==========\n\nCUDA Version 12.8.0\n\nContainer image Copyright (c) 2016-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.\n\nThis container image and its contents are governed by the NVIDIA Deep Learning Container License.\nBy pulling and using the container, you accept the terms and conditions of this license:\nhttps://developer.nvidia.com/ngc/nvidia-deep-learning-container-license\n\nA copy of this license is made available in this container at /NGC-DL-CONTAINER-LICENSE for your convenience.\n\nWarp 1.18.0 initialized:\n   CUDA Toolkit 13.4, Driver 13.4\n   Devices:\n     \"cpu\"      : \"x86_64\"\n     \"cuda:0\"   : \"NVIDIA GeForce RTX 5080\" (16 GiB, sm_120, mempool enabled)\n   Kernel cache:\n     /root/.cache/warp/1.18.0\nModule Utils 65dffc6 load on device 'cuda:0' took 1954.48 ms  (compiled)\nnum original candidates = 252\nnum of pose after clustering: 252\n"
+  },
+  "candidate_error": {
+    "rotation_deg": 0.4705626648615241,
+    "translation_mm": 0.9063525897587975
+  },
+  "elapsed_s": 62.56300000000192,
+  "note": "Development asymmetric mesh; not an E1 gate or a real-recording result."
+}

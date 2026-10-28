@@ -1,0 +1,19 @@
+{
+  "point_counts": {
+    "A": 900,
+    "B": 740
+  },
+  "source_noise_sigma_units": 0.00015,
+  "similarity": {
+    "rms_transform_error_target_units": 2.206519773737073e-05,
+    "rotation_deg": 0.013395115692971086,
+    "translation_error_target_units": 5.942616534004545e-05,
+    "relative_scale_error": 0.0001241526648296798,
+    "inlier_ratio": 0.9577777777777777,
+    "method": "fpfh_ransac_scale_icp"
+  },
+  "symmetry": {
+    "rejected": true,
+    "distinct_alternatives": 3
+  }
+}
