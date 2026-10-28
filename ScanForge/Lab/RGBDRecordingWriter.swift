@@ -1,25 +1,32 @@
 import AVFoundation
 import CoreVideo
+import CryptoKit
 import Foundation
 
-/// Writes one RGB-D recording ("scanforge-rgbd" v1). Read on the PC by
-/// server/scanforge_server/handheld/bundle.py, which documents the format in full.
+/// Writes one RGB-D recording ("scanforge-rgbd" v1): Sensor Lab and handheld scans. Read on the
+/// PC by server/scanforge_server/handheld/bundle.py, which documents the format in full
+/// (handheld fields: docs/HANDHELD-IMPL.md §2).
 ///
 /// Folder layout:
-///   manifest.json        checkpointed atomically about once a second (status, segments, chunks, stats)
-///   frames.jsonl         one JSON line per frame (timestamps, where its RGB and depth are, intrinsics, exposure)
+///   manifest.json        checkpointed atomically about once a second (status, segments, chunks, stats, checksums)
+///   frames.jsonl         one JSON line per frame (timestamps, where its RGB and depth are, intrinsics, exposure,
+///                        attitude/gravity, tracker roi, rgb_dropped/depth_missing flags)
 ///   motion.jsonl         CoreMotion device motion at 100 Hz
-///   calibration.json     AVCameraCalibrationData of the first depth frame (AVFoundation modes)
+///   calibration.json     AVCameraCalibrationData of the first depth frame (AVFoundation modes) or an ARKit note
 ///   video/seg_NNNN.mov   HEVC, ~5 s per segment, fragmented every second, no frame reordering
 ///   depth/chunk_NNNN.bin raw-DEFLATE of 30 Float32 z-depth frames in metres (row-major, little endian)
 ///   conf/chunk_NNNN.bin  raw-DEFLATE of the matching UInt8 confidence maps (ARKit only)
+///
+/// Checksums: SHA-256 of every depth/confidence chunk file (`sha256`, `conf_sha256`, computed when
+/// the chunk is published) and of every finished video segment (`sha256`); `checksums` in the
+/// manifest is their union at every checkpoint, plus the metadata files at finish.
 ///
 /// Crash safety: chunk files are renamed into place only when complete, and frames.jsonl lines
 /// are written right after their chunk, so an interrupted recording loses at most ~1 s of depth
 /// and the unfinished part of the current video fragment.
 ///
 /// Threading: every method except `init` must be called on the owner's capture queue. Disk
-/// writes run on a private serial queue.
+/// writes and hashing run on a private serial queue.
 final class RGBDRecordingWriter {
     struct Frame {
         var pixelBuffer: CVPixelBuffer?
@@ -28,7 +35,7 @@ final class RGBDRecordingWriter {
         var depthSize: (Int, Int)?
         var confidence: Data?       // packed UInt8
         var depthTime: Double?
-        var info: [String: Any]     // intrinsics, exposure, ARKit pose, …
+        var info: [String: Any]     // intrinsics, exposure, ARKit pose, roi, …
     }
 
     struct Stats {
@@ -69,6 +76,9 @@ final class RGBDRecordingWriter {
         return diskError
     }
 
+    /// The HEVC writer could not be set up or failed (capture queue). Frames then have no video.
+    var videoFailure: String? { videoError }
+
     private func fail(_ error: Error) {
         fail(message: "Saving failed: \(error.localizedDescription)")
     }
@@ -102,6 +112,11 @@ final class RGBDRecordingWriter {
     private var chunks: [[String: Any]] = []
     private var closed = false
 
+    /// HEVC average bitrate (bits/s) used for a segment of this size; also the size estimate.
+    static func videoBitrate(width: Int, height: Int, fps: Double) -> Int {
+        Int(Double(width * height) * max(fps, 1) * 0.25)
+    }
+
     init(folder: URL, manifest: [String: Any], fps: Double) throws {
         self.folder = folder
         self.manifest = manifest
@@ -121,23 +136,28 @@ final class RGBDRecordingWriter {
 
     // MARK: - Input
 
-    func append(_ frame: Frame) {
-        guard !closed else { return }
+    /// Returns the frame's ID and whether its RGB image went into the video (nil once closed).
+    @discardableResult
+    func append(_ frame: Frame) -> (id: Int, rgbStored: Bool)? {
+        guard !closed else { return nil }
         let id = stats.frames
         stats.frames += 1
         var line: [String: Any] = ["id": id]
         for (k, v) in frame.info { line[k] = v }
 
+        var rgbStored = false
         if let pb = frame.pixelBuffer, let t = frame.rgbTime {
             line["t_rgb"] = t
             if case let (seg, index)? = appendVideo(pb, time: t) {
                 line["seg"] = seg
                 line["seg_frame"] = index
                 stats.rgbFrames += 1
+                rgbStored = true
             } else {
                 stats.rgbWriterDropped += 1
             }
         }
+        if !rgbStored { line["rgb_dropped"] = true }
         if let depth = frame.depth, let size = frame.depthSize, let t = frame.depthTime {
             if let current = chunkSize, current != size { flushChunk() }
             chunkSize = size
@@ -149,6 +169,8 @@ final class RGBDRecordingWriter {
             if let conf = frame.confidence { chunkConf.append(conf) }
             chunkFrames += 1
             stats.depthFrames += 1
+        } else {
+            line["depth_missing"] = true
         }
         let t = frame.rgbTime ?? frame.depthTime
         if let t {
@@ -164,6 +186,7 @@ final class RGBDRecordingWriter {
         } else if chunkFrames == 0 && stats.frames % framesPerChunk == 0 {
             flushLinesOnly()  // depth stream stalled: keep frames.jsonl current anyway
         }
+        return (id, rgbStored)
     }
 
     /// Called from the motion queue.
@@ -188,27 +211,43 @@ final class RGBDRecordingWriter {
         }
     }
 
+    /// Adds or replaces a manifest key; it is written with the next checkpoint (capture queue).
     func setManifestValue(_ key: String, _ value: Any) { manifest[key] = value }
 
     /// Ends the recording; `completion` runs on the main queue after everything is on disk,
     /// with the first disk error if any write failed (the manifest then says "failed").
-    func finish(status: String = "complete", completion: @escaping (String?) -> Void) {
+    /// `stopReason` is the manifest's `stop_reason` (user, target_lost, thermal, storage,
+    /// time_limit, interrupted, failed).
+    func finish(status: String = "complete", stopReason: String? = nil, completion: @escaping (String?) -> Void) {
         guard !closed else { return }
         flushChunk()
         closed = true
         finishSegment()
         manifest["status"] = status
+        if let stopReason { manifest["stop_reason"] = stopReason }
         if let videoError { manifest["video_error"] = videoError }
         let base = snapshot()
         finishing.notify(queue: io) { [self] in
-            // Segment completion handlers have updated `segments` on the io queue by now.
+            // Segment completion handlers have updated `segments` on the io queue by now, and
+            // every frames/motion write queued before this block is on disk.
             var closing = base
             closing["depth_chunks"] = chunks
             closing["video_segments"] = segments
             if let failure {
                 closing["status"] = "failed"
+                closing["stop_reason"] = "failed"
                 closing["disk_error"] = failure
             }
+            try? framesHandle.synchronize()
+            try? motionHandle.synchronize()
+            var sums = checksums()
+            for name in ["frames.jsonl", "motion.jsonl", "calibration.json", "capabilities.json"] {
+                let url = folder.appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: url.path), let digest = try? Self.sha256(of: url) {
+                    sums[name] = digest
+                }
+            }
+            closing["checksums"] = sums
             do { try writeManifestNow(closing) } catch { fail(error) }
             try? framesHandle.close()
             try? motionHandle.close()
@@ -255,7 +294,7 @@ final class RGBDRecordingWriter {
             return
         }
         w.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
-        let bitrate = Int(Double(width * height) * max(fps, 1) * 0.25)
+        let bitrate = Self.videoBitrate(width: width, height: height, fps: fps)
         let settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
@@ -289,13 +328,18 @@ final class RGBDRecordingWriter {
         self.input = nil
         adaptor = nil
         let seg = segmentIndex
+        let url = w.outputURL
         input.markAsFinished()
         finishing.enter()
         w.finishWriting { [self] in
             let ok = w.status == .completed
             io.async { [self] in
+                // The segment is final now: hash it once, before any checkpoint lists it.
+                var digest: String?
+                if ok { digest = try? Self.sha256(of: url) }
                 if let i = segments.firstIndex(where: { $0["index"] as? Int == seg }) {
                     segments[i]["complete"] = ok
+                    if let digest { segments[i]["sha256"] = digest }
                     if !ok { segments[i]["error"] = w.error?.localizedDescription ?? "unknown" }
                 }
                 if !ok {
@@ -336,17 +380,23 @@ final class RGBDRecordingWriter {
             // Order matters for crash safety: chunk files, then the frame lines that point into
             // them, then the manifest that lists the chunk. A failure stops before publishing.
             do {
+                var published = entry
                 var written: Int64 = 0
-                written += try Self.writeCompressed(depth, to: folder.appendingPathComponent(entry["file"] as! String))
+                let d = try Self.writeCompressed(depth, to: folder.appendingPathComponent(entry["file"] as! String))
+                published["sha256"] = d.sha256
+                written += d.bytes
                 if !conf.isEmpty {
-                    written += try Self.writeCompressed(conf, to: folder.appendingPathComponent(entry["conf_file"] as! String))
+                    let c = try Self.writeCompressed(conf, to: folder.appendingPathComponent(entry["conf_file"] as! String))
+                    published["conf_sha256"] = c.sha256
+                    written += c.bytes
                 }
                 try framesHandle.write(contentsOf: lines)
                 try motionHandle.write(contentsOf: motion)
-                chunks.append(entry)
+                chunks.append(published)
                 var s = snap
                 s["depth_chunks"] = chunks
                 s["video_segments"] = segments
+                s["checksums"] = checksums()
                 try writeManifestNow(s)
                 lock.lock()
                 compressedBytes += written
@@ -378,13 +428,44 @@ final class RGBDRecordingWriter {
     }
 
     /// Raw DEFLATE (NSData .zlib = RFC 1951 without header; Python: zlib.decompress(b, -15)).
-    private static func writeCompressed(_ data: Data, to url: URL) throws -> Int64 {
+    /// Returns the bytes on disk and their SHA-256 (hex).
+    private static func writeCompressed(_ data: Data, to url: URL) throws -> (bytes: Int64, sha256: String) {
         let packed = try (data as NSData).compressed(using: .zlib) as Data
         let tmp = url.appendingPathExtension("tmp")
         try packed.write(to: tmp)
         try? FileManager.default.removeItem(at: url)
         try FileManager.default.moveItem(at: tmp, to: url)
-        return Int64(packed.count)
+        return (Int64(packed.count), hex(SHA256.hash(data: packed)))
+    }
+
+    // MARK: - Checksums
+
+    static func hex(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// SHA-256 (hex) of a whole file, read in 1 MiB blocks.
+    static func sha256(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let block = try handle.read(upToCount: 1 << 20), !block.isEmpty {
+            hasher.update(data: block)
+        }
+        return hex(hasher.finalize())
+    }
+
+    /// Union of the published chunk and finished segment checksums (io queue).
+    private func checksums() -> [String: String] {
+        var out: [String: String] = [:]
+        for c in chunks {
+            if let file = c["file"] as? String, let sum = c["sha256"] as? String { out[file] = sum }
+            if let file = c["conf_file"] as? String, let sum = c["conf_sha256"] as? String { out[file] = sum }
+        }
+        for s in segments {
+            if let file = s["file"] as? String, let sum = s["sha256"] as? String { out[file] = sum }
+        }
+        return out
     }
 
     // MARK: - Manifest

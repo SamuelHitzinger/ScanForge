@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import time
@@ -17,7 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .config import settings
 from .handheld import bundle as handheld_bundle
-from .jobs import STAGE_NAMES, STAGES, JobStore, Worker
+from .handheld import stages as hh_stages
+from .jobs import JobStore, Worker, stage_names_for, stages_for
 
 store = JobStore()
 worker = Worker(store)
@@ -101,8 +103,8 @@ def list_jobs():
 @app.post("/api/jobs")
 def create_job(body: dict = Body(...)):
     kind = body.get("input_type", "photos")
-    if kind not in ("photos", "video", "native", "lab"):
-        raise HTTPException(400, "input_type must be photos, video, native or lab")
+    if kind not in ("photos", "video", "native", "handheld", "lab"):
+        raise HTTPException(400, "input_type must be photos, video, native, handheld or lab")
     job = store.create(str(body.get("name") or "Scan"), kind, str(body.get("prompt") or ""),
                        str(body.get("quality") or "high"), bool(body.get("auto_confirm", False)))
     return job
@@ -112,7 +114,7 @@ def create_job(body: dict = Body(...)):
 def get_job(job_id: str):
     job = _job_or_404(job_id)
     d = store.dir(job_id)
-    extra = {"stages": [{"name": n, "label": label} for n, _, label in STAGES]}
+    extra = {"stages": [{"name": n, "label": label} for n, _, label in stages_for(job)]}
     if job.get("input_type") == "lab":
         extra["stages"] = []
         lab = d / "lab_report.json"
@@ -129,8 +131,72 @@ def get_job(job_id: str):
     mr = d / "seg" / "masks_report.json"
     if mr.exists():
         extra["mask_counts"] = json.loads(mr.read_text(encoding="utf-8")).get("counts")
+    if _is_handheld(job):
+        hh_thumbs = d / "hh" / "seg" / "thumbs"
+        extra["mask_thumbs"] = sorted(p.name for p in hh_thumbs.glob("*.jpg")) if hh_thumbs.exists() else []
+        extra["handheld"] = _handheld_extras(d)
     job_public = {k: v for k, v in job.items() if k not in ("cache_dir",)}
     return {**job_public, **extra, "queue_busy": worker.current not in (None, job_id)}
+
+
+def _is_handheld(job: dict) -> bool:
+    return job.get("input_type") == "handheld"
+
+
+_SCALE_KEYS = ("scale_source", "scale_status", "validation_status", "meters_per_unit", "note")
+_FRAME_FILE = re.compile(r"^f_(\d+)\.")
+
+
+def _poses_file(d: Path, sel: dict) -> Path | None:
+    """poses.json of the selected back-end and pass (pass 1 may live in <backend>_pass1)."""
+    backend = str(sel.get("backend") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", backend):
+        return None
+    names = [backend + "_pass1", backend] if sel.get("pass") == 1 else [backend, backend + "_pass1"]
+    return next((p for p in (d / "poses" / n / "poses.json" for n in names) if p.exists()), None)
+
+
+def _handheld_extras(d: Path) -> dict:
+    """GET /api/jobs/{id} "handheld" block (IMPL §8), from whichever stage outputs exist so far."""
+    read = hh_stages.read_json
+    out: dict = {"frames": None, "selected": None, "components": [], "component": None, "backend": None,
+                 "pass": None, "scale": None, "evidence": None, "review": [], "clicks": {}, "seg": None}
+    table = read(d / "hh" / "frames.json")
+    if isinstance(table, dict) and isinstance(table.get("frames"), list):
+        frames = [f for f in table["frames"] if isinstance(f, dict)]
+        use = [f.get("use") if isinstance(f.get("use"), dict) else {} for f in frames]
+        out["frames"] = len(frames)
+        out["selected"] = {"pose": sum(bool(u.get("pose")) for u in use),
+                           "dense": sum(bool(u.get("dense")) for u in use)}
+    sel = read(d / "poses" / "selected.json")
+    if isinstance(sel, dict):
+        for k in ("component", "backend", "pass"):
+            out[k] = sel.get(k)
+        poses_path = _poses_file(d, sel)
+        poses = read(poses_path) if poses_path else None
+        if isinstance(poses, dict) and isinstance(poses.get("components"), list):
+            out["components"] = poses["components"]
+    report = read(d / "output" / "report.json")
+    report = report if isinstance(report, dict) else {}
+    scale = report.get("scale") if isinstance(report.get("scale"), dict) else read(d / "scale.json")
+    if isinstance(scale, dict):
+        out["scale"] = {k: scale[k] for k in _SCALE_KEYS if k in scale}
+    evidence = report.get("evidence") if isinstance(report.get("evidence"), dict) else read(d / "evidence" / "evidence.json")
+    if isinstance(evidence, dict) and isinstance(evidence.get("counts"), dict):
+        out["evidence"] = evidence["counts"]
+    review_dir = d / "hh" / "review"
+    if review_dir.exists():
+        for p in sorted(review_dir.iterdir()):
+            if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                m = _FRAME_FILE.match(p.name)
+                out["review"].append({"name": p.name, "frame": int(m.group(1)) if m else None})
+    clicks = read(d / "hh" / "review_clicks.json")
+    if isinstance(clicks, dict) and isinstance(clicks.get("points"), dict):
+        out["clicks"] = clicks["points"]
+    seg = read(d / hh_stages.REVIEW_REPORT)
+    if isinstance(seg, dict):
+        out["seg"] = {k: v for k, v in seg.items() if k != "frames"}  # per-frame list stays on disk
+    return out
 
 
 @app.delete("/api/jobs/{job_id}")
@@ -157,7 +223,11 @@ def retry_job(job_id: str):
         _store_lab(job_id)
         return {"ok": True}
     stage = job.get("stage")
-    if stage in STAGE_NAMES and stage != "review":
+    if _is_handheld(job) and job["status"] == "failed" and stage is None:
+        # The recording failed its check at /start (never queued): check it again
+        _check_and_queue(job_id, lambda j: j["status"] == "failed" and j.get("stage") is None)
+        return {"ok": True}
+    if stage in stage_names_for(job) and stage != "review":
         store.reset_from(job_id, stage)
     worker.enqueue(job_id)
     return {"ok": True}
@@ -295,8 +365,21 @@ def start_job(job_id: str):
     if job.get("input_type") == "lab":
         _store_lab(job_id)
         return {"ok": True}
+    if _is_handheld(job):
+        # Unpack and check the recording before it is queued; a bad one fails the job here with a
+        # clear message (HTTP 200 with the job, like lab). A repeated /start doesn't redo it.
+        _check_and_queue(job_id, lambda j: j["status"] not in ("queued", "running", "review", "done"))
+        return {"ok": True, "job": _summary(store.get(job_id))}
     worker.enqueue(job_id)
     return {"ok": True}
+
+
+def _check_and_queue(job_id: str, still_needed) -> None:
+    """Handheld: unpack + validate the recording, then queue it, if `still_needed(job)` holds
+    under the lock (two /start calls must not unpack into bundle/ at the same time)."""
+    with hh_stages.PREPARE_LOCK:
+        if still_needed(store.get(job_id)) and hh_stages.prepare(store, job_id):
+            worker.enqueue(job_id)
 
 
 def _reject_lab(job: dict) -> None:
@@ -334,6 +417,8 @@ def _store_lab(job_id: str) -> None:
 def review(job_id: str, body: dict = Body(...)):
     job = _job_or_404(job_id)
     _reject_lab(job)
+    if _is_handheld(job):
+        return _review_handheld(job_id, job, body)
     d = store.dir(job_id)
     action = body.get("action")
     if job["status"] in ("running", "queued"):
@@ -387,6 +472,166 @@ def review(job_id: str, body: dict = Body(...)):
     return {"ok": True}
 
 
+# Handheld review (IMPL §8): clicks are normalised coordinates in the native landscape image
+# (corner convention), per bundle frame id; they go to hh/review_clicks.json for the masks stage.
+CLICK_LABELS = ("object", "occluder", "background")
+MAX_CLICK_FRAMES = 50
+MAX_CLICKS_PER_FRAME = 20
+
+
+def _require_idle(job: dict) -> None:
+    if job["status"] in ("running", "queued"):
+        raise HTTPException(409, "The scan is busy; wait until it pauses or finishes")
+
+
+def _require_handheld(job: dict, what: str) -> None:
+    if not _is_handheld(job):
+        raise HTTPException(409, f"Only handheld scans have {what}")
+
+
+def _write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _number(v) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ValueError(v)
+    return float(v)
+
+
+def _parse_clicks(points, frame_ids: set[int]) -> dict[str, list]:
+    """Validated {"<frame id>": [[nx, ny, label], ...]}; an empty list clears that frame's clicks."""
+    if not isinstance(points, dict) or not points:
+        raise HTTPException(400, "No points")
+    if len(points) > MAX_CLICK_FRAMES:
+        raise HTTPException(400, f"Points on at most {MAX_CLICK_FRAMES} frames at a time")
+    out = {}
+    for key, pts in points.items():
+        try:
+            fid = int(str(key))
+        except ValueError:
+            raise HTTPException(400, f"Unknown frame {key!r}")
+        if fid not in frame_ids:
+            raise HTTPException(400, f"Unknown frame {key!r}")
+        if not isinstance(pts, list) or len(pts) > MAX_CLICKS_PER_FRAME:
+            raise HTTPException(400, f"At most {MAX_CLICKS_PER_FRAME} points per frame")
+        clean = []
+        for p in pts:
+            try:
+                nx, ny, label = p
+                nx, ny = _number(nx), _number(ny)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "Each point is [x, y, label] with x, y between 0 and 1")
+            if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
+                raise HTTPException(400, "Each point is [x, y, label] with x, y between 0 and 1")
+            if label not in CLICK_LABELS:
+                raise HTTPException(400, "Point labels are object, occluder or background")
+            clean.append([nx, ny, label])
+        out[str(fid)] = clean
+    return out
+
+
+def _review_handheld(job_id: str, job: dict, body: dict):
+    _require_idle(job)
+    d = store.dir(job_id)
+    action = body.get("action")
+    if action == "confirm":
+        if not (d / "stages" / "masks.done").exists():
+            raise HTTPException(409, "Nothing to confirm yet")
+        (d / "stages" / "review.done").touch()
+    elif action == "reopen":
+        # Back to the object check with the existing masks; only clicks (below) re-run anything
+        if not (d / hh_stages.REVIEW_REPORT).exists():
+            raise HTTPException(409, "No masks to review yet")
+        (d / "stages" / "review.done").unlink(missing_ok=True)
+        store.update(job_id, {"status": "review", "stage": "review", "error": None,
+                              "stage_text": "Waiting for you to confirm the object"})
+        return {"ok": True}
+    elif action == "points":
+        table = hh_stages.read_json(d / "hh" / "frames.json")
+        if not isinstance(table, dict) or not isinstance(table.get("frames"), list):
+            raise HTTPException(409, "No frames to review yet")
+        ids = {f["id"] for f in table["frames"] if isinstance(f, dict) and isinstance(f.get("id"), int)}
+        new = _parse_clicks(body.get("points"), ids)
+        path = d / "hh" / "review_clicks.json"
+        old = hh_stages.read_json(path)
+        merged = dict(old["points"]) if isinstance(old, dict) and isinstance(old.get("points"), dict) else {}
+        for fid, pts in new.items():  # clicks per frame replace that frame's earlier clicks
+            if pts:
+                merged[fid] = pts
+            else:
+                merged.pop(fid, None)
+        _write_json(path, {"version": 1, "coords": "normalised", "image": "native_landscape",
+                           "updated": time.time(), "points": merged})
+        hh_stages.invalidate(store, job_id, "review")  # masks re-propagate; poses onward run again
+    else:
+        raise HTTPException(400, "action must be confirm, reopen or points")
+    worker.enqueue(job_id)
+    return {"ok": True}
+
+
+# ----------------------------------------------------------------------------- handheld edits
+
+@app.post("/api/jobs/{job_id}/component")
+def set_component(job_id: str, body: dict = Body(...)):
+    """Pick which registered component of a split handheld recording becomes the model."""
+    job = _job_or_404(job_id)
+    _require_handheld(job, "components")
+    _require_idle(job)
+    d = store.dir(job_id)
+    k = body.get("component")
+    if isinstance(k, bool) or not isinstance(k, int) or k < 0:
+        raise HTTPException(400, "component must be a component id")
+    sel_path = d / "poses" / "selected.json"
+    sel = hh_stages.read_json(sel_path)
+    if not isinstance(sel, dict):
+        raise HTTPException(409, "No registered components yet")
+    poses_path = _poses_file(d, sel)
+    poses = hh_stages.read_json(poses_path) if poses_path else None
+    comps = poses.get("components") if isinstance(poses, dict) else None
+    if isinstance(comps, list) and k not in {c.get("id") for c in comps if isinstance(c, dict)}:
+        raise HTTPException(400, "No such component")
+    if sel.get("component") == k:
+        return {"ok": True}
+    _write_json(sel_path, {**sel, "component": k, "manual": True})
+    hh_stages.invalidate(store, job_id, "component")
+    worker.enqueue(job_id)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/orient")
+def set_orient(job_id: str, body: dict = Body(...)):
+    """Manual up direction for a handheld result, given in the output frame the viewer shows."""
+    job = _job_or_404(job_id)
+    _require_handheld(job, "a manual up direction")
+    _require_idle(job)
+    import numpy as np
+    try:
+        up = np.array([_number(v) for v in body.get("up")], dtype=float)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "up must be three numbers")
+    if up.shape != (3,) or np.linalg.norm(up) < 1e-9:
+        raise HTTPException(400, "up must be three numbers, not all zero")
+    up /= np.linalg.norm(up)
+    rep = hh_stages.read_json(store.dir(job_id) / "output" / "report.json")
+    if not isinstance(rep, dict):
+        raise HTTPException(409, "No model yet")
+    override = {"up": up.tolist(), "frame": "output", "up_model": None}
+    try:  # the same direction in the model frame, which doesn't change when the export re-runs
+        m = np.array(rep["transform_model_to_output"], dtype=float)[:3, :3]
+        v = np.linalg.solve(m, up)
+        override["up_model"] = (v / np.linalg.norm(v)).tolist()
+    except (KeyError, TypeError, ValueError, IndexError, np.linalg.LinAlgError):
+        pass
+    store.update(job_id, {"orient_override": override})
+    hh_stages.invalidate(store, job_id, "orient")
+    worker.enqueue(job_id)
+    return {"ok": True}
+
+
 # ----------------------------------------------------------------------------- scale
 
 @app.post("/api/jobs/{job_id}/scale")
@@ -397,6 +642,8 @@ def set_scale(job_id: str, body: dict = Body(...)):
     job = _job_or_404(job_id)
     if job["status"] in ("running", "queued"):
         raise HTTPException(409, "Wait until the scan has finished")
+    if _is_handheld(job):
+        return _scale_handheld(job_id, body)
     d = store.dir(job_id)
     try:
         if "sheet_line_mm" in body:
@@ -432,25 +679,58 @@ def set_scale(job_id: str, body: dict = Body(...)):
     return {"ok": True}
 
 
+MANUAL_SCALE_NOTE = "Scale set from one measured length; that doesn't validate the whole surface."
+
+
+def _scale_handheld(job_id: str, body: dict):
+    """Manual length on a handheld result (plan §8): scale_source "manual", validation_status
+    "manual_single_length". Stored on the job (manual_scale) and applied by the export."""
+    if "sheet_line_mm" in body:
+        raise HTTPException(400, "Handheld scans don't use the scale sheet; measure one length on the model")
+    rep = hh_stages.read_json(store.dir(job_id) / "output" / "report.json")
+    if not isinstance(rep, dict):
+        raise HTTPException(409, "No model yet")
+    try:
+        out_per_model = _number(rep["output_units_per_model_unit"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(409, "This model has no unit information, so it can't be measured; export it again")
+    try:
+        measured, real_mm = _number(body["model_distance"]), _number(body["real_mm"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(400, "Invalid measurement")
+    if measured <= 0 or real_mm <= 0 or out_per_model <= 0:
+        raise HTTPException(400, "Distances must be positive")
+    # distance measured in output units -> model units -> metres (as for static scans)
+    store.update(job_id, {"manual_scale": {
+        "meters_per_unit": real_mm / 1000.0 * out_per_model / measured, "scale_source": "manual",
+        "scale_status": "metric", "validation_status": "manual_single_length", "model_distance": measured,
+        "real_mm": real_mm, "note": MANUAL_SCALE_NOTE}})
+    hh_stages.invalidate(store, job_id, "scale")
+    worker.enqueue(job_id)
+    return {"ok": True}
+
+
 # ----------------------------------------------------------------------------- files
 
 def _safe_file(base: Path, name: str) -> Path:
     p = (base / name).resolve()
-    if not str(p).startswith(str(base.resolve())) or not p.is_file():
+    if not p.is_relative_to(base.resolve()) or not p.is_file():
         raise HTTPException(404, "Not found")
     return p
 
 
 @app.get("/api/jobs/{job_id}/review/{name}")
 def review_image(job_id: str, name: str):
-    _job_or_404(job_id)
-    return FileResponse(_safe_file(store.dir(job_id) / "seg" / "review", name), headers={"Cache-Control": "no-store"})
+    job = _job_or_404(job_id)
+    base = store.dir(job_id) / ("hh" if _is_handheld(job) else "seg") / "review"
+    return FileResponse(_safe_file(base, name), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/jobs/{job_id}/thumbs/{name}")
 def mask_thumb(job_id: str, name: str):
-    _job_or_404(job_id)
-    return FileResponse(_safe_file(store.dir(job_id) / "seg" / "thumbs", name))
+    job = _job_or_404(job_id)
+    seg = store.dir(job_id) / "hh" / "seg" if _is_handheld(job) else store.dir(job_id) / "seg"
+    return FileResponse(_safe_file(seg / "thumbs", name))
 
 
 @app.get("/api/jobs/{job_id}/output/{name}")

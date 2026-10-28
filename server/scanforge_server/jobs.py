@@ -12,10 +12,12 @@ import traceback
 from pathlib import Path
 
 from .config import settings
+from .handheld import stages as hh_stages
 from .pipeline import stages
 from .pipeline.tools import Cancelled, ToolError
 
-# Stage name, weight for overall progress, user-facing label
+# Stage name, weight for overall progress, user-facing label (static photo / video / native jobs;
+# handheld jobs use handheld.stages.HANDHELD_STAGES, see stages_for)
 STAGES = [
     ("ingest", 0.03, "Preparing photos"),
     ("sfm", 0.14, "Placing the photos in 3D"),
@@ -33,6 +35,35 @@ STAGE_FUNCS = {
     "mesh": stages.st_mesh, "export": stages.st_export,
 }
 STAGE_NAMES = [s[0] for s in STAGES]
+
+
+def stages_for(job: dict) -> list[tuple[str, float, str]]:
+    """The job's stage list: handheld recordings have their own, everything else the static one."""
+    return hh_stages.HANDHELD_STAGES if job.get("input_type") == "handheld" else STAGES
+
+
+def stage_names_for(job: dict) -> list[str]:
+    return [s[0] for s in stages_for(job)]
+
+
+def stage_func(job: dict, name: str):
+    """Looked up when the stage runs (handheld stage modules are imported lazily)."""
+    if job.get("input_type") == "handheld":
+        return hh_stages.resolve(name)
+    return STAGE_FUNCS[name]
+
+
+def review_passes(job: dict, job_dir: Path) -> bool:
+    """Review gate: continue without the user only with auto_confirm and a segmentation status of
+    "ok" (static: seg/keyframes.json; handheld: hh/seg/report.json, where "needs_review" or a
+    missing or unreadable report pauses)."""
+    if job.get("input_type") == "handheld":
+        report = hh_stages.read_json(job_dir / hh_stages.REVIEW_REPORT)
+        status = report.get("status") if isinstance(report, dict) else None
+    else:
+        kf = job_dir / "seg" / "keyframes.json"
+        status = json.loads(kf.read_text(encoding="utf-8")).get("status") if kf.exists() else None
+    return bool(job.get("auto_confirm")) and status == "ok"
 
 
 def new_id() -> str:
@@ -104,10 +135,11 @@ class JobStore:
         shutil.rmtree(self.dir(job_id), ignore_errors=True)
 
     def reset_from(self, job_id: str, stage: str) -> None:
-        """Forget `stage` and everything after it (so they run again)."""
+        """Forget `stage` and everything after it in the job's stage list (so they run again)."""
         d = self.dir(job_id) / "stages"
-        idx = STAGE_NAMES.index(stage)
-        for name in STAGE_NAMES[idx:]:
+        names = stage_names_for(self.get(job_id))
+        idx = names.index(stage)
+        for name in names[idx:]:
             (d / f"{name}.done").unlink(missing_ok=True)
 
 
@@ -183,7 +215,7 @@ class Worker:
         done_dir.mkdir(exist_ok=True)
         before = 0.0
         try:
-            for name, weight, label in STAGES:
+            for name, weight, label in stages_for(job):
                 if cancel.is_set():
                     raise Cancelled()
                 marker = done_dir / f"{name}.done"
@@ -192,9 +224,7 @@ class Worker:
                     continue
                 if name == "review":
                     job = self.store.get(job_id)
-                    kf = job_dir / "seg" / "keyframes.json"
-                    status = json.loads(kf.read_text(encoding="utf-8")).get("status") if kf.exists() else None
-                    if job.get("auto_confirm") and status == "ok":
+                    if review_passes(job, job_dir):
                         marker.touch()
                         continue
                     self.store.update(job_id, {"status": "review", "stage": "review", "stage_text": label,
@@ -211,7 +241,7 @@ class Worker:
                 ctx = stages.Context(job_dir=job_dir, job=job, cancel=cancel, report_progress=report,
                                      update_job=lambda changes: self.store.update(job_id, changes))
                 started = time.time()
-                STAGE_FUNCS[name](ctx)
+                stage_func(job, name)(ctx)
                 if cancel.is_set():  # a CPU-only stage may finish after the user cancelled
                     raise Cancelled()
                 timings = self.store.get(job_id).get("timings", {})

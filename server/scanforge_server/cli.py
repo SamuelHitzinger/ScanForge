@@ -1,6 +1,7 @@
 """Command line: run a reconstruction without the web app (used for testing/benchmarks).
 
     python -m scanforge_server.cli run <photos_dir|video|zip> --prompt "blue mug" [--quality max]
+    python -m scanforge_server.cli run <recording.zip|recording_dir> --handheld
 """
 from __future__ import annotations
 
@@ -21,6 +22,8 @@ def main() -> None:
     r.add_argument("--name", default="")
     r.add_argument("--quality", default="high", choices=["high", "max"])
     r.add_argument("--jobs-dir", type=Path, default=None)
+    r.add_argument("--handheld", action="store_true",
+                   help="source is a handheld scanforge-rgbd recording (zip or folder)")
     rs = sub.add_parser("resume", help="re-run an existing job from a stage")
     rs.add_argument("job_id")
     rs.add_argument("--from-stage", default=None)
@@ -45,6 +48,9 @@ def main() -> None:
 
     store = JobStore(args.jobs_dir)
     src: Path = args.source
+    if args.handheld:
+        run_handheld(store, src, args)
+        return
     if src.is_dir():
         kind = "photos"
         files = sorted(p for p in src.iterdir() if p.is_file())
@@ -58,6 +64,34 @@ def main() -> None:
     for f in files:
         shutil.copyfile(f, up / f.name)
     print("job", job["id"], "files", len(files))
+    follow(store, job["id"])
+
+
+def run_handheld(store: JobStore, src: Path, args) -> None:
+    """A handheld recording: copied into a new job, checked like POST /start, then processed."""
+    from .handheld import bundle as hb
+    from .handheld import stages as hh_stages
+    if src.is_dir():
+        try:
+            root = hb.find_root(src)  # copy only the recording, not whatever surrounds it
+        except hb.BundleError as e:
+            raise SystemExit(str(e))
+    elif src.is_file() and src.suffix.lower() == ".zip":
+        root = None
+    else:
+        raise SystemExit("--handheld needs a recording .zip or folder")
+    job = store.create(args.name or src.stem, "handheld", args.prompt, args.quality, auto_confirm=True)
+    d = store.dir(job["id"])
+    if root is not None:
+        shutil.copytree(root, d / "bundle" / root.name)
+    else:
+        (d / "upload" / "cli").mkdir(parents=True)
+        shutil.copyfile(src, d / "upload" / "cli" / src.name)
+    print("job", job["id"], "handheld recording", src.name)
+    if not hh_stages.prepare(store, job["id"]):
+        print("result: failed", store.get(job["id"])["error"])
+        print("job dir:", d)
+        raise SystemExit(1)
     follow(store, job["id"])
 
 

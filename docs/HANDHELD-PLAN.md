@@ -20,10 +20,19 @@ What this changes (applied throughout this document):
   the same whichever of the two moved. Setting the object down and picking it up again within
   one recording is allowed.
 - **Grip changes inside one recording are in scope for Phase 1** (they were deferred to
-  Phase 2). With global, object-masked pose estimation there is no motion model that a regrip
-  could break; the risk is only occlusion. A recording whose frames don't all connect is kept
-  as separate components, never forced together. This reverses an earlier deferral, so E1
-  tests it explicitly (§6).
+  Phase 2). Global, object-masked pose estimation has no motion model that a regrip could
+  break, but a regrip or set-down can still break *observability*:
+  - shared features can disappear;
+  - the new contact adds hand features;
+  - a new surface (or only a symmetric patch) comes into view;
+  - camera and object moving together give no new baseline;
+  - at a set-down, table texture next to the mask is briefly consistent with the object.
+
+  So connections across such an event must be geometrically verified, with enough
+  observable overlap (§7 stage 4). Unverified connections are rejected rather than left to
+  bundle adjustment. A recording whose frames don't connect is kept as separate components,
+  never forced together. Separate components are the safe fallback, not success: E1 gates
+  connectable regrips on staying in one correct component (§6).
 - **Clutter.** Other objects behind or in front of the target are expected. Segmentation must
   keep the *identity* of the tapped object across the whole recording (similar-looking
   distractors, short exits from the frame, objects passing in front), so §5 adds identity
@@ -68,7 +77,9 @@ Rigid, matte, textured, not strongly symmetric, 5–30 cm; broad diffuse light; 
 Phone handheld or on a stand; object handheld, turned, regripped, or set down; slow motion of
 either. Cluttered background and foreground are fine. Out of scope: an identical copy of the
 target in view at the same time, and the target being completely hidden or out of frame for
-more than a few seconds (tracking then restarts as a new component). Low-texture / symmetric / glossy /
+more than a few seconds. Losing the target ends its tracklet. Identity then needs a confirmed
+re-acquisition or another tap; time out of frame never assigns identity. Geometric verification
+then decides component membership (§5a). Low-texture / symmetric / glossy /
 transparent / deformable / thin objects are warned about (not claimed to be reliably
 auto-detected), with advice: show an asymmetric feature, add removable texture or markers, or
 use the static Object Capture / web flows.
@@ -114,8 +125,11 @@ the target are unobserved, never empty space.
 - **Conflict rules:** pixels claimed by both object and occluder, contact bands, and
   segmenter disagreement become `uncertain`. Uncertain pixels never count as geometry or
   texture evidence.
-- **Pose mask** = eroded object. Features whose descriptor support touches a non-object pixel
-  are rejected.
+- **Pose mask** = eroded object. Features whose descriptor support (scaled with the feature's
+  own scale) touches a non-object pixel are rejected.
+- **Resampling:** label maps are resampled categorically (nearest, never through JPEG), with
+  the exact geometric transform of their image. Unseen, invalidly remapped and occluded
+  pixels are unavailable evidence, never free space.
 - **Surface validity mask** = object minus uncertain, transformed with each image. Original
   RGB is always kept; pixels are excluded by masks, never painted over.
 - **Dense (conservative baseline):** stock COLMAP PatchMatch on the original images, then:
@@ -143,28 +157,128 @@ SAM 2.1's video predictor takes spatial prompts, not text:
 4. If no hand seed is found, the job continues with a warning and a wider uncertain band
    around the object boundary.
 
-Initial frame selection uses time, sharpness and ROI overlap only. Pose-based baseline
-selection comes after the first registration.
+Masks are tracked on the dense tracking frames (§5a). Initial pose-keyframe selection uses
+time, sharpness and ROI overlap only. Pose-based baseline selection comes after the first
+registration.
 
 ### 5a. Keeping the target's identity in clutter
-- **Seed:** the tap on the phone (frame ID + pixel) is stored in the recording and is the
-  object prompt; a typed or spoken name is optional extra evidence.
-- **Pass 1 — tracking:** SAM 2.1 video propagation from the seed, run forwards and backwards.
-  Each frame's target mask is checked against an appearance memory of the target from
-  confident frames (embedding similarity) and its depth against the previous frames. A frame
-  that fails is marked `uncertain`, not guessed.
-- **Re-acquisition:** after the target leaves the frame or is fully hidden, Grounding DINO
-  candidates (with the prompt, if any) are matched to the appearance memory; a match below the
-  threshold leaves the frames unassigned and starts a new component instead of risking a swap
-  with a similar object.
-- **Pass 2 — geometric check (after the first poses):** a coarse model of the target is
-  rendered into every frame. Mask pixels far outside the rendered silhouette are leaks from
-  another object; pixels inside the silhouette that aren't target (or whose sensor depth is in
-  front of the model) are occluded. Masks are corrected, then poses and dense reconstruction
-  run again on the corrected masks. This finds hands *and* any foreground object without
-  having to name them.
-- **Metrics:** identity switches (frames where the mask sits on the wrong object), distractor
-  leakage (other-object pixels labelled target), and occluder leakage, each reported separately.
+(Revised after Astra round 4 and a research round, see `HANDHELD-RESEARCH.md`.)
+Identity and registration are separate questions. A frame can show the right object and
+still not register, or register cleanly onto the wrong object. Each frame therefore carries:
+- **pixel labels** (§4);
+- **`identity_status`**: `tracking` / `uncertain` / `lost` / `reacquire_pending` /
+  `needs_review`;
+- a **`tracklet_id`** (one unbroken run of confirmed identity);
+- after stage 4, a **`pose_component_id`**.
+
+Only `tracking` frames feed poses, geometry or the appearance memory. A frame whose identity
+fails is excluded from reconstruction, even if its mask looks plausible.
+- **Seed:** the tap on the phone is stored in the recording as an exact frame ID + pixel (the
+  recording is already running when the user taps). It is the object prompt and the immutable
+  seed exemplar. A typed or spoken name is optional extra evidence.
+- **Tracking cadence:** masks are tracked on a dense, low-resolution frame sequence, with
+  extra frames kept around occlusions and re-acquisitions. Pose keyframes are chosen from
+  these frames afterwards (§7).
+- **Pass 1 — tracking:**
+  - SAM 2.1 video propagation of two objects, target and hand.
+  - Identity evidence, none of it sufficient alone:
+    - immutable seed exemplars, plus a viewpoint-diverse gallery that is updated cautiously
+      (only from `tracking` frames);
+    - masked patch-feature similarity, local feature correspondences and colour, each scored
+      as a margin over a negative bank of competing objects;
+    - a minimum visible area;
+    - depth plausibility (distribution and time-dependent motion bounds). Depth is a veto,
+      not proof; missing depth counts as no evidence.
+  - Two thresholds: accept ≥ τ_hi, reject < τ_lo. Anything in between is `uncertain`.
+  - **Memory policy:** only `tracking` predictions enter the committed tracker memory.
+    Rejected, uncertain and pending predictions stay out of it, including cached outputs
+    that are reused later.
+    - When a frame fails, the committed session ends at the last `tracking` frame.
+    - Candidates are tested in isolated temporary sessions.
+    - A new committed session starts from the confirmed frame: the seed, a confirmed
+      re-acquisition, or a review click.
+    - Processing moves forward past a rejected interval; it is never replayed.
+  - Bidirectional checking means overlapping propagation between trusted anchors in separate
+    sessions. Disagreement becomes `uncertain`; agreement only corroborates.
+- **Re-acquisition** (after the target leaves the frame or is fully hidden):
+  - Proposals come from Grounding DINO with the prompt (when there is one) and,
+    independently of any name, from class-agnostic SAM proposals (a grid of point prompts).
+    Candidate recall is measured separately from identity acceptance.
+  - Local correspondences: SIFT matches restricted to masked interiors (scale-aware
+    support), verified by RANSAC on the fundamental matrix (never a homography for a
+    non-planar object), with a minimum number of spatially spread inliers. Too few matches
+    means insufficient evidence, not a different object.
+  - A candidate is confirmed only if it clears the absolute threshold, beats the runner-up
+    by a margin, and stays consistent over several frames.
+  - Until confirmed, a candidate contributes nothing.
+  - A confirmed target starts a new tracklet, which may become a separate pose component.
+  - An unconfirmed candidate leaves the frames unassigned. If the disappearance was
+    ambiguous, the job asks for another tap in the review (`needs_review`) instead of
+    guessing.
+- **Pass 2 — geometric check (stage 4b, after the first poses):**
+  - **Scale:** a provisional depth-to-model scale is fitted per component, with its
+    uncertainty, for internal use only. It is not the export scale (§8). If scale is not
+    observable, the metric depth checks are skipped and the report says so.
+  - **Coarse model:** built per component with a weighted TSDF, using only `tracking`
+    frames, validated poses, valid depth and eroded target interiors. It never carves
+    through occluder, uncertain or invalid pixels. It needs support from distinct
+    viewpoints, keeps per-frame provenance, and leaves unseen space as unknown.
+  - **Hold-out:** each frame is checked against a model built *without* its own temporal
+    block, so a frame cannot validate its own contamination.
+  - **Classes:** pixels are classed as *supported* / *contradicted* / *unknown*, with
+    tolerances from the combined depth, pose, scale, timing and voxel uncertainty:
+    - **Leak** (distractor or table): outside the dilated rendered silhouette *and*
+      positively contradicted. The pixel's back-projected depth point lies in space that
+      other trusted views observed as free. It is relabelled background.
+    - **Occluder:** inside the silhouette, with sensor depth in front of the model by more
+      than the tolerance, and the pixel either not target-like or on the occluder track.
+      Otherwise it is `uncertain`.
+    - **Unknown** (anything else, including outside the silhouette near the model, beyond
+      the model's bounds without free-space evidence, or where nothing renders): the pass-1
+      decision stands. An unseen underside or protrusion is never removed for being absent
+      from an incomplete model.
+  - **Never grown:** masks are never expanded to fill the rendered silhouette.
+  - **Regrips:** voxels supported in only one grip segment but seen as free space in
+    another are flagged. This catches a hand that stayed rigidly attached during a grip.
+  - **Pass 1 is kept**, per mask and pose revision. Pass 2 runs one correction + pose
+    re-estimation cycle, with an executable acceptance rule:
+    - **Score**, on one fixed evaluation set *E* used for both passes:
+      - *E* is the pixels of withheld frames that pass 1 *or* pass 2 labels as target and
+        where the hold-out model renders with valid depth.
+      - Each pixel's geometric verdict is *agree* or *contradict* (tolerance as above).
+        Unknown pixels are left out of *E* for both passes.
+      - `score(pass)` = share of *E* where "labelled target" equals "agree". A pass cannot
+        raise its score by deleting pixels, because the denominator does not change.
+      - Silhouette consistency (IoU of the target mask with the dilated hold-out silhouette
+        on withheld frames) is a floor: it may not drop by more than a configured δ.
+      - Improvement means `score(pass 2) ≥ score(pass 1) + ε` (configured).
+    - **Evaluable support:** at least a configured share of `tracking` frames and pixels.
+      With less, pass 2 is skipped and reported as "insufficient evidence".
+    - **Floors:** retained-area proxy (pass-2 vs pass-1 object area outside leak regions),
+      registration coverage, and connectivity (no extra components, the largest
+      component's share is not reduced).
+    - Pass 2 is accepted only if the score improves and every floor holds; otherwise it
+      rolls back to pass 1.
+    - TSDF-based corrections are skipped when scale or depth support can't give a usable
+      model.
+    - Each hold-out fold fits its provisional scale without the held-out block, and leaves
+      a guard interval around it.
+  - **Review:** large changes per frame are logged with provenance and can send the job to
+    review.
+  - This finds hands *and* any foreground object without having to name them, but it is a
+    conservative gate, not a segmenter (no published system does exactly this).
+- **Metrics:**
+  - identity switches (frames where the mask sits on the wrong object);
+  - wrong joins;
+  - distractor leakage (other-object pixels labelled target);
+  - occluder leakage;
+  - retained target area and re-acquisition delay;
+  - frames where the target is absent, scored explicitly (leakage per visible target area
+    is undefined there).
+
+  Each is reported separately. Abstaining everywhere is a failure, not a pass.
+- **Diagnostics:** every identity event (candidate scores, runner-up margin, memory changes,
+  rejection reason, pose connections across it, pass-2 changes) is logged per event.
 
 ## 6. Phase 0 — experiments (probe app + PC scripts)
 - **Probe app** (CI build + sideload, minimal UI):
@@ -187,10 +301,17 @@ selection comes after the first registration.
   - rotating object with a rigidly attached hand proxy in a conspicuous colour;
   - independently moving camera and object (both, either), including a regrip and a set-down;
   - cluttered background, a similar-looking distractor object, and an object passing in front;
+  - transition cases: release and re-contact, support contact, the distinctive feature
+    covered, a newly revealed underside, a distractor at the same depth, a foreground crossing,
+    exit and re-entry, locally symmetric views, and camera + object moving together (nearly
+    constant T_CO);
+  - each scenario labelled *connectable* or *deliberately ambiguous/unobservable*;
   - fixed lights;
   - rendered depth with iPhone-like noise and smoothing.
 
-  It provides full-surface ground truth, true poses and contamination ground truth.
+  It provides full-surface ground truth, true poses and contamination ground truth. Scenes
+  are split into a **development** set and an untouched **evaluation** set that differ in
+  object, material, distractor, motion and lighting.
 - **E1 poses:** evaluation frames frozen before any back-end runs.
   - **Synthetic:** pose error after one similarity alignment, fixed on designated
     calibration frames.
@@ -203,7 +324,20 @@ selection comes after the first registration.
   - **Clips:** 2 supported objects × 3 repeats, each covering: phone still / object turned;
     phone moved / object still; both moving; one regrip; a cluttered table with a
     similar-looking distractor and a hand or object passing in front. Low-texture and
-    symmetric clips test that the system rejects them.
+    symmetric clips test that the system rejects them. (Real clips are smoke tests, not broad
+    evidence of clutter robustness.)
+  - **Configurations:** oracle masks, automatic pass 1, pass 2. This separates
+    pose-observability failures from segmentation failures.
+  - **Transitions:** one alignment fixed on *pre-event* calibration frames (never realigned
+    per grip segment). Reported:
+    - transition-window registration coverage;
+    - retained visible target area;
+    - re-acquisition delay;
+    - wrong joins;
+    - pose-error tails and post-event pose error, not only clip-wide medians.
+
+    Connectable scenarios must stay in one correct component. Ambiguous ones must abstain or
+    split without a wrong join.
   - **Runs:** masked COLMAP, then BundleSDF if its bring-up succeeds.
 - **BundleSDF bring-up (1-day timebox):**
   - Environment: WSL2/Docker. Blackwell (sm_120) needs a rebuilt CUDA ≥12.8 / Torch / Kaolin
@@ -219,14 +353,26 @@ selection comes after the first registration.
     references. The printed part is measured, so its manufacturing error is kept separate.
   - The similarity branch is fitted on calibration frames and evaluated on withheld
     dimensions.
-- **Gates.** Thresholds are frozen after the first synthetic run and before the held-out
-  evaluation. "Neither back-end passed" is a valid result.
+- **Gates.** "Neither back-end passed" is a valid result. Thresholds are frozen in this order:
+  1. Gate thresholds are frozen after the first synthetic development run and before the
+     held-out evaluation.
+  2. Identity thresholds (τ_hi, τ_lo, margin, memory-update rule) are calibrated jointly
+     against false acceptance *and* retention / re-acquisition on the synthetic development
+     set only, then frozen and versioned.
+  3. Those identity thresholds are evaluated once on the synthetic evaluation set, then on
+     real development recordings.
+  4. Re-tuning on real data creates a new configuration version, which needs a new untouched
+     real test set.
+
+  Marker (ArUco) pixels are kept out of identity features as well as reconstruction inputs.
   - Synthetic: median rotation ≤1°, translation ≤1 mm; F-score@1 mm ≥90 %; hand-proxy fake
     surface ≤0.5 % of object area.
   - Real: ≥90 % of evaluation frames registered in one component; reference-pose
     disagreement ≤1° / ≤2 mm median; caliper dimensions within 1 %, or ship "unscaled".
-  - Clutter: no identity switch in any evaluation clip; distractor leakage ≤0.5 % of target
-    area; regrip clips stay in one component.
+  - Clutter: no identity switch and no wrong join in any evaluation clip; distractor leakage
+    ≤0.5 % of target area; connectable regrip clips stay in one correct component; retained
+    target area and transition-window registration coverage above floors frozen with the
+    gates (so rejecting everything fails).
   - Processing-time target for a 60 s capture set here (provisionally ≤30 min).
 
 ## 7. Phase 1 — first usable handheld scan
@@ -242,8 +388,11 @@ selection comes after the first registration.
   upload progress, and Open PC result (persisted).
 - **Flow and copy:**
   1. "Use soft, even light. Hold the phone, or put it on a stand, about 30 cm from the object."
-  2. "Tap the object you want to scan." (Stored as the identity seed; also seeds a
-     `VNTrackObjectRequest` ROI tracker for feedback.)
+  2. "Tap the object you want to scan." Recording is already running at this step, so the
+     tapped frame exists in the bundle. It is stored as the identity seed (exact frame ID +
+     pixel). It also seeds a `VNTrackObjectRequest` ROI tracker for feedback; the tracker's
+     start box comes from a foreground-instance mask at the tap, else a depth-sized box.
+     That feedback is approximate.
   3. Audible 3-2-1, then "Hold it upright and still" for 2 s.
   4. "Move the phone, the object, or both, slowly, until every side has been seen. You can
      change your grip or put it down; keep it in view." (≤60 s)
@@ -261,13 +410,15 @@ selection comes after the first registration.
   - **Low storage:** checked before start (recording + packaging space).
   - **Thermal "serious":** stop and keep the data.
 - **Bundle v1:**
-  - **Container:** versioned, chunked, checksummed.
+  - **Container:** versioned, chunked, checksummed: every committed payload and the critical
+    metadata (frames, motion, calibration). An interrupted recording is the committed prefix:
+    the frames, chunks and segments listed by the last manifest checkpoint, seed included.
   - **Frames:** stable frame IDs; RGB PTS and depth timestamps with their clock domain;
     dropped/missing flags.
   - **RGB:** independently decodable HEVC segments (about 5 s each, lossy and labelled as
     such). Atomic manifest checkpoints mean at most the current segment is lost, and a
     recovery scan runs on relaunch.
-  - **Depth:** native precision (no Float16 conversion) in zstd chunks, with units,
+  - **Depth:** native precision (no Float16 conversion) in raw-DEFLATE chunks (§13), with units,
     type, accuracy, dimensions, invalid encoding, and confidence if the API provides it.
   - **Calibration:** intrinsics with reference dimensions, distortion LUTs, rectification
     state, RGB↔depth extrinsics, orientation and mirroring.
@@ -285,17 +436,22 @@ selection comes after the first registration.
 ### PC (`handheld` stage list; job creation, stage reporting, retries and result schema extended together)
 | # | Stage | What | Edits invalidate |
 |---|---|---|---|
-| 1 | ingest | verify + decode bundle; frame budget (provisional: ≤300 frames at ≤1920 px for masks/poses, ≤120 views for dense); full recording kept for later selection; decoded-storage limit | all |
-| 2 | masks | §5 tracks → labels | — |
-| 3 | review | object/hand correction + propagation | poses onward |
-| 4 | poses | back-end per contract; components kept | onward |
-| 4b | identity + occlusion check | §5a pass 2: render coarse model, correct masks, re-run poses | onward |
-| 5 | scale | §8 | exports + reports |
-| 6 | orient | up from the registered upright keyframe; manual correction | exports |
+| 1 | ingest | verify + decode bundle. Frame budgets (provisional, reported separately): dense low-res tracking frames (≤900 at ≤1024 px); ≤300 pose keyframes at ≤1920 px; ≤120 dense views, chosen by pose baseline after stage 4. Every frame resampled to one common calibrated camera. Full recording kept for later selection; decoded-storage limit | all |
+| 2 | masks | §5/§5a pass 1 → labels + per-frame identity status | — |
+| 3 | review | approve a mask revision, or correct it: object/hand clicks, reject candidate, exclude interval, new seed; corrections re-propagate | masks onward |
+| 4 | poses | back-end per contract on `tracking` frames; connections across regrip / set-down events geometrically verified, else split; components kept | onward |
+| 4b | identity + occlusion check | §5a pass 2: provisional scale, hold-out coarse model, supported/contradicted/unknown, one correction + pose re-run, accept or roll back; may send the job back to review | onward |
+| 5 | scale | §8 | evidence + exports + reports |
+| 6 | orient | up from the registered upright frames; manual correction (requested when the chosen component has no upright evidence) | exports |
 | 7 | dense | §4 baseline | onward |
 | 8 | mesh/texture | §4; Poisson fallback disabled | onward |
 | 9 | evidence | per-face labels (§9) | exports |
 | 10 | export | §9 | — |
+
+Stage outputs are published atomically with a provenance record: input hashes, config/model
+revisions and output hashes. A retry restarts from its declared inputs, and pass-1 masks and
+poses stay immutable next to the pass-2 candidates. Component selection refers to a pose
+revision, not just a component number. Edits are rejected while the job is running.
 
 ## 8. Scale semantics
 Three fields are reported separately:
@@ -368,3 +524,18 @@ dimensions and reports together.
 5. Freeze sensor, back-end and gates.
 6. Phase 1: phone mode + bundle v1, PC `handheld` route, evidence viewer, release tests.
 7. Phase 2, then Phase 3.
+
+## 13. Deviations recorded during implementation
+- **Depth compression: raw DEFLATE, not zstd.** Apple's Compression framework has no zstd,
+  and a third-party library is avoided. DEFLATE stays lossless and native precision.
+- **§0 / §5a revised before building** (Astra round 4, REWORK; research notes in
+  `HANDHELD-RESEARCH.md`):
+  - identity status is separated from pose components;
+  - tracker memory policy;
+  - pass 2 uses supported / contradicted / unknown with a hold-out coarse model, provisional
+    scale and rollback;
+  - regrip observability;
+  - transition-specific E1 and dev/eval threshold splits;
+  - separate tracking / pose / dense frame budgets;
+  - stage provenance.
+- Implementation interfaces are pinned in `HANDHELD-IMPL.md`.

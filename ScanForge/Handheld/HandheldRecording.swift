@@ -1,0 +1,220 @@
+import AVFoundation
+import Foundation
+
+/// Which depth API a handheld recording uses (exactly one per recording). The E0 sensor
+/// shortlist is pending real data, so this is a setting; rear AVFoundation LiDAR is the default.
+enum HandheldSensor: String, CaseIterable, Identifiable {
+    case avfLiDAR = "avf-lidar"
+    case arkitSceneDepth = "arkit-scenedepth"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .avfLiDAR: return "Rear LiDAR (AVFoundation)"
+        case .arkitSceneDepth: return "Rear LiDAR (ARKit sceneDepth)"
+        }
+    }
+
+    var labMode: LabMode { self == .avfLiDAR ? .rearLiDAR : .arkitSceneDepth }
+
+    private static let key = "handheldSensor"
+
+    static var current: HandheldSensor {
+        get { UserDefaults.standard.string(forKey: key).flatMap(HandheldSensor.init(rawValue:)) ?? .avfLiDAR }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
+}
+
+/// Fixed numbers of the handheld flow (HANDHELD-PLAN §7).
+enum HandheldConfig {
+    /// The user has this long to tap the object (the recording is already running: the tapped
+    /// preview frame must be part of it). Unused recordings are discarded.
+    static let tapTimeout = 30.0
+    static let countdown = 3
+    static let uprightSeconds = 2.0
+    static let scanSeconds = 60.0
+    static let lostStopSeconds = 5.0
+    /// Upper bound of one recording, for the storage check.
+    static var maxRecordingSeconds: Double { tapTimeout + Double(countdown) + uprightSeconds + scanSeconds }
+    /// Stop (and keep the data) when free space falls below this while recording.
+    static let minFreeWhileRecording: Int64 = 300_000_000
+    /// Distance advice (m): the main camera can't focus much closer than ~20 cm; 25–40 cm works.
+    static let tooClose = 0.22
+    static let tooFar = 0.45
+
+    static var appInfo: [String: Any] {
+        let info = Bundle.main.infoDictionary ?? [:]
+        return ["version": info["CFBundleShortVersionString"] as? String ?? "?",
+                "build": info["CFBundleVersion"] as? String ?? "?"]
+    }
+
+    /// Colour format for the recording: 1920×1440 at 30 fps (the PC works at ≤1920 px), else the
+    /// largest 4:3 format up to 1920 wide, else the largest at 30 fps. ARKit: the wide camera.
+    static func pickFormat(_ formats: [LabFormat], arkit: Bool) -> LabFormat? {
+        var pool = formats.filter { $0.fps >= 30 }
+        if arkit {
+            let wide = pool.filter { $0.arFormat?.captureDeviceType == .builtInWideAngleCamera }
+            if !wide.isEmpty { pool = wide }
+            let at30 = pool.filter { Int($0.fps.rounded()) == 30 }
+            if !at30.isEmpty { pool = at30 }
+        } else {
+            let fullRange = pool.filter { f in
+                guard let av = f.avFormat else { return false }
+                return CMFormatDescriptionGetMediaSubType(av.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            }
+            if !fullRange.isEmpty { pool = fullRange }
+        }
+        if let exact = pool.first(where: { $0.width == 1920 && $0.height == 1440 }) { return exact }
+        let fourThree = pool.filter { $0.width * 3 == $0.height * 4 && $0.width <= 1920 }
+        return fourThree.max { $0.width * $0.height < $1.width * $1.height }
+            ?? pool.max { $0.width * $0.height < $1.width * $1.height }
+            ?? formats.first
+    }
+
+    /// Frame rate the source records at (AVFoundation is capped at 30; ARKit runs at its format's rate).
+    static func fps(for format: LabFormat, arkit: Bool) -> Double {
+        arkit ? format.fps : min(format.fps, 30)
+    }
+
+    /// Bytes per second before compression (plan §7: LiDAR 256×192 Float32 at 30 fps ≈ 5.9 MB/s).
+    struct SizeEstimate {
+        let depthRaw: Int
+        let confidenceRaw: Int
+        let video: Int
+
+        var bytesPerSecond: Int { depthRaw + confidenceRaw + video }
+        /// Recording plus its upload zip (about the same size again) plus a margin.
+        var storageNeeded: Int64 { Int64(Double(bytesPerSecond) * HandheldConfig.maxRecordingSeconds) * 2 + 300_000_000 }
+
+        var manifest: [String: Any] {
+            ["bytes_per_s_raw_depth": depthRaw, "bytes_per_s_video": video, "bytes_per_s_raw_confidence": confidenceRaw,
+             "seconds_max": Int(HandheldConfig.scanSeconds)]
+        }
+    }
+
+    static func sizeEstimate(for format: LabFormat, arkit: Bool) -> SizeEstimate {
+        let fps = fps(for: format, arkit: arkit)
+        // ARKit's depth size is only known once it runs; sceneDepth is 256×192.
+        let pixels = format.depthWidth > 0 ? format.depthWidth * format.depthHeight : 256 * 192
+        let video = RGBDRecordingWriter.videoBitrate(width: format.width, height: format.height, fps: fps) / 8
+        return SizeEstimate(depthRaw: Int(Double(pixels * 4) * fps), confidenceRaw: arkit ? Int(Double(pixels) * fps) : 0,
+                            video: video)
+    }
+}
+
+/// What the completion screen shows about a finished recording.
+struct HandheldRecordingSummary: Equatable {
+    var partial: Bool
+    var stopReason: String?
+    var seconds: Double
+    var frames: Int
+
+    init(_ info: HandheldInfo) {
+        partial = info.isPartial
+        stopReason = info.stopReason
+        seconds = info.durationS ?? 0
+        frames = info.frames ?? 0
+    }
+}
+
+/// Recording folders on disk: manifest access, the relaunch recovery scan, packing.
+enum HandheldFiles {
+    static func manifest(_ folder: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("manifest.json")) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private static func writeManifest(_ manifest: [String: Any], to folder: URL) {
+        guard let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+    }
+
+    /// Recovery (plan §7): a recording that was still "recording" when the app died is closed
+    /// as interrupted at its last checkpoint; its open phase ends at the last frame on disk.
+    /// Returns the (updated) manifest, nil if there is none.
+    static func recover(_ folder: URL) -> [String: Any]? {
+        guard var m = manifest(folder) else { return nil }
+        guard m["status"] as? String == "recording" else { return m }
+        m["status"] = "interrupted"
+        m["stop_reason"] = "interrupted"
+        if var phases = m["phases"] as? [[String: Any]], var last = phases.last,
+           last["t1"] == nil || last["t1"] is NSNull, let t = lastFrameTime(folder) {
+            last["t1"] = t
+            phases[phases.count - 1] = last
+            m["phases"] = phases
+        }
+        writeManifest(m, to: folder)
+        return m
+    }
+
+    /// The scan phase started, i.e. the recording is worth keeping.
+    static func hasScanPhase(_ manifest: [String: Any]) -> Bool {
+        ((manifest["phases"] as? [[String: Any]]) ?? []).contains { $0["name"] as? String == "scan" }
+    }
+
+    /// Copies status, stop reason and stats of a finished recording into `info`.
+    static func update(_ info: inout HandheldInfo, from manifest: [String: Any], folder: URL) {
+        switch manifest["status"] as? String {
+        case "complete": info.bundleState = .complete
+        case "failed": info.bundleState = .failed
+        case "recording": info.bundleState = .recording
+        default: info.bundleState = .interrupted
+        }
+        info.stopReason = manifest["stop_reason"] as? String
+        let stats = manifest["stats"] as? [String: Any] ?? [:]
+        info.durationS = stats["duration_s"] as? Double
+        info.frames = stats["frames"] as? Int
+        info.sizeBytes = size(of: folder)
+    }
+
+    private static func lastFrameTime(_ folder: URL) -> Double? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("frames.jsonl")) else { return nil }
+        for line in data.split(separator: 0x0A).reversed() {
+            if let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+               let t = (row["t_rgb"] ?? row["t_depth"]) as? Double {
+                return t
+            }
+        }
+        return nil
+    }
+
+    static func size(of folder: URL) -> Int64 {
+        guard let e = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in e {
+            total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return total
+    }
+
+    static func freeBytes() -> Int64 {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let values = try? docs.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    /// Zips a recording folder (one top-level folder in the archive, as LabStore.zip does). The
+    /// system's temporary zip is moved into place, so packing needs one extra copy at most.
+    static func zip(_ folder: URL, to archive: URL) throws {
+        let fm = FileManager.default
+        let partial = archive.appendingPathExtension("part")
+        var coordinatorError: NSError?
+        var moveError: Error?
+        NSFileCoordinator().coordinate(readingItemAt: folder, options: [.forUploading], error: &coordinatorError) { temp in
+            do {
+                try? fm.removeItem(at: partial)
+                do {
+                    try fm.moveItem(at: temp, to: partial)
+                } catch {
+                    try fm.copyItem(at: temp, to: partial)
+                }
+                try? fm.removeItem(at: archive)
+                try fm.moveItem(at: partial, to: archive)
+            } catch {
+                moveError = error
+            }
+        }
+        if let error = coordinatorError ?? moveError { throw error }
+    }
+}

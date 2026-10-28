@@ -1,6 +1,7 @@
 import ARKit
 import AVFoundation
 import CoreImage
+import CoreMedia
 import CoreMotion
 import UIKit
 
@@ -16,7 +17,21 @@ enum LabError: LocalizedError {
     }
 }
 
-/// What the Lab screen shows while previewing / recording.
+/// The clock of every timestamp in a recording (AVFoundation PTS, ARFrame.timestamp and
+/// CMDeviceMotion.timestamp all use host time): manifest `clock_domain` "host_uptime_s".
+enum HostClock {
+    static func now() -> Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
+}
+
+/// Which recorder a source serves. `.handheld` (HANDHELD-PLAN §7): rear main camera only, no
+/// camera switching, stabilisation off, unfiltered depth, a larger and faster preview, live
+/// feedback, and video failures stop the recording.
+enum CaptureProfile {
+    case lab
+    case handheld
+}
+
+/// What the Lab / handheld screen shows while previewing / recording.
 struct LabLive {
     var rgb: CGImage?
     var depth: CGImage?
@@ -34,6 +49,12 @@ struct LabLive {
     var depthBytes: Int64 = 0
     var thermal = ProcessInfo.ThermalState.nominal
     var tracking: String?
+    /// Recording frame ID and RGB time of the image in `rgb`; nil when nothing is recorded or
+    /// that frame's RGB wasn't stored. A tap on the preview refers to this frame.
+    var frameID: Int?
+    var frameTime: Double?
+    /// Handheld feedback as of this frame (nil in the Lab).
+    var feedback: HandheldFeedback.State?
 }
 
 /// Shared part of the AVFoundation and ARKit sources: recording hand-off, CoreMotion logging,
@@ -44,6 +65,10 @@ class LabCaptureSource: NSObject {
     /// AVFoundation: depth filtering on. ARKit: smoothedSceneDepth instead of sceneDepth.
     let filtered: Bool
     let queue = DispatchQueue(label: "scanforge.lab.capture", qos: .userInitiated)
+    /// Set before `start()`.
+    var profile: CaptureProfile = .lab
+    /// Handheld live feedback; runs on `queue` for every frame before it is written (adds `roi`).
+    var feedback: HandheldFeedback?
 
     /// Called on an arbitrary queue.
     var onLive: ((LabLive) -> Void)?
@@ -60,6 +85,9 @@ class LabCaptureSource: NSObject {
         q.maxConcurrentOperationCount = 1
         return q
     }()
+    /// The last ~2 s of CoreMotion samples, for the per-frame attitude/gravity (any thread).
+    private let motionLock = NSLock()
+    private var recentMotion: [(t: Double, q: [Double], g: [Double])] = []
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var lastPreview = 0.0
     private var centerHistory: [(t: Double, d: Double)] = []
@@ -71,6 +99,9 @@ class LabCaptureSource: NSObject {
     var tracking: String?
     /// Set when a recording starts: the next depth frame writes depth format + calibration.
     var describeNext = false
+
+    private var previewWidth: CGFloat { profile == .handheld ? 960 : 480 }
+    private var previewInterval: Double { profile == .handheld ? 0.066 : 0.15 }
 
     init(mode: LabMode, format: LabFormat, filtered: Bool) {
         self.mode = mode
@@ -84,6 +115,15 @@ class LabCaptureSource: NSObject {
     func stop() {}
     /// Locks (or unlocks) focus, exposure and white balance. Returns a status line.
     func setCameraLocked(_ locked: Bool, completion: @escaping (String) -> Void) { completion("not supported") }
+    /// Focus and expose on a point of the native landscape image (normalised, y down; the
+    /// coordinate space of AVCaptureDevice points of interest).
+    func focus(at point: CGPoint) {}
+    /// Locks focus, exposure and white balance; `completion` (capture queue) receives the
+    /// rgb_format "locks" entry: which locks took, `t_locked` (host clock) and the locked values.
+    func lockForCapture(completion: @escaping ([String: Any]) -> Void) {
+        completion(["focus": false, "exposure": false, "white_balance": false, "t_locked": NSNull(),
+                    "error": "not supported"])
+    }
 
     // MARK: - Recording
 
@@ -95,12 +135,15 @@ class LabCaptureSource: NSObject {
             recordStart = nil
             droppedRGB = 0
             droppedDepth = 0
+            motionLock.lock()
+            recentMotion.removeAll()
+            motionLock.unlock()
             startMotion(writer)
         }
     }
 
     /// `completion` (main queue) receives the disk error, if saving failed.
-    func endRecording(status: String, completion: @escaping (String?) -> Void) {
+    func endRecording(status: String, stopReason: String? = nil, completion: @escaping (String?) -> Void) {
         queue.async { [self] in
             motion.stopDeviceMotionUpdates()
             guard let writer else {
@@ -109,42 +152,74 @@ class LabCaptureSource: NSObject {
             }
             self.writer = nil
             writer.sourceDropped = (droppedRGB, droppedDepth)
-            writer.finish(status: status, completion: completion)
+            writer.finish(status: status, stopReason: stopReason, completion: completion)
         }
+    }
+
+    /// Adds or replaces a manifest key of the running recording (any thread). Applied on
+    /// `queue`, so it is ordered with the frames and with `endRecording`.
+    func setManifestValue(_ key: String, _ value: Any) {
+        queue.async { [self] in writer?.setManifestValue(key, value) }
     }
 
     private func startMotion(_ writer: RGBDRecordingWriter) {
         guard motion.isDeviceMotionAvailable else { return }
         motion.deviceMotionUpdateInterval = 0.01
-        motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: motionQueue) { m, _ in
+        motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: motionQueue) { [weak self] m, _ in
             guard let m else { return }
             let q = m.attitude.quaternion
+            let quaternion = [q.x, q.y, q.z, q.w]
+            let gravity = [m.gravity.x, m.gravity.y, m.gravity.z]
             writer.appendMotion([
                 "t": m.timestamp,
-                "q": [q.x, q.y, q.z, q.w],
-                "gravity": [m.gravity.x, m.gravity.y, m.gravity.z],
+                "q": quaternion,
+                "gravity": gravity,
                 "rot_rate": [m.rotationRate.x, m.rotationRate.y, m.rotationRate.z],
                 "user_acc": [m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z],
             ])
+            self?.remember(t: m.timestamp, q: quaternion, g: gravity)
         }
+    }
+
+    private func remember(t: Double, q: [Double], g: [Double]) {
+        motionLock.lock()
+        recentMotion.append((t, q, g))
+        if recentMotion.count > 200 { recentMotion.removeFirst(recentMotion.count - 200) }
+        motionLock.unlock()
+    }
+
+    /// The CoreMotion sample nearest to `t`, if one is within 50 ms.
+    private func nearestMotion(_ t: Double) -> (q: [Double], g: [Double])? {
+        motionLock.lock()
+        defer { motionLock.unlock() }
+        guard let best = recentMotion.min(by: { abs($0.t - t) < abs($1.t - t) }), abs(best.t - t) <= 0.05 else { return nil }
+        return (best.q, best.g)
     }
 
     // MARK: - Frames (on `queue`)
 
-    func deliver(_ frame: RGBDRecordingWriter.Frame) {
+    func deliver(_ input: RGBDRecordingWriter.Frame) {
+        var frame = input
         let now = frame.rgbTime ?? frame.depthTime ?? ProcessInfo.processInfo.systemUptime
         if frame.rgbTime != nil { rgbTimes.append(now) }
         if frame.depthTime != nil { depthTimes.append(now) }
         rgbTimes.removeAll { now - $0 > 1 }
         depthTimes.removeAll { now - $0 > 1 }
         let thermal = ProcessInfo.processInfo.thermalState
+        feedback?.process(&frame)
+        var written: (id: Int, rgbStored: Bool)?
         if let writer {
             if recordStart == nil { recordStart = now }
             writer.thermalMax = max(writer.thermalMax, thermal.rawValue)
             var f = frame
             f.info["thermal"] = thermal.rawValue
-            writer.append(f)
-            if let failure = writer.failure, !reportedWriteFailure {
+            if let m = nearestMotion(now) {
+                f.info["attitude"] = m.q
+                f.info["gravity"] = m.g
+            }
+            written = writer.append(f)
+            let failure = writer.failure ?? (profile == .handheld ? writer.videoFailure : nil)
+            if let failure, !reportedWriteFailure {
                 reportedWriteFailure = true
                 onWriteFailure?(failure)
             }
@@ -155,12 +230,18 @@ class LabCaptureSource: NSObject {
             if let c = centre, c.0 > 0 { centerHistory.append((now, c.0)) }
             centerHistory.removeAll { now - $0.t > 1 }
         }
-        guard now - lastPreview > 0.15 else { return }
+        guard now - lastPreview > previewInterval else { return }
         lastPreview = now
 
         var live = LabLive()
-        if let pb = frame.pixelBuffer { live.rgb = previewImage(pb) }
-        if let depth = frame.depth, let size = frame.depthSize {
+        if let pb = frame.pixelBuffer {
+            live.rgb = previewImage(pb)
+            if let written, written.rgbStored {
+                live.frameID = written.id
+                live.frameTime = frame.rgbTime
+            }
+        }
+        if profile == .lab, let depth = frame.depth, let size = frame.depthSize {
             live.depth = Self.depthImage(depth, width: size.0, height: size.1)
         }
         if let centre {
@@ -181,12 +262,13 @@ class LabCaptureSource: NSObject {
         live.depthBytes = writer?.depthBytesOnDisk ?? 0
         live.thermal = thermal
         live.tracking = tracking
+        live.feedback = feedback?.state
         onLive?(live)
     }
 
     private func previewImage(_ pb: CVPixelBuffer) -> CGImage? {
         let image = CIImage(cvPixelBuffer: pb)
-        let scale = 480.0 / max(image.extent.width, 1)
+        let scale = previewWidth / max(image.extent.width, 1)
         let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         return ciContext.createCGImage(small, from: small.extent)
     }
@@ -209,6 +291,43 @@ class LabCaptureSource: NSObject {
             }
         }
         return (data, w, h)
+    }
+
+    /// Copies every plane of `src` into `dst` (same size and pixel format). Returns false if a
+    /// base address is missing.
+    static func copyPlanes(_ src: CVPixelBuffer, into dst: CVPixelBuffer) -> Bool {
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        CVPixelBufferLockBaseAddress(dst, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(dst, [])
+            CVPixelBufferUnlockBaseAddress(src, .readOnly)
+        }
+        let planes = CVPixelBufferGetPlaneCount(src)
+        let h = CVPixelBufferGetHeight(src)
+        for plane in 0..<max(planes, 1) {
+            let srcBase = planes > 0 ? CVPixelBufferGetBaseAddressOfPlane(src, plane) : CVPixelBufferGetBaseAddress(src)
+            let dstBase = planes > 0 ? CVPixelBufferGetBaseAddressOfPlane(dst, plane) : CVPixelBufferGetBaseAddress(dst)
+            guard let s = srcBase, let d = dstBase else { return false }
+            let srcRow = planes > 0 ? CVPixelBufferGetBytesPerRowOfPlane(src, plane) : CVPixelBufferGetBytesPerRow(src)
+            let dstRow = planes > 0 ? CVPixelBufferGetBytesPerRowOfPlane(dst, plane) : CVPixelBufferGetBytesPerRow(dst)
+            let rows = planes > 0 ? CVPixelBufferGetHeightOfPlane(src, plane) : h
+            if srcRow == dstRow {
+                memcpy(d, s, srcRow * rows)
+            } else {
+                for r in 0..<rows { memcpy(d + r * dstRow, s + r * srcRow, min(srcRow, dstRow)) }
+            }
+        }
+        return true
+    }
+
+    /// A one-off deep copy (for analysis that must not hold the camera's own buffer).
+    static func deepCopy(_ src: CVPixelBuffer) -> CVPixelBuffer? {
+        let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
+        var out: CVPixelBuffer?
+        guard CVPixelBufferCreate(kCFAllocatorDefault, CVPixelBufferGetWidth(src), CVPixelBufferGetHeight(src),
+                                  CVPixelBufferGetPixelFormatType(src), attrs as CFDictionary, &out) == kCVReturnSuccess,
+              let dst = out, copyPlanes(src, into: dst) else { return nil }
+        return dst
     }
 
     /// Median of valid depths in the centre 10 % box, and the valid fraction there.
@@ -287,6 +406,50 @@ class LabCaptureSource: NSObject {
         guard let data else { return nil }
         return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
     }
+
+    /// calibration.json `depth_to_rgb` when depth is registered to the RGB camera (row-major 4x4).
+    static let identity4x4: [Double] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+    /// The manifest `depth_format` entry (HANDHELD-IMPL §2). Depth is always stored as Float32
+    /// z-depth in metres, registered to the RGB image.
+    static func depthFormat(accuracy: String, filtered: Bool, confidence: Bool, width: Int, height: Int,
+                            fps: Double) -> [String: Any] {
+        ["units": "m", "type": "z", "dtype": "float32", "invalid": "<=0 or non-finite", "accuracy": accuracy,
+         "filtered": filtered, "registered_to_rgb": true,
+         "confidence": confidence ? ("uint8 0..2" as Any) : (NSNull() as Any),
+         "width": width, "height": height, "fps": fps]
+    }
+
+    /// Focus and expose on `point` (continuous auto modes), for the handheld tap.
+    static func applyFocus(_ device: AVCaptureDevice, at point: CGPoint) {
+        do { try device.lockForConfiguration() } catch { return }
+        if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = point }
+        if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+        if device.isExposurePointOfInterestSupported { device.exposurePointOfInterest = point }
+        if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        device.unlockForConfiguration()
+    }
+
+    /// Locks focus, exposure and white balance; returns the rgb_format "locks" entry.
+    static func applyLocks(_ device: AVCaptureDevice) -> [String: Any] {
+        var locks: [String: Any] = ["focus": false, "exposure": false, "white_balance": false]
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            locks["t_locked"] = NSNull()
+            locks["error"] = error.localizedDescription
+            return locks
+        }
+        if device.isFocusModeSupported(.locked) { device.focusMode = .locked; locks["focus"] = true }
+        if device.isExposureModeSupported(.locked) { device.exposureMode = .locked; locks["exposure"] = true }
+        if device.isWhiteBalanceModeSupported(.locked) { device.whiteBalanceMode = .locked; locks["white_balance"] = true }
+        device.unlockForConfiguration()
+        locks["t_locked"] = HostClock.now()
+        locks["lens_position"] = Double(device.lensPosition)
+        locks["exposure_s"] = device.exposureDuration.seconds
+        locks["iso"] = Double(device.iso)
+        return locks
+    }
 }
 
 // MARK: - AVFoundation (rear LiDAR or front TrueDepth)
@@ -298,6 +461,9 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
     private var sync: AVCaptureDataOutputSynchronizer?
     private var device: AVCaptureDevice?
     private var observers: [NSObjectProtocol] = []
+    private var fps = 30.0
+    /// What the handheld profile changed on the device (manifest `camera_setup`).
+    private var cameraSetup: [String: Any] = [:]
 
     override func start() {
         queue.async { [self] in
@@ -351,12 +517,14 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         device.activeFormat = videoFormat
         device.activeDepthDataFormat = depthFormat
         let fps = min(30, Int(videoFormat.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30))
+        self.fps = Double(max(fps, 1))
         let duration = CMTime(value: 1, timescale: CMTimeScale(max(fps, 1)))
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
         if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
         if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
         if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        if profile == .handheld { configureHandheld(device) }
         device.unlockForConfiguration()
 
         for connection in [videoOut.connection(with: .video), depthOut.connection(with: .depthData)].compactMap({ $0 }) {
@@ -372,6 +540,35 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         let sync = AVCaptureDataOutputSynchronizer(dataOutputs: [videoOut, depthOut])
         sync.setDelegate(self, queue: queue)
         self.sync = sync
+    }
+
+    /// Plan §7 (device locked for configuration): the LiDAR depth camera's colour comes from the
+    /// main wide camera; it must never switch to another constituent (auto macro), and the
+    /// images stay as the lens delivers them (no distortion correction, no video HDR).
+    private func configureHandheld(_ device: AVCaptureDevice) {
+        var setup: [String: Any] = ["device_type": device.deviceType.rawValue, "virtual": device.isVirtualDevice,
+                                    "constituents": device.constituentDevices.map(\.deviceType.rawValue)]
+        if device.isVirtualDevice && device.primaryConstituentDeviceSwitchingBehavior != .unsupported {
+            device.setPrimaryConstituentDeviceSwitchingBehavior(.locked, restrictedSwitchingBehaviorConditions: [])
+            setup["constituent_switching"] = "locked"
+        } else {
+            setup["constituent_switching"] = "unsupported (single colour camera)"
+        }
+        if device.isGeometricDistortionCorrectionSupported {
+            device.isGeometricDistortionCorrectionEnabled = false
+            setup["geometric_distortion_correction"] = false
+        } else {
+            setup["geometric_distortion_correction"] = "unsupported"
+        }
+        if device.activeFormat.isVideoHDRSupported {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            device.isVideoHDREnabled = false
+            setup["video_hdr"] = false
+        } else {
+            setup["video_hdr"] = "unsupported"
+        }
+        setup["auto_focus_range"] = device.isAutoFocusRangeRestrictionSupported ? "near" : "unsupported"
+        cameraSetup = setup
     }
 
     override func setCameraLocked(_ locked: Bool, completion: @escaping (String) -> Void) {
@@ -396,6 +593,22 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             } catch {
                 completion("lock failed: \(error.localizedDescription)")
             }
+        }
+    }
+
+    override func focus(at point: CGPoint) {
+        queue.async { [self] in
+            if let device { LabCaptureSource.applyFocus(device, at: point) }
+        }
+    }
+
+    override func lockForCapture(completion: @escaping ([String: Any]) -> Void) {
+        queue.async { [self] in
+            guard let device else {
+                return completion(["focus": false, "exposure": false, "white_balance": false, "t_locked": NSNull(),
+                                   "error": "no camera"])
+            }
+            completion(LabCaptureSource.applyLocks(device))
         }
     }
 
@@ -442,14 +655,18 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         frame.depthTime = time
         if let writer, describeNext {
             describeNext = false
+            let accuracy = source.depthDataAccuracy == .absolute ? "absolute" : "relative"
             writer.setManifestValue("depth_source", [
                 "source_pixel_format": sourceType,
                 "source_kind": sourceType.hasPrefix("hdis") || sourceType.hasPrefix("fdis") ? "disparity" : "depth",
-                "accuracy": source.depthDataAccuracy == .absolute ? "absolute" : "relative",
+                "accuracy": accuracy,
                 "filtered": source.isDepthDataFiltered,
                 "quality": source.depthDataQuality == .high ? "high" : "low",
                 "stored": "float32 z-depth metres, converted on device from the source format",
             ])
+            writer.setManifestValue("depth_format", Self.depthFormat(accuracy: accuracy, filtered: source.isDepthDataFiltered,
+                                                                     confidence: false, width: w, height: h, fps: fps))
+            if !cameraSetup.isEmpty { writer.setManifestValue("camera_setup", cameraSetup) }
             if let cal = source.cameraCalibrationData { writer.setCalibration(Self.calibration(cal)) }
         }
     }
@@ -462,6 +679,10 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             "extrinsics_3x4": rowMajor(c.extrinsicMatrix),
             "pixel_size_mm": c.pixelSize,
             "distortion_center": [c.lensDistortionCenter.x, c.lensDistortionCenter.y],
+            // Frames are stored as the lens delivers them (not undistorted on the phone), and
+            // AVFoundation delivers depth registered to the colour image.
+            "rectified": false,
+            "depth_to_rgb": identity4x4,
         ]
         if let lut = floats(c.lensDistortionLookupTable) { out["distortion_lut"] = lut }
         if let lut = floats(c.inverseLensDistortionLookupTable) { out["inverse_distortion_lut"] = lut }
@@ -475,12 +696,15 @@ final class ARKitLabSource: LabCaptureSource, ARSessionDelegate {
     private let session = ARSession()
     private var pool: CVPixelBufferPool?
     private var poolKey: (Int, Int, OSType)?
+    /// ARKit's colour camera, for the per-frame ISO / lens position and the handheld locks.
+    private var device: AVCaptureDevice?
 
     override func start() {
         guard ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) else {
             onError?(LabError.unavailable("ARKit sceneDepth").localizedDescription)
             return
         }
+        device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera
         session.delegate = self
         session.delegateQueue = queue
         let config = ARWorldTrackingConfiguration()
@@ -520,6 +744,25 @@ final class ARKitLabSource: LabCaptureSource, ARSessionDelegate {
         }
     }
 
+    override func focus(at point: CGPoint) {
+        queue.async {
+            if let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera {
+                LabCaptureSource.applyFocus(device, at: point)
+            }
+        }
+    }
+
+    override func lockForCapture(completion: @escaping ([String: Any]) -> Void) {
+        queue.async {
+            guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else {
+                return completion(["focus": false, "exposure": false, "white_balance": false, "t_locked": NSNull(),
+                                   "error": "ARKit doesn't expose this camera"])
+            }
+            // ARKit keeps its own autofocus enabled; frames.jsonl lens_position shows whether the lock held.
+            completion(LabCaptureSource.applyLocks(device))
+        }
+    }
+
     func session(_ session: ARSession, didUpdate arFrame: ARFrame) {
         var frame = RGBDRecordingWriter.Frame(info: [:])
         // Copy the camera image so ARKit's own buffer pool is never held by the video encoder.
@@ -534,6 +777,10 @@ final class ARKitLabSource: LabCaptureSource, ARSessionDelegate {
         frame.info["K_ref"] = [Int(camera.imageResolution.width), Int(camera.imageResolution.height)]
         frame.info["exposure_s"] = camera.exposureDuration
         frame.info["exposure_offset"] = camera.exposureOffset
+        if let device {
+            frame.info["iso"] = device.iso
+            frame.info["lens_position"] = device.lensPosition
+        }
         frame.info["arkit_camera_to_world"] = Self.rowMajor(camera.transform)
         tracking = Self.describe(camera.trackingState)
         frame.info["arkit_tracking"] = tracking
@@ -553,7 +800,13 @@ final class ARKitLabSource: LabCaptureSource, ARSessionDelegate {
                     "stored": filtered ? "float32 metres, ARKit smoothedSceneDepth" : "float32 metres, ARKit sceneDepth",
                     "confidence": depth.confidenceMap != nil ? "uint8 0=low 1=medium 2=high" : "none",
                 ])
-                writer.setCalibration(["source": "ARKit", "note": "ARKit provides per-frame intrinsics (frames.jsonl K, K_ref) but no lens distortion; capturedImage is not undistorted."])
+                // ARKit doesn't document the accuracy class of sceneDepth: "unknown" until E0/E3.
+                writer.setManifestValue("depth_format", Self.depthFormat(accuracy: "unknown", filtered: filtered,
+                                                                         confidence: depth.confidenceMap != nil,
+                                                                         width: w, height: h, fps: format.fps))
+                writer.setCalibration(["source": "ARKit",
+                                       "note": "ARKit provides per-frame intrinsics (frames.jsonl K, K_ref) but no lens distortion; capturedImage is not undistorted.",
+                                       "rectified": false, "depth_to_rgb": Self.identity4x4])
             }
         } else {
             droppedDepth += 1
@@ -603,26 +856,6 @@ final class ARKitLabSource: LabCaptureSource, ARSessionDelegate {
         guard let pool else { return nil }
         var out: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return nil }
-        CVPixelBufferLockBaseAddress(src, .readOnly)
-        CVPixelBufferLockBaseAddress(dst, [])
-        defer {
-            CVPixelBufferUnlockBaseAddress(dst, [])
-            CVPixelBufferUnlockBaseAddress(src, .readOnly)
-        }
-        let planes = CVPixelBufferGetPlaneCount(src)
-        for plane in 0..<max(planes, 1) {
-            let srcBase = planes > 0 ? CVPixelBufferGetBaseAddressOfPlane(src, plane) : CVPixelBufferGetBaseAddress(src)
-            let dstBase = planes > 0 ? CVPixelBufferGetBaseAddressOfPlane(dst, plane) : CVPixelBufferGetBaseAddress(dst)
-            guard let s = srcBase, let d = dstBase else { return nil }
-            let srcRow = planes > 0 ? CVPixelBufferGetBytesPerRowOfPlane(src, plane) : CVPixelBufferGetBytesPerRow(src)
-            let dstRow = planes > 0 ? CVPixelBufferGetBytesPerRowOfPlane(dst, plane) : CVPixelBufferGetBytesPerRow(dst)
-            let rows = planes > 0 ? CVPixelBufferGetHeightOfPlane(src, plane) : h
-            if srcRow == dstRow {
-                memcpy(d, s, srcRow * rows)
-            } else {
-                for r in 0..<rows { memcpy(d + r * dstRow, s + r * srcRow, min(srcRow, dstRow)) }
-            }
-        }
-        return dst
+        return Self.copyPlanes(src, into: dst) ? dst : nil
     }
 }

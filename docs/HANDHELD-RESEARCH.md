@@ -63,3 +63,33 @@ splatting code) may be used. Licence notes below are kept only for reference.
 - Metrics: chamfer, F-score@τ, completeness, ADD/ADD-S AUC, ATE/RPE, loop-closure drift.
 - Datasets: HO3D, YCBInEOAT, BEHAVE, DexYCB, HOI4D (RealSense/Kinect, not iPhone noise).
 - Build own benchmark: printed/known reference objects + ground-truth meshes.
+
+## Target identity in clutter (added 2026-10-28 for plan §5a; Sonnet research round)
+- **SAM 2 limitation (paper):** confuses nearby look-alikes and thin/fast parts; remedy is
+  re-prompting from trusted frames ([2408.00714](https://arxiv.org/pdf/2408.00714)).
+- **DAM4SAM / SAM2.1++ (CVPR 2025, Apache-2.0):** distractor-aware memory, no retraining, same
+  SAM2.1 weights. Rules: no memory update on empty masks, update every Δ=5 frames, anchor when
+  mask/alternative box-area ratio < 0.7, predicted IoU > 0.8, area within ±20 % of the 10-frame
+  median. DiDi quality 0.694 vs 0.649 (SAM2.1), VOTS2024 0.711 vs 0.661. Ships a fork of the
+  original `sam2` code (torch 2.1), not a transformers patch ([2411.17576](https://arxiv.org/html/2411.17576v1)).
+- **SAMURAI:** Kalman box prior; poor fit for jerky handheld motion; paper internally
+  inconsistent. **SAM2Long:** long-video error accumulation, CC BY-NC. **EdgeTAM:** phone speed,
+  less accurate (MOSE 70.0 vs SAM2.1-B+ 76.6). Partial occlusion keeps occlusion scores high
+  (SAMITE), so `object_score_logits` alone is not a safe uncertainty trigger.
+- **Identity embedding:** no published DINOv2 threshold for instance identity; CLS token is a
+  weak signal for same-category look-alikes (indirect evidence). Use mean-pooled patch tokens
+  inside the mask + colour histogram, a margin against a negative bank of distractor crops, and
+  two thresholds (accept ≥τ_hi, reject <τ_lo, band = uncertain), calibrated on own data.
+- **Hand–object:** EgoHOS (MIT, Linux/mmcv) poor out-of-domain transfer; HOLD and GHOST track
+  the hand as a separate SAM object seeded by clicks / a few pixels. HaMeR (MANO, NC) could give
+  hand prompts.
+- **Render-and-compare mask correction:** no published system does exactly §5a pass 2 (closest:
+  IHOR, AAAI 2024). Risks: leaks baked into the coarse model, silhouettes weak on concavities,
+  lock-in. Mitigations: render only where pass-1 poses are confident, dilated silhouette for leak
+  removal, sensor depth with a margin as the independent occluder test, ≤2 rounds, log pass-1 vs
+  pass-2 changes and flag large ones for review.
+- **transformers SAM 2 video API (docs):** `processor.init_video_session(video=..., inference_device=...,
+  video_storage_device="cpu")`, `add_inputs_to_inference_session(frame_idx, obj_ids, input_points,
+  input_labels)` (multi-object via `obj_ids=[1, 2]`), `model.propagate_in_video_iterator(session,
+  start_frame_idx, reverse=...)`; backward propagation is not demonstrated in the docs (test it).
+  ~300 frames at 1024² fit if frames stay in CPU RAM (estimate).
