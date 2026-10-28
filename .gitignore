@@ -10,3 +10,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 *.log
+
+# experiment output written by builders/benchmarks (keep it under ScanForgeServer/data)
+server/.*experiments*/
+ScanForge/.review-tools/
