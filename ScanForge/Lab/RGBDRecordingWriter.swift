@@ -14,7 +14,7 @@ import Foundation
 ///   motion.jsonl         CoreMotion device motion at 100 Hz
 ///   calibration.json     AVCameraCalibrationData of the first depth frame (AVFoundation modes) or an ARKit note
 ///   video/seg_NNNN.mov   HEVC, ~5 s per segment, fragmented every second, no frame reordering
-///   depth/chunk_NNNN.bin raw-DEFLATE of 30 Float32 z-depth frames in metres (row-major, little endian)
+///   depth/chunk_NNNN.bin raw-DEFLATE of up to 30 Float32 z-depth frames in metres (row-major, little endian)
 ///   conf/chunk_NNNN.bin  raw-DEFLATE of the matching UInt8 confidence maps (ARKit only)
 ///
 /// Checksums: SHA-256 of every depth/confidence chunk file (`sha256`, `conf_sha256`, computed when
@@ -70,6 +70,8 @@ final class RGBDRecordingWriter {
     private var motionLines = 0
     private var calibrationHash: String?
     private var capabilitiesHash: String?
+    // Capture-queue only. Once written, checkpointed calibration must never change.
+    private var calibrationSet = false
     // IO-queue only: the last successful atomic checkpoint, including its seed and stats.
     private var committedManifest: [String: Any]?
     private var acceptingMotion = true
@@ -149,6 +151,7 @@ final class RGBDRecordingWriter {
         motionHandle = try FileHandle(forWritingTo: folder.appendingPathComponent("motion.jsonl"))
         self.manifest["status"] = "recording"
         self.manifest["capture_mode"] = manifest["capture_mode"] ?? "lab"
+        self.manifest.removeValue(forKey: "calibration_file")
         self.manifest["clock_domain"] = "host_uptime_s"
         self.manifest["app"] = HandheldConfig.appInfo
         self.manifest["motion_format"] = ["quaternion": "xyzw", "direction": "reference_to_device",
@@ -159,8 +162,8 @@ final class RGBDRecordingWriter {
                 do { capabilitiesHash = try Self.sha256(of: url) } catch { fail(error) }
             }
         }
-        setCalibration(["source": "pending first depth frame", "rectified": false,
-                        "depth_to_rgb": LabCaptureSource.identity4x4])
+        // No placeholder: replacing a file already hashed by a checkpoint invalidates
+        // that checkpoint until the next manifest is published. Real calibration is write-once.
         writeManifest(snapshot())
     }
 
@@ -171,7 +174,6 @@ final class RGBDRecordingWriter {
     func append(_ frame: Frame) -> (id: Int, rgbStored: Bool)? {
         guard !closed else { return nil }
         let id = stats.frames
-        stats.frames += 1
         var line: [String: Any] = ["id": id]
         for (k, v) in frame.info { line[k] = v }
 
@@ -187,6 +189,8 @@ final class RGBDRecordingWriter {
                 stats.rgbWriterDropped += 1
             }
         }
+        // appendVideo may checkpoint the previous segment before this frame is added.
+        stats.frames += 1
         if !rgbStored { line["rgb_dropped"] = true }
         if let depth = frame.depth, let size = frame.depthSize, let t = frame.depthTime {
             if let current = chunkSize, current != size { flushChunk() }
@@ -217,8 +221,10 @@ final class RGBDRecordingWriter {
         } catch { fail(error) }
         if chunkFrames >= framesPerChunk {
             flushChunk()
-        } else if chunkFrames == 0 && stats.frames % framesPerChunk == 0 {
-            flushLinesOnly()  // depth stream stalled: keep frames.jsonl current anyway
+        } else if stats.frames % framesPerChunk == 0 {
+            // Depth may have stalled mid-chunk. Publish the short chunk before its lines
+            // instead of holding subsequent RGB metadata until depth resumes.
+            flushChunk()
         }
         return (id, rgbStored)
     }
@@ -236,13 +242,15 @@ final class RGBDRecordingWriter {
     }
 
     func setCalibration(_ calibration: [String: Any]) {
-        manifest["calibration_file"] = "calibration.json"
+        guard !closed, !calibrationSet else { return }
+        calibrationSet = true
         let url = folder.appendingPathComponent("calibration.json")
         io.async { [self] in
             do {
                 let data = try JSONSerialization.data(withJSONObject: calibration, options: [.prettyPrinted, .sortedKeys])
                 try data.write(to: url, options: .atomic)
-                // Calibration is not append-only: hash the whole file after its atomic write.
+                // Only the first real calibration is written. Earlier checkpoints omit it;
+                // later checkpoints hash these same whole-file bytes for the entire recording.
                 calibrationHash = try Self.sha256(of: url)
             } catch {
                 fail(error)
@@ -402,6 +410,10 @@ final class RGBDRecordingWriter {
 
     private func finishSegment() {
         guard let w = writer, let input else { return }
+        // Enqueue every frame in this segment (including a partial depth chunk) before
+        // finishWriting can enqueue its completion checkpoint on the serial IO queue.
+        // The frame that starts the next segment has not been added to pendingLines yet.
+        flushChunk()
         writer = nil
         self.input = nil
         adaptor = nil
@@ -504,7 +516,8 @@ final class RGBDRecordingWriter {
         let motion = pendingMotion
         pendingMotion = Data()
         lock.unlock()
-        guard !lines.isEmpty || !motion.isEmpty else { return }
+        // Even an empty boundary must checkpoint capture-side changes such as a seed
+        // selected since the last full chunk; segment finalisation reuses this snapshot.
         let snap = snapshot()
         io.async { [self] in
             guard failure == nil else { return }
@@ -608,7 +621,12 @@ final class RGBDRecordingWriter {
         if let existing = m["checksums"] as? [String: Any] { sums.merge(existing) { _, new in new } }
         sums["frames.jsonl"] = ["bytes": framesBytes, "lines": framesLines, "sha256": Self.hex(f.finalize())]
         sums["motion.jsonl"] = ["bytes": motionBytes, "lines": motionLines, "sha256": Self.hex(motion.finalize())]
-        if let calibrationHash { sums["calibration.json"] = calibrationHash }
+        if let calibrationHash {
+            sums["calibration.json"] = calibrationHash
+            m["calibration_file"] = "calibration.json"
+        } else {
+            m.removeValue(forKey: "calibration_file")
+        }
         if let capabilitiesHash { sums["capabilities.json"] = capabilitiesHash }
         var metadata: [String: Any] = ["frames.jsonl": sums["frames.jsonl"]!, "motion.jsonl": sums["motion.jsonl"]!]
         // No byte limit for calibration: both entries describe the whole file, never a prefix.
