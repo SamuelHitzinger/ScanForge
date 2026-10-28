@@ -1,0 +1,348 @@
+"""Model-free instance evidence and conservative identity transitions (plan §5a).
+
+Thresholds are provisional, NOT a claim that the E2 gates pass. Feature extractors and
+the video model live outside this module. Missing local/depth evidence is never a
+negative match. Only accepted observations can change positive appearance memory.
+"""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, replace
+import copy
+
+import cv2
+import numpy as np
+
+from . import labels
+
+
+IDENTITY_CONFIG = {
+    'version': 'identity-v1', 'calibration': 'provisional',
+    'tau_hi': .78, 'tau_lo': .52, 'negative_margin': .04,
+    'runner_up_margin': .08, 'confirm_frames': 3,
+    'min_visible_fraction': .002, 'area_window': 10, 'area_tolerance': .20,
+    'weights': {'patch': .50, 'colour': .20, 'local': .30},
+    'min_modalities': 2, 'margin_weight': .20,
+    'memory_every': 5, 'memory_quality': .8, 'memory_box_ratio': .7,
+    'memory_prediction_agreement': .9,
+    'gallery_size': 12, 'gallery_novelty': .025, 'negative_bank_size': 24,
+    'pending_patch_similarity': .9, 'pending_colour_similarity': .75,
+    'pending_max_gap_s': .4,
+    'sift_ratio': .75, 'sift_min_inliers': 8, 'sift_ransac_px': 1.5,
+    'sift_ransac_confidence': .995, 'sift_ransac_iterations': 3000,
+    'sift_min_hull_fraction': .06, 'sift_min_grid_cells': 4, 'sift_grid': 3,
+    'depth_min_samples': 16, 'depth_slack_m': .06, 'depth_max_speed_m_s': 1.,
+    'depth_spread_multiplier': 3., 'depth_max_spread_m': .25,
+    'contact_band_px': 3., 'no_hand_band_px': 8.,
+    'hand_detect_every': 15, 'hand_detect_early_frames': 5,
+    'detector_threshold': .3, 'detector_text_threshold': .25,
+    'proposal_grid_side': 4, 'proposal_max_fraction': .80,
+    'proposal_min_quality': .65, 'proposal_duplicate_iou': .85,
+    'proposal_recall_iou': .5,
+    'review_spread_count': 12,
+    'patch_min_coverage': .95,
+    'video_history_frames': 16, 'video_conditioning_frames': 4,
+}
+
+
+def config_with(overrides=None):
+    cfg = copy.deepcopy(IDENTITY_CONFIG)
+    if overrides:
+        unknown = set(overrides) - set(cfg)
+        if unknown:
+            raise ValueError(f'Unknown identity settings: {sorted(unknown)}')
+        cfg.update(copy.deepcopy(overrides))
+    if not 0 <= cfg['tau_lo'] < cfg['tau_hi'] <= 1:
+        raise ValueError('Require 0 <= tau_lo < tau_hi <= 1')
+    if cfg['confirm_frames'] < 2 or cfg['memory_every'] < 1 or cfg['gallery_size'] < 1:
+        raise ValueError('Invalid confirmation or memory settings')
+    return cfg
+
+
+@dataclass(frozen=True)
+class Observation:
+    frame_id: int
+    t: float
+    area: float                       # fraction of the entire tracking image
+    patch: np.ndarray | None          # mean of DINO patch tokens INSIDE the mask
+    colour: np.ndarray | None         # masked, normalised colour histogram
+    xy: np.ndarray                    # SIFT coordinates normalised to masked bbox
+    descriptors: np.ndarray | None
+    depth: float | None = None        # median of eroded, valid depth samples
+    depth_spread: float | None = None  # interquartile range, metres
+    quality: float = 1.               # SAM image predicted IoU; video has no IoU
+    box_ratio: float | None = None    # mask / ALTERNATIVE bbox area; None = not measured
+    image_size: tuple[int, int] = (1, 1)
+    pixel_xy: np.ndarray | None = None
+    timing_uncertainty_s: float = 0.
+
+
+@dataclass(frozen=True)
+class Candidate:
+    key: str
+    observation: Observation
+    source: str = 'propagation'
+
+
+def _owned(obs):
+    arrays = {}
+    for key in ('patch', 'colour', 'xy', 'descriptors', 'pixel_xy'):
+        a = getattr(obs, key)
+        if a is not None:
+            a = np.array(a, copy=True)
+            a.flags.writeable = False
+        arrays[key] = a
+    return replace(obs, **arrays)
+
+
+def cosine(a, b):
+    if a is None or b is None:
+        return None
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    return float(np.clip(np.dot(a, b) / denom, 0, 1)) if denom > 0 else None
+
+
+def colour_similarity(a, b):
+    if a is None or b is None or a.sum() <= 0 or b.sum() <= 0:
+        return None
+    return float(np.sqrt((a / a.sum()) * (b / b.sum())).sum())
+
+
+def extract_observation(frame_id, t, rgb, mask, patch=None, *, depth=None, valid=None,
+                        quality=1., timing_uncertainty_s=0., config=None):
+    """CPU evidence. SIFT's full descriptor support must lie within the mask.
+
+    OpenCV keypoint.size is a DIAMETER; labels' SIFT support multiplier uses sigma.
+    Depth is already registered to this image's camera; no unregistered depth accepted.
+    """
+    cfg = config_with(config)
+    rgb, mask = np.asarray(rgb, np.uint8), np.asarray(mask, bool)
+    h, w = mask.shape
+    lab = mask.astype(np.uint8)
+    dist = labels.distance_to_non_object(lab)
+    interior = dist > cfg['contact_band_px']
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], interior.astype(np.uint8), [24, 8], [0, 180, 0, 256]).ravel()
+    hist = hist / hist.sum() if hist.sum() else None
+    kp, desc = cv2.SIFT_create().detectAndCompute(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), interior.astype(np.uint8))
+    xy = np.array([p.pt for p in kp], np.float32).reshape(-1, 2)
+    keep = labels.support_ok(lab, xy, np.array([p.size / 2 for p in kp]) * labels.SIFT_SUPPORT_PER_SCALE, dist=dist)
+    xy = xy[keep]
+    desc = desc[keep] if desc is not None else None
+    yy, xx = np.where(mask)
+    lo = np.array([xx.min(), yy.min()]) if len(xx) else np.zeros(2)
+    span = np.array([np.ptp(xx) + 1, np.ptp(yy) + 1]) if len(xx) else np.ones(2)
+    z, spread = None, None
+    if depth is not None:
+        depth = np.asarray(depth)
+        inside = labels.resize_nearest(interior, (depth.shape[1], depth.shape[0]))
+        good = inside & np.isfinite(depth) & (depth > 0)
+        if valid is not None:
+            good &= np.asarray(valid, bool)
+        samples = depth[good]
+        if len(samples) >= cfg['depth_min_samples']:
+            z = float(np.median(samples))
+            spread = float(np.percentile(samples, 75) - np.percentile(samples, 25))
+    return Observation(int(frame_id), float(t), float(mask.mean()), patch, hist,
+                       (xy - lo) / span, desc, z, spread, float(quality),
+                       None, (w, h), xy, float(timing_uncertainty_s))
+
+
+def local_similarity(a, b, config=None):
+    cfg = config_with(config)
+    insufficient = {'score': None, 'inliers': 0, 'status': 'insufficient'}
+    if a.descriptors is None or b.descriptors is None or min(len(a.xy), len(b.xy)) < 8:
+        return insufficient
+    matches = cv2.BFMatcher().knnMatch(np.asarray(a.descriptors, np.float32), np.asarray(b.descriptors, np.float32), k=2)
+    good = [m for pair in matches if len(pair) == 2 for m, n in [pair] if m.distance < cfg['sift_ratio'] * n.distance]
+    # Enforce one-to-one support; repeated texture must not inflate the inlier count.
+    unique = {}
+    for m in sorted(good, key=lambda x: x.distance):
+        unique.setdefault(m.trainIdx, m)
+    good = list(unique.values())
+    if len(good) < cfg['sift_min_inliers']:
+        return insufficient
+    ia, ib = [m.queryIdx for m in good], [m.trainIdx for m in good]
+    pa = a.pixel_xy if a.pixel_xy is not None else a.xy * a.image_size
+    pb = b.pixel_xy if b.pixel_xy is not None else b.xy * b.image_size
+    F, inliers = cv2.findFundamentalMat(np.asarray(pa[ia], np.float32), np.asarray(pb[ib], np.float32),
+                                      cv2.FM_RANSAC, cfg['sift_ransac_px'],
+                                      cfg['sift_ransac_confidence'], cfg['sift_ransac_iterations'])
+    if F is None or inliers is None or not np.isfinite(F).all():
+        return insufficient
+    keep = inliers.ravel().astype(bool)
+    count = int(keep.sum())
+    spread = True
+    for pts in (a.xy[ia][keep], b.xy[ib][keep]):
+        hull = cv2.contourArea(cv2.convexHull(np.asarray(pts, np.float32))) if len(pts) >= 3 else 0.
+        cells = np.unique(np.clip((pts * cfg['sift_grid']).astype(int), 0, cfg['sift_grid'] - 1), axis=0)
+        spread &= hull >= cfg['sift_min_hull_fraction'] and len(cells) >= cfg['sift_min_grid_cells']
+    if count < cfg['sift_min_inliers'] or not spread:
+        return {**insufficient, 'inliers': count}
+    return {'score': float(count / len(good)), 'inliers': count, 'status': 'verified'}
+
+
+class IdentityTracker:
+    def __init__(self, config=None):
+        self.config = config_with(config)
+        self.seeds = ()
+        self.gallery = []
+        self.negatives = []
+        self.areas = deque(maxlen=self.config['area_window'])
+        self.events = []
+        self.rows = []
+        self.status = 'lost'
+        self.tracklet_id = None
+        self.last = None
+        self.last_depth = None
+        self.pending = None
+        self.pending_count = 0
+        self.ambiguous = False
+        self.last_memory_frame = None
+        self.since_memory = 0
+
+    @property
+    def memory_ids(self):
+        return tuple(o.frame_id for o in (*self.seeds, *self.gallery))
+
+    def add_negative(self, obs):
+        self.negatives.append(_owned(obs))
+        self.negatives = self.negatives[-self.config['negative_bank_size']:]
+        self.events.append({'event': 'memory', 'id': obs.frame_id, 'memory_change': 'negative_add'})
+
+    def anchor(self, obs, *, seed=True):
+        if obs.area < self.config['min_visible_fraction']:
+            return self.step([], frame_id=obs.frame_id, ambiguous=True)
+        if seed:
+            self.seeds = (*self.seeds, _owned(obs))
+        else:
+            self.gallery.append(_owned(obs))
+            self.gallery = self.gallery[-self.config['gallery_size']:]
+        self.tracklet_id = f't{obs.frame_id}'
+        self.status, self.pending, self.pending_count, self.ambiguous = 'tracking', None, 0, False
+        self.last, self.last_memory_frame = _owned(obs), obs.frame_id
+        self.since_memory = 0
+        self.last_depth = _owned(obs) if obs.depth is not None else None
+        self.areas.clear()
+        self.areas.append(obs.area)
+        row = {'id': obs.frame_id, 'identity_status': self.status, 'tracklet_id': self.tracklet_id,
+               'scores': {'accept': 1., 'absolute': 1., 'margin': None, 'runner_up_margin': None,
+                          'area': obs.area, 'area_median': obs.area, 'area_ok': True,
+                          'depth_available': obs.depth is not None, 'depth_veto': False,
+                          'modalities': {}, 'reason': 'trusted_anchor'}, 'candidate': 'anchor'}
+        self.rows.append(row)
+        self.events.append({**row, 'event': 'anchor', 'memory_change': 'immutable_seed' if seed else 'review_anchor'})
+        return row
+
+    def score(self, obs):
+        cfg = self.config
+        pos = (*self.seeds, *self.gallery)
+        modalities = {}
+        for name, fn in [('patch', lambda a, b: cosine(a.patch, b.patch)),
+                         ('colour', lambda a, b: colour_similarity(a.colour, b.colour)),
+                         ('local', lambda a, b: local_similarity(a, b, cfg)['score'])]:
+            ps = [x for ref in pos if (x := fn(obs, ref)) is not None]
+            ns = [x for ref in self.negatives if (x := fn(obs, ref)) is not None]
+            p, n = max(ps, default=None), max(ns, default=None)
+            modalities[name] = {'positive': p, 'negative': n, 'margin': p - n if p is not None and n is not None else None}
+        available = {k: v for k, v in modalities.items() if v['positive'] is not None}
+        den = sum(cfg['weights'][k] for k in available)
+        absolute = sum(cfg['weights'][k] * v['positive'] for k, v in available.items()) / den if den else 0.
+        margins = [(cfg['weights'][k], v['margin']) for k, v in available.items() if v['margin'] is not None]
+        margin = sum(w * m for w, m in margins) / sum(w for w, _ in margins) if margins else None
+        accept = absolute if margin is None else (1 - cfg['margin_weight']) * absolute + cfg['margin_weight'] * max(0., margin)
+        depth_veto = False
+        if obs.depth is not None and self.last_depth is not None:
+            dt = abs(obs.t - self.last_depth.t) + obs.timing_uncertainty_s + self.last_depth.timing_uncertainty_s
+            bound = cfg['depth_slack_m'] + cfg['depth_max_speed_m_s'] * dt
+            bound += cfg['depth_spread_multiplier'] * ((obs.depth_spread or 0) + (self.last_depth.depth_spread or 0))
+            depth_veto = abs(obs.depth - self.last_depth.depth) > bound
+        if obs.depth_spread is not None and obs.depth_spread > cfg['depth_max_spread_m']:
+            depth_veto = True
+        median = float(np.median(self.areas)) if self.areas else obs.area
+        area_ok = abs(obs.area / max(median, 1e-12) - 1) <= cfg['area_tolerance']
+        reason = ('depth_veto' if depth_veto else 'minimum_area' if obs.area < cfg['min_visible_fraction'] else
+                  'negative_margin' if margin is not None and margin < cfg['negative_margin'] else
+                  'area_change' if not area_ok else 'insufficient_evidence' if len(available) < cfg['min_modalities'] else
+                  'below_low' if accept < cfg['tau_lo'] else
+                  'uncertain_band' if accept < cfg['tau_hi'] or absolute < cfg['tau_hi'] else 'accepted')
+        return {'accept': float(accept), 'absolute': float(absolute), 'margin': margin, 'modalities': modalities,
+                'area': obs.area, 'area_median': median, 'area_ok': bool(area_ok), 'depth_veto': bool(depth_veto),
+                'depth_available': obs.depth is not None, 'reason': reason,
+                'predicted_iou': obs.quality, 'alternative_box_ratio': obs.box_ratio}
+
+    def step(self, candidates, *, frame_id, ambiguous=False):
+        scored = sorted(((c, self.score(c.observation)) for c in candidates), key=lambda x: -x[1]['accept'])
+        was_tracking = self.status == 'tracking'
+        self.ambiguous |= ambiguous
+        memory_change = None
+        chosen = None
+        scores = {'accept': 0., 'absolute': 0., 'margin': None, 'reason': 'no_candidate',
+                  'depth_veto': False, 'depth_available': False, 'runner_up_margin': None,
+                  'area': 0., 'area_median': float(np.median(self.areas)) if self.areas else None,
+                  'area_ok': False, 'modalities': {}}
+        if scored:
+            chosen, scores = scored[0]
+            scores['runner_up_margin'] = scores['accept'] - scored[1][1]['accept'] if len(scored) > 1 else scores['accept']
+            accepted = scores['reason'] == 'accepted'
+            if accepted and scores['runner_up_margin'] < self.config['runner_up_margin']:
+                accepted = False
+                scores['reason'] = 'runner_up_margin'
+                self.ambiguous = True
+            if accepted and not was_tracking:
+                obs = chosen.observation
+                same = (self.pending is not None and 0 < obs.t - self.pending.t <= self.config['pending_max_gap_s']
+                        and (cosine(obs.patch, self.pending.patch) or 0) >= self.config['pending_patch_similarity']
+                        and (colour_similarity(obs.colour, self.pending.colour) or 0) >= self.config['pending_colour_similarity'])
+                self.pending_count = self.pending_count + 1 if same else 1
+                self.pending = _owned(obs)
+                accepted = self.pending_count >= self.config['confirm_frames']
+                self.status = 'tracking' if accepted else 'reacquire_pending'
+                if not accepted:
+                    scores['reason'] = 'confirmation_pending'
+                if accepted:
+                    self.tracklet_id = f't{frame_id}'
+                    self.ambiguous = False
+            elif accepted:
+                self.status = 'tracking'
+            else:
+                self.status = ('lost' if scores['reason'] in ('no_candidate', 'minimum_area', 'depth_veto', 'negative_margin', 'below_low')
+                               else 'uncertain')
+                self.pending, self.pending_count = None, 0
+                self.ambiguous = True
+            if accepted:
+                obs = chosen.observation
+                self.last = _owned(obs)
+                self.since_memory += 1
+                if obs.depth is not None:
+                    self.last_depth = _owned(obs)
+                self.areas.append(obs.area)
+                novelty = min((1 - (cosine(obs.patch, p.patch) or 0) for p in (*self.seeds, *self.gallery)), default=1.)
+                if (self.since_memory >= self.config['memory_every']
+                        and obs.quality >= self.config['memory_quality'] and obs.box_ratio is not None
+                        and obs.box_ratio < self.config['memory_box_ratio']
+                        and novelty >= self.config['gallery_novelty']):
+                    self.gallery.append(_owned(obs))
+                    self.gallery = self.gallery[-self.config['gallery_size']:]
+                    self.last_memory_frame = frame_id
+                    self.since_memory = 0
+                    memory_change = 'gallery_add'
+        else:
+            self.status, self.pending, self.pending_count = 'lost', None, 0
+        row = {'id': int(frame_id), 'identity_status': self.status,
+               'tracklet_id': self.tracklet_id if self.status == 'tracking' else None,
+               'candidate': chosen.key if chosen else None, 'scores': scores}
+        self.rows.append(row)
+        self.events.append({**row, 'event': 'identity', 'memory_change': memory_change,
+                            'candidates': [{'key': c.key, 'source': c.source, **s} for c, s in scored],
+                            'confirmation_count': self.pending_count})
+        return row
+
+    def finish(self):
+        if self.status != 'tracking' and self.ambiguous:
+            self.status = 'needs_review'
+            if self.rows:
+                self.rows[-1]['identity_status'] = 'needs_review'
+            self.events.append({'event': 'ambiguous_disappearance', 'identity_status': 'needs_review'})
+        # Any unassigned interval needs an explicit decision, even after later recovery.
+        return {'status': 'needs_review' if any(r['identity_status'] != 'tracking' for r in self.rows) else 'ok'}

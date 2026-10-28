@@ -1,0 +1,113 @@
+"""Deterministic identity tests; no downloaded models or GPU required."""
+import numpy as np
+
+from scanforge_server.handheld.identity import Candidate, IdentityTracker, Observation, IDENTITY_CONFIG, local_similarity
+
+
+def observation(frame, *, other=False, depth=.4, area=.15, quality=.95):
+    return Observation(frame, frame * .1, area, np.array([0., 1.] if other else [1., 0.]),
+                       np.array([0., 1.] if other else [1., 0.]),
+                       np.empty((0, 2)), None, depth, .01, quality, 0.5)
+
+
+def tracker():
+    tr = IdentityTracker()
+    tr.anchor(observation(0))
+    tr.add_negative(observation(0, other=True))
+    return tr
+
+
+def test_distractor_swap_is_rejected_without_memory_update():
+    tr = tracker()
+    before = tr.memory_ids
+    row = tr.step([Candidate('wrong', observation(1, other=True))], frame_id=1)
+    assert row['identity_status'] == 'lost'
+    assert tr.memory_ids == before
+    assert row['scores']['reason'] in ('negative_margin', 'below_low')
+
+
+def test_missing_depth_is_neutral_and_depth_can_only_veto():
+    tr = tracker()
+    row = tr.step([Candidate('target', observation(1, depth=None))], frame_id=1)
+    assert row['identity_status'] == 'tracking'
+    assert row['scores']['depth_veto'] is False
+    row = tr.step([Candidate('target', observation(2, depth=2.))], frame_id=2)
+    assert row['identity_status'] == 'lost'
+    assert row['scores']['depth_veto'] is True
+
+
+def test_reacquisition_requires_margin_and_consecutive_confirmation():
+    tr = tracker()
+    tr.step([], frame_id=1)
+    row = tr.step([Candidate('a', observation(2)), Candidate('b', observation(2))], frame_id=2)
+    assert row['identity_status'] == 'uncertain'
+    assert row['scores']['runner_up_margin'] == 0
+    for fid in range(3, 3 + IDENTITY_CONFIG['confirm_frames']):
+        row = tr.step([Candidate('a', observation(fid))], frame_id=fid)
+        if fid < 2 + IDENTITY_CONFIG['confirm_frames']:
+            assert row['identity_status'] == 'reacquire_pending'
+            assert tr.memory_ids == (0,)
+    assert row['identity_status'] == 'tracking'
+    assert row['tracklet_id'] != 't0'
+
+
+def test_ambiguous_disappearance_requires_review():
+    tr = tracker()
+    tr.step([], frame_id=1, ambiguous=True)
+    assert tr.finish()['status'] == 'needs_review'
+    assert tr.status == 'needs_review'
+
+
+def test_area_and_uncertain_frames_never_update_gallery():
+    tr = tracker()
+    row = tr.step([Candidate('target', observation(1, area=.23))], frame_id=1)
+    assert row['identity_status'] != 'tracking'
+    assert tr.memory_ids == (0,)
+
+
+def test_too_few_local_matches_are_insufficient_not_different():
+    result = local_similarity(observation(0), observation(1), IDENTITY_CONFIG)
+    assert result['score'] is None
+    assert result['status'] == 'insufficient'
+
+
+def test_seed_exemplars_are_immutable_and_owned():
+    tr = IdentityTracker()
+    seed = observation(0)
+    tr.anchor(seed)
+    seed.patch[:] = 0
+    assert np.allclose(tr.seeds[0].patch, [1, 0])
+    assert not tr.seeds[0].patch.flags.writeable
+
+
+def test_fundamental_ransac_requires_spread_and_handles_nonplanar_motion():
+    from dataclasses import replace
+    rng = np.random.default_rng(7)
+    xyz = rng.uniform([-.8, -.6, 2.], [.8, .6, 4.], (50, 3))
+    p = xyz[:, :2] / xyz[:, 2:] * 500 + 250
+    q3 = xyz + [.3, .02, .1]
+    q = q3[:, :2] / q3[:, 2:] * 500 + 250
+    desc = rng.normal(size=(50, 128)).astype(np.float32)
+    def obs(fid, xy):
+        span = np.ptp(xy, axis=0)
+        return replace(observation(fid), xy=(xy - xy.min(0)) / span, pixel_xy=xy,
+                       descriptors=desc.copy(), image_size=(500, 500))
+    score = local_similarity(obs(0, p), obs(1, q))
+    assert score['status'] == 'verified' and score['inliers'] >= 40
+    narrow = replace(obs(1, q), xy=np.full((50, 2), .5))
+    assert local_similarity(obs(0, p), narrow)['status'] == 'insufficient'
+
+
+def test_gallery_adds_only_diverse_high_quality_tracking_observations():
+    from dataclasses import replace
+    tr = IdentityTracker({'memory_every': 2, 'gallery_novelty': .01})
+    tr.anchor(observation(0))
+    for fid in (1, 2):
+        obs = replace(observation(fid), patch=np.array([.98, .199]))
+        assert tr.step([Candidate('target', obs)], frame_id=fid)['identity_status'] == 'tracking'
+    assert tr.memory_ids == (0, 2)
+    assert tr.events[-1]['memory_change'] == 'gallery_add'
+    tr.step([], frame_id=3)
+    for fid in (4, 5):
+        tr.step([Candidate('target', observation(fid))], frame_id=fid)
+    assert tr.memory_ids == (0, 2)
