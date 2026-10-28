@@ -10,9 +10,11 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from contextlib import contextmanager
 
 from .config import settings
 from .handheld import stages as hh_stages
+from .handheld import provenance as hh_provenance
 from .pipeline import stages
 from .pipeline.tools import Cancelled, ToolError
 
@@ -53,13 +55,17 @@ def stage_func(job: dict, name: str):
     return STAGE_FUNCS[name]
 
 
-def review_passes(job: dict, job_dir: Path) -> bool:
+def review_passes(job: dict, job_dir: Path, gate: str = "review") -> bool:
     """Review gate: continue without the user only with auto_confirm and a segmentation status of
     "ok" (static: seg/keyframes.json; handheld: hh/seg/report.json, where "needs_review" or a
     missing or unreadable report pauses)."""
     if job.get("input_type") == "handheld":
-        report = hh_stages.read_json(job_dir / hh_stages.REVIEW_REPORT)
+        report = hh_stages.read_json(hh_stages.review_report(job_dir, gate))
         status = report.get("status") if isinstance(report, dict) else None
+        if gate == "review2":
+            # This gate is conditional: stage 4b explicitly requests additional review.
+            return not (isinstance(report, dict) and
+                        (status == "needs_review" or report.get("needs_review") is True))
     else:
         kf = job_dir / "seg" / "keyframes.json"
         status = json.loads(kf.read_text(encoding="utf-8")).get("status") if kf.exists() else None
@@ -75,6 +81,12 @@ class JobStore:
         self.root = root or settings.jobs_dir
         self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+
+    @contextmanager
+    def transaction(self):
+        """Serialize revision checks, file edits and queue transitions with job updates."""
+        with self._lock:
+            yield
 
     def dir(self, job_id: str) -> Path:
         if not job_id or any(c in job_id for c in "/\\.:"):
@@ -156,13 +168,19 @@ class Worker:
         threading.Thread(target=self._loop, daemon=True, name="scanforge-worker").start()
 
     def enqueue(self, job_id: str) -> None:
+        with self.store.transaction():
+            self._enqueue(job_id)
+
+    def _enqueue(self, job_id: str) -> None:
         try:
-            if self.store.get(job_id).get("input_type") == "lab":
+            job = self.store.get(job_id)
+            if job.get("input_type") == "lab":
                 return  # Sensor Lab recordings are stored and checked, never reconstructed
         except KeyError:
             return
         with self._lock:
-            if job_id in self._queued or job_id == self.current:
+            if job_id in self._queued or (job_id == self.current and
+                    (job.get("input_type") != "handheld" or job["status"] in ("running", "queued"))):
                 return
             self._queued.add(job_id)
         self.store.update(job_id, {"status": "queued", "error": None})
@@ -206,7 +224,7 @@ class Worker:
             job = self.store.get(job_id)
         except KeyError:
             return
-        if job["status"] == "cancelled":
+        if job["status"] == "cancelled" or job.get("input_type") == "lab":
             return
         cancel = threading.Event()
         self.cancel_events[job_id] = cancel
@@ -219,29 +237,46 @@ class Worker:
                 if cancel.is_set():
                     raise Cancelled()
                 marker = done_dir / f"{name}.done"
-                if marker.exists():
-                    before += weight
-                    continue
-                if name == "review":
-                    job = self.store.get(job_id)
-                    if review_passes(job, job_dir):
-                        marker.touch()
-                        continue
-                    self.store.update(job_id, {"status": "review", "stage": "review", "stage_text": label,
-                                               "progress": before})
-                    return
-                job = self.store.update(job_id, {"status": "running", "stage": name, "stage_text": label,
-                                                 "progress": before})
+                handheld = job.get("input_type") == "handheld"
+                provenance = None
+                fn = None
                 base = before
 
                 def report(fraction: float, text: str, _base=base, _w=weight, _label=label) -> None:
                     self.store.update(job_id, {"progress": round(_base + _w * fraction, 4),
                                                "stage_text": text or _label})
 
+                job = self.store.get(job_id)
                 ctx = stages.Context(job_dir=job_dir, job=job, cancel=cancel, report_progress=report,
                                      update_job=lambda changes: self.store.update(job_id, changes))
+                if handheld:
+                    # Resolve only after assigning the stage so missing-module errors identify it.
+                    self.store.update(job_id, {"status": "running", "stage": name, "stage_text": label})
+                    fn = None if name in hh_stages.REVIEW_GATES else stage_func(job, name)
+                    provenance = hh_provenance.StageProvenance(ctx, name, fn)
+                    if marker.exists() and not provenance.valid():
+                        self.store.reset_from(job_id, name)
+                        hh_stages.clear_frame_overrides(self.store, job_id, name)
+                if marker.exists():
+                    before += weight
+                    continue
+                if name == "review" or (handheld and name == "review2"):
+                    job = self.store.get(job_id)
+                    if review_passes(job, job_dir, name):
+                        if provenance:
+                            provenance.publish()
+                        else:
+                            marker.touch()
+                        continue
+                    self.store.update(job_id, {"status": "review", "stage": name, "stage_text": label,
+                                               "progress": before})
+                    return
+                job = self.store.update(job_id, {"status": "running", "stage": name, "stage_text": label,
+                                                 "progress": before})
+                ctx.job = job
                 started = time.time()
-                stage_func(job, name)(ctx)
+                old_mask = hh_provenance.current_mask_revision(job_dir) if handheld else None
+                (fn or stage_func(job, name))(ctx)
                 if cancel.is_set():  # a CPU-only stage may finish after the user cancelled
                     raise Cancelled()
                 timings = self.store.get(job_id).get("timings", {})
@@ -251,7 +286,27 @@ class Worker:
                     if w not in warnings:
                         warnings.append(w)
                 self.store.update(job_id, {"timings": timings, "warnings": warnings})
-                marker.touch()
+                if provenance:
+                    with self.store.transaction():
+                        if name == "masks":
+                            current = hh_provenance.current_mask_revision(job_dir)
+                            if not provenance.mask_published and current == old_mask and (job_dir / "hh/seg").exists():
+                                provenance.publish_masks(job_dir / "hh/seg", labels=job_dir / "hh/labels")
+                            directory = hh_provenance.mask_directory(job_dir)
+                            if directory:
+                                provenance.declare(outputs=[directory.relative_to(job_dir).as_posix()])
+                        if name in ("poses", "identity"):
+                            from .handheld.poses import contract
+                            selected = job_dir / "poses/selected.json"
+                            if selected.exists():
+                                selection = contract.read_selected(job_dir / "poses")
+                                if selection["revision"]:
+                                    path = contract.revision_path(job_dir / "poses", selection["backend"],
+                                                                  selection["revision"])
+                                    provenance.declare(outputs=[path.parent.relative_to(job_dir).as_posix()])
+                        provenance.publish()
+                else:
+                    marker.touch()
                 before += weight
             if cancel.is_set():
                 raise Cancelled()

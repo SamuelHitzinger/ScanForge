@@ -116,9 +116,9 @@ def test_round_trip(tmp_path):
     path = r.write(tmp_path / "poses" / "colmap_masked" / "poses.json")
     text = path.read_text(encoding="utf-8")
     data = json.loads(text, parse_constant=lambda c: pytest.fail(f"non-standard JSON constant {c}"))
-    assert data["format"] == "scanforge-poses" and data["version"] == 1
+    assert data["format"] == "scanforge-poses" and data["version"] == "1.1"
     assert set(data) == {"format", "version", "backend", "units", "scale_status", "intrinsics", "components",
-                         "frames", "geometry"}
+                         "frames", "geometry", "revision", "joins"}
     assert set(data["frames"][0]) == {"id", "component", "valid", "T_CO", "diagnostics"}
     assert len(data["frames"][0]["T_CO"]) == 16 and data["frames"][20]["T_CO"] is None
     back = PoseResult.read(path)
@@ -179,7 +179,7 @@ def _dup_frame(d):
 
 
 def _dup_component(d):
-    d["components"].append({"id": 0, "frames": 0, "points": 0})
+    d["components"].append(dict(d["components"][0], frames=0, points=0))
 
 
 BAD = [
@@ -232,6 +232,7 @@ def test_valid_variants_pass():
     r.validate()
     r.units, r.scale_status = "m", "metric"
     r.geometry = None
+    r.components[0].geometry = None
     r.validate()
     r.units, r.scale_status = "m", "unknown"          # metres but not trusted: allowed
     r.validate()
@@ -686,3 +687,446 @@ def test_read_gt_poses(tmp_path):
                                                                 for i, T in gt.items()]}), encoding="utf-8")
     back = pm.read_gt_poses(tmp_path / "poses.json")
     assert set(back) == {0, 1, 2} and all(np.array_equal(back[i], gt[i]) for i in gt)
+
+# ----------------------------------------------------------------------------- v1.1 components
+
+
+def test_v11_components_and_v1_migration(tmp_path):
+    r = make_result()
+    d = r.to_dict()
+    assert d['version'] == '1.1'
+    assert d['components'][0]['object_frame'] != d['components'][1]['object_frame']
+    assert d['components'][0]['scale'] == {
+        'status': 'similarity', 'provisional_meters_per_unit': None, 'uncertainty': None}
+    assert d['components'][1]['geometry'] is None  # v1's geometry never belongs to every component
+    d['version'] = 1
+    d.pop('revision')
+    d.pop('joins')
+    for c in d['components']:
+        for key in ('object_frame', 'geometry', 'scale', 'revision', 'diagnostics', 'units'):
+            c.pop(key)
+    path = tmp_path / 'legacy.json'
+    path.write_text(json.dumps(d), encoding='utf-8')
+    migrated = PoseResult.read(path)
+    assert migrated.components[0].geometry == d['geometry']
+    assert migrated.components[1].geometry is None
+    assert migrated.revision is None
+    migrated.validate()
+
+
+def transition_result():
+    r = make_result()
+    r.components[0].diagnostics = {'transitions': {
+        'events': [{'type': 'regrip', 'frame_range': [5, 7]}],
+        'verified_connections': [{'frames': [4, 8], 'inliers': 32}],
+        'splits': [{'frames': [15, 16], 'reason': 'insufficient overlap'}]}}
+    r.components[0].geometry = {'file': 'c0/points.ply', 'units': 'model'}
+    r.components[1].geometry = {'file': 'c1/points.ply', 'units': 'model'}
+    r.components[0].scale = {'status': 'similarity', 'provisional_meters_per_unit': 0.1,
+                             'uncertainty': 0.003}
+    r.joins = [{'from': 0, 'to': 1, 'T': np.eye(4).reshape(-1).tolist(),
+                'method': 'geometry', 'checks': {'inliers': 25}, 'accepted': False}]
+    return r
+
+
+def test_component_metadata_roundtrip(tmp_path):
+    r = transition_result()
+    back = PoseResult.read(r.write(tmp_path / 'poses.json'))
+    assert back.components[0].diagnostics == r.components[0].diagnostics
+    assert back.components[1].geometry == r.components[1].geometry
+    assert back.components[0].scale == r.components[0].scale
+    assert back.joins == r.joins
+
+
+@pytest.mark.parametrize('path,value,message', [
+    (['components', 1, 'object_frame'], 'object/0', 'object_frame'),
+    (['components', 0, 'geometry', 'units'], 'mm', 'geometry.units'),
+    (['components', 0, 'geometry', 'file'], '../escape.ply', 'relative path'),
+    (['components', 0, 'scale', 'provisional_meters_per_unit'], -1, 'scale'),
+    (['components', 0, 'scale', 'uncertainty'], float('inf'), 'scale'),
+    (['components', 0, 'scale', 'status'], 'export-calibrated', 'scale'),
+    (['components', 0, 'revision'], 'bad', 'revision'),
+    (['revision'], 'bad', 'revision'),
+    (['components', 0, 'diagnostics', 'transitions', 'events', 0, 'type'], 'unknown', 'event'),
+    (['components', 0, 'diagnostics', 'transitions', 'events', 0, 'frame_range'], [7, 5], 'frame_range'),
+    (['components', 0, 'diagnostics', 'transitions', 'events', 0, 'frame_range'], [5, 999], 'frame_range'),
+    (['components', 0, 'diagnostics', 'transitions', 'verified_connections', 0, 'frames'], [4, 17], 'connection'),
+    (['components', 0, 'diagnostics', 'transitions', 'verified_connections', 0, 'inliers'], 0, 'inliers'),
+    (['components', 0, 'diagnostics', 'transitions', 'splits', 0, 'frames'], [14, 15], 'split'),
+    (['joins', 0, 'to'], 99, 'join'),
+    (['joins', 0, 'accepted'], 1, 'accepted'),
+    (['joins', 0, 'T'], _reflected(_EYE), 'join'),
+    (['joins', 0, 'T'], _EYE[:12] + [0, 1, 0, 1], 'join'),
+])
+def test_v11_validation(path, value, message):
+    d = transition_result().to_dict()
+    _mutate(path, value)(d)
+    with pytest.raises(PoseContractError, match=message):
+        PoseResult.from_dict(d).validate()
+
+
+def test_missing_expected_frames_are_not_silently_accepted():
+    r = make_result()
+    r.validate(expected_frame_ids=range(24))
+    with pytest.raises(PoseContractError, match='missing frames'):
+        r.validate(expected_frame_ids=range(25))
+    with pytest.raises(PoseContractError, match='unexpected frames'):
+        r.validate(expected_frame_ids=range(23))
+
+
+def test_gauge_change_preserves_points_poses_projections_and_joins(tmp_path):
+    r = transition_result()
+    pts = make_points(r)
+    R, t, s = rot([1, 2, 3], 31), np.array([0.2, -0.1, 0.3]), 2.5
+    changed, transformed = pc.change_gauge(r, 0, pts, scale=s, R=R, t=t, object_frame='changed')
+    np.testing.assert_allclose(transformed.xyz, s * pts.xyz @ R.T + t)
+    for f in r.frames:
+        if f.component == 0 and f.T_CO is not None:
+            np.testing.assert_allclose(project(changed.frame(f.id).T_CO, transformed.xyz),
+                                       project(f.T_CO, pts.xyz), atol=1e-9)
+        elif f.T_CO is not None:
+            np.testing.assert_array_equal(changed.frame(f.id).T_CO, f.T_CO)
+    assert changed.components[0].object_frame == 'changed'
+    assert changed.components[0].geometry is None  # caller must write transformed geometry
+    assert changed.components[1].geometry == r.components[1].geometry
+    assert changed.components[0].scale['provisional_meters_per_unit'] == pytest.approx(0.04)
+    assert changed.components[0].scale['uncertainty'] == pytest.approx(0.0012)
+    J = np.asarray(changed.joins[0]['T']).reshape(4, 4)
+    np.testing.assert_allclose(transformed.xyz @ J[:3, :3].T + J[:3, 3], pts.xyz, atol=1e-12)
+    assert r.components[0].geometry is not None and r.components[0].object_frame != 'changed'
+    changed.validate()
+    assert pc.reprojection_check(changed, transformed.xyz, 0)['max_px'] < 1e-9
+
+
+@pytest.mark.parametrize('kwargs', [{'scale': 0}, {'scale': -1}, {'scale': float('nan')},
+                                    {'R': np.diag([-1, 1, 1])}, {'t': [0, 0, float('inf')]}])
+def test_gauge_change_rejects_invalid_similarity(kwargs):
+    with pytest.raises(PoseContractError):
+        pc.change_gauge(make_result(), 0, np.zeros((2, 3)), **kwargs)
+
+# ----------------------------------------------------------------------------- immutable revision layout
+
+
+def publish(r, root, **kwargs):
+    return pc.write_revision(r, root, input_fingerprint='input-sha',
+                             model_revisions={'matcher': 'model-v1'}, code_version='code-v1', **kwargs)
+
+
+def revision_result():
+    r = make_result()
+    r.geometry = None
+    r.components[0].geometry = None
+    return r
+
+
+def test_revision_id_hashes_all_inputs_and_unambiguous_boundaries():
+    import hashlib
+    values = ['input', {'b': 2, 'a': 1}, {'model': 'v1'}, 'code', 'output']
+    canonical = '["input",{"a":1,"b":2},{"model":"v1"},"code","output"]'
+    assert pc.revision_id(*values) == hashlib.sha256(canonical.encode('ascii')).hexdigest()[:16]
+    original = pc.revision_id(*values)
+    for i, changed in enumerate(['input2', {'a': 1, 'b': 3}, {'model': 'v2'}, 'code2', 'output2']):
+        changed_values = list(values)
+        changed_values[i] = changed
+        assert pc.revision_id(*changed_values) != original
+    assert pc.revision_id('ab', {}, {}, 'c', 'd') != pc.revision_id('a', {}, {}, 'bc', 'd')
+
+
+def test_revision_publication_idempotent_and_selected_is_pinned(tmp_path):
+    root, r = tmp_path / 'poses', revision_result()
+    path = publish(r, root)
+    first = r.revision
+    assert path == root / 'colmap_masked' / first / 'poses.json'
+    assert len(first) == 16 and all(c.revision == first for c in r.components)
+    before = path.read_bytes()
+    assert pc.read_revision(root, 'colmap_masked').revision == first
+    assert json.loads((path.parent.parent / 'current.json').read_text()) == {'revision': first}
+    selected_path = pc.write_selected(root, 'colmap_masked', first, 0, pass_number=1, manual=True)
+    assert json.loads(selected_path.read_text()) == {'backend': 'colmap_masked', 'revision': first,
+                                                     'component': 0, 'pass': 1, 'manual': True}
+    assert publish(r, root) == path
+    assert path.read_bytes() == before
+    r.frame(0).diagnostics['new'] = 'result changed'
+    new_path = publish(r, root)
+    assert r.revision != first and new_path != path
+    assert pc.read_revision(root, 'colmap_masked').revision == r.revision
+    assert pc.resolve_selected(root).revision == first
+    assert pc.read_selected(root)['manual'] is True
+    assert PoseResult.read(root / 'colmap_masked' / 'poses.json').revision == r.revision
+    assert path.read_bytes() == before
+    assert not list(root.rglob('*.tmp'))
+
+
+def test_revision_snapshots_geometry_and_changes_with_artifact_bytes(tmp_path):
+    root, r = tmp_path / 'poses', revision_result()
+    geom = tmp_path / 'points.ply'
+    geom.write_bytes(b'first geometry')
+    r.components[0].geometry = {'file': 'c0/points.ply', 'units': 'model'}
+    first = publish(r, root, artifacts={'c0/points.ply': geom})
+    assert (first.parent / 'c0/points.ply').read_bytes() == b'first geometry'
+    compatibility = PoseResult.read(root / 'colmap_masked/poses.json')
+    assert compatibility.components[0].geometry['file'] == r.revision + '/c0/points.ply'
+    geom.write_bytes(b'second geometry')
+    second = publish(r, root, artifacts={'c0/points.ply': geom})
+    assert second != first
+    assert (first.parent / 'c0/points.ply').read_bytes() == b'first geometry'
+    assert pc.read_revision(root, 'colmap_masked', first.parent.name).revision == first.parent.name
+    (second.parent / 'c0/points.ply').write_bytes(b'tampered')
+    with pytest.raises(PoseContractError, match='digest|hash'):
+        pc.read_revision(root, 'colmap_masked', second.parent.name)
+
+
+def test_missing_geometry_fails_before_publication(tmp_path):
+    r = revision_result()
+    r.components[0].geometry = {'file': 'missing.ply', 'units': 'model'}
+    with pytest.raises(PoseContractError, match='geometry|artifact'):
+        publish(r, tmp_path / 'poses')
+    assert r.revision is None
+    assert not list(tmp_path.rglob('current.json'))
+
+
+def test_revision_prunes_old_runs_but_preserves_selection(tmp_path):
+    root, r, paths = tmp_path / 'poses', revision_result(), []
+    for n in range(6):
+        r.frames[0].diagnostics['run'] = n
+        paths.append(publish(r, root))
+        if n == 0:
+            pc.write_selected(root, 'colmap_masked', r.revision, 0)
+    assert paths[0].exists() and not paths[1].exists() and not paths[2].exists()
+    assert all(p.exists() for p in paths[3:])
+    assert pc.resolve_selected(root).revision == paths[0].parent.name
+
+
+def test_legacy_read_and_selected_pointer_compatibility(tmp_path):
+    root = tmp_path / 'poses'
+    r = revision_result()
+    r.write(root / 'colmap_masked/poses.json')
+    (root / 'selected.json').write_text(json.dumps({'backend': 'colmap_masked', 'component': 1, 'pass': 1}))
+    assert pc.read_revision(root, 'colmap_masked').revision is None
+    assert pc.resolve_selected(root).component(1).frames == 4
+    assert pc.read_selected(root) == {'backend': 'colmap_masked', 'revision': None,
+                                     'component': 1, 'pass': 1, 'manual': False}
+    # An explicit nonexistent revision MUST NOT silently fall back to a legacy/current result.
+    (root / 'selected.json').write_text(json.dumps({'backend': 'colmap_masked', 'revision': '0' * 16,
+                                                   'component': 1, 'pass': 1, 'manual': False}))
+    with pytest.raises(PoseContractError):
+        pc.resolve_selected(root)
+
+
+@pytest.mark.parametrize('backend,revision,component,kwargs', [
+    ('../outside', '0' * 16, 0, {}), ('colmap_masked', '../outside', 0, {}),
+    ('colmap_masked', '0' * 16, 99, {}), ('colmap_masked', '0' * 16, 0, {'pass_number': 3}),
+    ('colmap_masked', '0' * 16, 0, {'manual': 1}),
+])
+def test_selected_rejects_invalid_references(tmp_path, backend, revision, component, kwargs):
+    root, r = tmp_path / 'poses', revision_result()
+    publish(r, root)
+    if revision == '0' * 16:
+        revision = r.revision
+    with pytest.raises(PoseContractError):
+        pc.write_selected(root, backend, revision, component, **kwargs)
+    assert not (root / 'selected.json').exists()
+
+
+def test_revision_refuses_mutated_pose_json_and_path_traversal(tmp_path):
+    root, r = tmp_path / 'poses', revision_result()
+    path = publish(r, root)
+    d = json.loads(path.read_text())
+    d['frames'][0]['diagnostics']['tampered'] = True
+    path.write_text(json.dumps(d))
+    with pytest.raises(PoseContractError, match='digest|hash'):
+        pc.read_revision(root, 'colmap_masked', r.revision)
+    with pytest.raises(PoseContractError):
+        publish(revision_result(), root, artifacts={'../escape.ply': path})
+    assert not (tmp_path / 'escape.ply').exists()
+
+# ----------------------------------------------------------------------------- E1 transitions
+
+
+def transition_eval(est, gt, events=None, **kwargs):
+    if events is None:
+        events = [{'type': 'regrip', 'frame_range': [8, 10], 'window': [6, 12], 'post_range': [11, 19]}]
+    return pm.transition_metrics(est, gt, events, [0, 1, 2, 3, 4], range(5, 20),
+                                 rot_threshold_deg=1.0, trans_threshold_mm=2.0, **kwargs)
+
+
+def test_transition_metrics_fixed_pre_event_alignment_detects_wrong_join():
+    gt = orbit(20, seed=52)
+    est = estimate_from_gt(gt, random_similarity())
+    # The second segment is internally perfect but in a DIFFERENT object gauge. Realigning
+    # per segment would erase this 20 mm wrong join. One pre-event alignment must expose it.
+    second_gauge = pm.Similarity(1.0, np.eye(3), np.array([0.02, 0, 0]))
+    for f in est.frames:
+        if f.id > 10:
+            f.T_CO = second_gauge.gt_to_est(f.T_CO)
+    report = transition_eval(est, gt)
+    assert report['alignment']['calib_ids'] == [0, 1, 2, 3, 4]
+    assert report['summary']['transition_window_registration_share'] == 1.0
+    assert report['events'][0]['wrong_join'] is True
+    assert report['events'][0]['wrong_join_frames'] == list(range(11, 20))
+    assert report['summary']['wrong_joins'] == 1
+    assert report['events'][0]['post_event']['trans_mm']['p99'] > 2
+    assert report['summary']['pose_error_tails']['trans_mm']['max'] > 2
+    assert report['summary']['pose_error_tails']['trans_mm']['p90'] > 2
+
+
+def test_transition_metrics_does_not_call_split_a_wrong_join():
+    gt = orbit(20)
+    est = estimate_from_gt(gt, random_similarity(), invalid={8, 9},
+                           component_of=lambda i: 0 if i <= 10 else 1)
+    report = transition_eval(est, gt)
+    assert report['component'] == 0
+    assert report['summary']['transition_window_registration_share'] == pytest.approx(3 / 7)
+    event = report['events'][0]
+    assert event['wrong_join'] is False
+    assert event['status'] == 'split_or_unregistered'
+    assert event['post_event']['registered'] == 0
+    assert event['post_event']['trans_mm'] is None
+    assert report['summary']['wrong_joins'] == 0
+
+
+def test_transition_metrics_good_join_and_rotation_tail():
+    gt = orbit(20)
+    good = transition_eval(estimate_from_gt(gt, random_similarity()), gt)
+    assert good['events'][0]['wrong_join'] is False
+    assert good['events'][0]['post_event']['trans_mm']['max'] < 1e-8
+    perturbed = {i: T.copy() for i, T in gt.items()}
+    perturbed[19][:3, :3] = rot([1, 0, 0], 5) @ perturbed[19][:3, :3]
+    report = transition_eval(estimate_from_gt(perturbed, random_similarity()), gt)
+    assert report['events'][0]['wrong_join_frames'] == [19]
+    tail = report['summary']['pose_error_tails']['rot_deg']
+    assert tail['p99'] == pytest.approx(4.3)
+    assert tail['max'] == pytest.approx(5.0)
+
+
+def test_transition_metrics_rejects_post_event_calibration_and_invalid_thresholds():
+    gt = orbit(20)
+    est = estimate_from_gt(gt, random_similarity())
+    events = [{'type': 'regrip', 'frame_range': [8, 10]}]
+    with pytest.raises(ValueError, match='pre-event'):
+        pm.transition_metrics(est, gt, events, [0, 1, 12], [6, 7, 13, 14],
+                              rot_threshold_deg=1, trans_threshold_mm=2)
+    with pytest.raises(ValueError, match='threshold'):
+        pm.transition_metrics(est, gt, events, [0, 1, 2], range(5, 20),
+                              rot_threshold_deg=float('nan'), trans_threshold_mm=2)
+    with pytest.raises(ValueError, match='post_range'):
+        transition_eval(est, gt, events=[dict(events[0], post_range=[7, 15])])
+
+
+def test_transition_metrics_reports_insufficient_pre_event_evidence():
+    gt = orbit(20)
+    est = estimate_from_gt(gt, random_similarity())
+    est.frame(3).T_CO[:3, 3] += 1  # calibration itself cannot support a reliable alignment
+    report = transition_eval(est, gt)
+    assert report['events'][0]['wrong_join'] is None
+    assert report['events'][0]['status'] == 'inconsistent_calibration'
+    assert report['summary']['evaluable_events'] == 0
+
+
+def test_transition_metrics_uses_one_alignment_across_multiple_events():
+    gt = orbit(20)
+    est = estimate_from_gt(gt, random_similarity())
+    events = [{'type': 'setdown', 'frame_range': [6, 7], 'window': [5, 9]},
+              {'type': 'occlusion', 'frame_range': [13, 14], 'window': [12, 16]}]
+    report = transition_eval(est, gt, events)
+    assert [e['post_range'] for e in report['events']] == [[8, 12], [15, 19]]
+    assert all(e['wrong_join'] is False for e in report['events'])
+    assert report['alignment']['calib_frames'] == 5
+    assert report['summary']['evaluable_events'] == 2
+
+
+def test_v11_cannot_hide_null_metadata_with_legacy_defaults():
+    d = revision_result().to_dict()
+    for key in ('object_frame', 'units', 'scale', 'diagnostics'):
+        bad = copy.deepcopy(d)
+        bad['components'][0][key] = None
+        with pytest.raises(PoseContractError, match=key):
+            PoseResult.from_dict(bad).validate()
+
+
+def test_publishing_shared_geometry_references_prefixes_exactly_once(tmp_path):
+    root, r = tmp_path / 'poses', revision_result()
+    geom = tmp_path / 'points.ply'
+    geom.write_bytes(b'geometry')
+    r.geometry = r.components[0].geometry = {'file': 'points.ply', 'units': 'model'}
+    path = publish(r, root, artifacts={'points.ply': geom})
+    alias = PoseResult.read(root / 'colmap_masked/poses.json')
+    assert alias.geometry['file'] == r.revision + '/points.ply'
+    assert alias.components[0].geometry == alias.geometry
+    assert (path.parent / 'points.ply').read_bytes() == b'geometry'
+
+
+def test_publishing_legacy_geometry_and_colmap_artifacts(tmp_path):
+    root, r = tmp_path / 'poses', make_result()
+    old_dir = root / 'colmap_masked'
+    old_dir.mkdir(parents=True)
+    (old_dir / 'points.ply').write_bytes(b'legacy geometry')
+    pts = make_points(r)
+    colmap_dir = r.to_colmap(0, tmp_path / 'colmap', pts)
+    path = publish(r, root, artifacts={f'colmap/0/{name}': colmap_dir / name
+                                      for name in ('cameras.txt', 'images.txt', 'points3D.txt')})
+    back = pc.read_revision(root, 'colmap_masked', r.revision)
+    assert pc.reprojection_check(back, pts.xyz, 0, colmap_dir=path.parent / 'colmap/0')['max_px'] < 1e-9
+    alias = PoseResult.read(old_dir / 'poses.json')
+    assert (old_dir / alias.geometry['file']).read_bytes() == b'legacy geometry'
+
+
+def test_revision_reuse_does_not_overwrite_corruption(tmp_path):
+    root, r = tmp_path / 'poses', revision_result()
+    path = publish(r, root)
+    path.write_bytes(b'corrupt')
+    with pytest.raises(PoseContractError, match='hash'):
+        publish(r, root)
+    assert path.read_bytes() == b'corrupt'
+
+
+def test_change_gauge_updates_incoming_join_and_metric_scale():
+    r = revision_result()
+    r.units, r.scale_status = 'm', 'metric'
+    r.joins = [{'from': 1, 'to': 0, 'T': _EYE, 'method': 'test', 'checks': {}, 'accepted': True}]
+    pts = np.array([[0.01, 0.02, 0.03]])
+    out, transformed = pc.change_gauge(r, 0, pts, scale=2, t=[0.1, 0.2, 0.3])
+    J = np.asarray(out.joins[0]['T']).reshape(4, 4)
+    np.testing.assert_allclose(pts @ J[:3, :3].T + J[:3, 3], transformed)
+    assert out.component_units(0) == 'model' and out.component_units(1) == 'm'
+    assert out.component_scale(0)['status'] == 'similarity'
+    assert out.component_scale(0)['provisional_meters_per_unit'] == 0.5
+    assert out.component_scale(1)['status'] == 'metric'
+    out.validate()
+
+
+def test_transition_empty_post_support_is_not_a_pass():
+    gt = orbit(20)
+    est = estimate_from_gt(gt, random_similarity())
+    report = transition_eval(est, gt, [{'type': 'exit', 'frame_range': [18, 19]}])
+    assert report['events'][0]['wrong_join'] is None
+    assert report['events'][0]['status'] == 'no_post_event_evaluation'
+    assert report['summary']['evaluable_events'] == 0
+
+
+@pytest.mark.parametrize('path,value', [
+    (['components', 0, 'id'], []), (['frames', 0, 'component'], []),
+    (['frames', 0, 'diagnostics'], []), (['components', 0, 'diagnostics', 'transitions'], None),
+])
+def test_malformed_membership_and_diagnostics_raise_contract_error(path, value):
+    d = transition_result().to_dict()
+    _mutate(path, value)(d)
+    with pytest.raises(PoseContractError):
+        PoseResult.from_dict(d).validate()
+
+
+def test_join_matrices_are_written_flat_row_major(tmp_path):
+    r = transition_result()
+    r.joins[0]['T'] = np.eye(4)
+    data = json.loads(r.write(tmp_path / 'poses.json').read_text())
+    assert data['joins'][0]['T'] == _EYE
+
+
+def test_selected_validation_failure_keeps_previous_selection(tmp_path):
+    root, r = tmp_path / 'poses', revision_result()
+    publish(r, root)
+    path = pc.write_selected(root, 'colmap_masked', r.revision, 0)
+    previous = path.read_bytes()
+    with pytest.raises(PoseContractError):
+        pc.write_selected(root, 'colmap_masked', r.revision, 99)
+    assert path.read_bytes() == previous

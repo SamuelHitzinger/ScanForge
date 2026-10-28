@@ -19,6 +19,9 @@ from . import __version__
 from .config import settings
 from .handheld import bundle as handheld_bundle
 from .handheld import stages as hh_stages
+from .handheld import provenance as hh_provenance
+from .handheld.poses import contract as pose_contract
+from functools import wraps
 from .jobs import JobStore, Worker, stage_names_for, stages_for
 
 store = JobStore()
@@ -132,9 +135,10 @@ def get_job(job_id: str):
     if mr.exists():
         extra["mask_counts"] = json.loads(mr.read_text(encoding="utf-8")).get("counts")
     if _is_handheld(job):
-        hh_thumbs = d / "hh" / "seg" / "thumbs"
+        hh_thumbs = _review_assets(d, "thumbs")
         extra["mask_thumbs"] = sorted(p.name for p in hh_thumbs.glob("*.jpg")) if hh_thumbs.exists() else []
         extra["handheld"] = _handheld_extras(d)
+        extra["handheld"]["review_gate"] = job.get("stage") if job.get("status") == "review" else None
     job_public = {k: v for k, v in job.items() if k not in ("cache_dir",)}
     return {**job_public, **extra, "queue_busy": worker.current not in (None, job_id)}
 
@@ -147,11 +151,26 @@ _SCALE_KEYS = ("scale_source", "scale_status", "validation_status", "meters_per_
 _FRAME_FILE = re.compile(r"^f_(\d+)\.")
 
 
+def _review_assets(d: Path, kind: str) -> Path:
+    revision = hh_provenance.mask_directory(d)
+    if revision and (revision / kind).is_dir():
+        return revision / kind
+    return d / "hh" / "review" if kind == "review" else d / "hh/seg/thumbs"
+
+
 def _poses_file(d: Path, sel: dict) -> Path | None:
     """poses.json of the selected back-end and pass (pass 1 may live in <backend>_pass1)."""
     backend = str(sel.get("backend") or "")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", backend):
         return None
+    revision = sel.get("revision")
+    if revision is not None:
+        try:
+            path = pose_contract.revision_path(d / "poses", backend, revision)
+        except pose_contract.PoseContractError:
+            return None
+        # r2 layout; legacy fallback below is only for selections without a revision.
+        return path if path.is_file() else None
     names = [backend + "_pass1", backend] if sel.get("pass") == 1 else [backend, backend + "_pass1"]
     return next((p for p in (d / "poses" / n / "poses.json" for n in names) if p.exists()), None)
 
@@ -160,7 +179,9 @@ def _handheld_extras(d: Path) -> dict:
     """GET /api/jobs/{id} "handheld" block (IMPL §8), from whichever stage outputs exist so far."""
     read = hh_stages.read_json
     out: dict = {"frames": None, "selected": None, "components": [], "component": None, "backend": None,
-                 "pass": None, "scale": None, "evidence": None, "review": [], "clicks": {}, "seg": None}
+                 "pass": None, "scale": None, "evidence": None, "review": [], "clicks": {}, "seg": None,
+                 "mask_revision": hh_provenance.current_mask_revision(d), "pose_revision": None,
+                 "review_gate": None}
     table = read(d / "hh" / "frames.json")
     if isinstance(table, dict) and isinstance(table.get("frames"), list):
         frames = [f for f in table["frames"] if isinstance(f, dict)]
@@ -170,6 +191,7 @@ def _handheld_extras(d: Path) -> dict:
                            "dense": sum(bool(u.get("dense")) for u in use)}
     sel = read(d / "poses" / "selected.json")
     if isinstance(sel, dict):
+        out["pose_revision"] = sel.get("revision")
         for k in ("component", "backend", "pass"):
             out[k] = sel.get(k)
         poses_path = _poses_file(d, sel)
@@ -184,7 +206,7 @@ def _handheld_extras(d: Path) -> dict:
     evidence = report.get("evidence") if isinstance(report.get("evidence"), dict) else read(d / "evidence" / "evidence.json")
     if isinstance(evidence, dict) and isinstance(evidence.get("counts"), dict):
         out["evidence"] = evidence["counts"]
-    review_dir = d / "hh" / "review"
+    review_dir = _review_assets(d, "review")
     if review_dir.exists():
         for p in sorted(review_dir.iterdir()):
             if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png"):
@@ -193,7 +215,7 @@ def _handheld_extras(d: Path) -> dict:
     clicks = read(d / "hh" / "review_clicks.json")
     if isinstance(clicks, dict) and isinstance(clicks.get("points"), dict):
         out["clicks"] = clicks["points"]
-    seg = read(d / hh_stages.REVIEW_REPORT)
+    seg = read(hh_stages.review_report(d))
     if isinstance(seg, dict):
         out["seg"] = {k: v for k, v in seg.items() if k != "frames"}  # per-frame list stays on disk
     return out
@@ -227,7 +249,7 @@ def retry_job(job_id: str):
         # The recording failed its check at /start (never queued): check it again
         _check_and_queue(job_id, lambda j: j["status"] == "failed" and j.get("stage") is None)
         return {"ok": True}
-    if stage in stage_names_for(job) and stage != "review":
+    if stage in stage_names_for(job) and stage not in hh_stages.REVIEW_GATES:
         store.reset_from(job_id, stage)
     worker.enqueue(job_id)
     return {"ok": True}
@@ -418,7 +440,7 @@ def review(job_id: str, body: dict = Body(...)):
     job = _job_or_404(job_id)
     _reject_lab(job)
     if _is_handheld(job):
-        return _review_handheld(job_id, job, body)
+        return _review_handheld(job_id, body)
     d = store.dir(job_id)
     action = body.get("action")
     if job["status"] in ("running", "queued"):
@@ -490,10 +512,35 @@ def _require_handheld(job: dict, what: str) -> None:
 
 
 def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    hh_provenance.atomic_json(path, data)
+
+
+def _revision_edit(kind):
+    """One transaction covers revision/status validation, writes, resets and enqueueing.
+
+    Worker.enqueue takes the same RLock, preventing a queued transition between a paused
+    revision check and its edit. Stage publications occur while running (edits rejected).
+    """
+    def decorate(fn):
+        @wraps(fn)
+        def edit(job_id: str, body: dict):
+            with store.transaction():
+                job = _job_or_404(job_id)
+                _require_handheld(job, "revision edits")
+                _require_idle(job)
+                d = store.dir(job_id)
+                if kind == "mask":
+                    revision = hh_provenance.current_mask_revision(d)
+                else:
+                    try:
+                        revision = pose_contract.read_selected(d / "poses")["revision"]
+                    except pose_contract.PoseContractError:
+                        revision = None
+                if not revision or body.get("expected_revision") != revision:
+                    raise HTTPException(409, "The shown revision is stale or missing; refresh the scan")
+                return fn(job_id, body)
+        return edit
+    return decorate
 
 
 def _number(v) -> float:
@@ -534,48 +581,102 @@ def _parse_clicks(points, frame_ids: set[int]) -> dict[str, list]:
     return out
 
 
-def _review_handheld(job_id: str, job: dict, body: dict):
-    _require_idle(job)
+@_revision_edit("mask")
+def _review_handheld(job_id: str, body: dict):
+    job = store.get(job_id)
     d = store.dir(job_id)
     action = body.get("action")
+    open_gate = job.get("stage") if job.get("status") == "review" else None
+    gate = body.get("gate", open_gate or "review")
+    if gate not in hh_stages.REVIEW_GATES:
+        raise HTTPException(400, "gate must be review or review2")
+    if open_gate in hh_stages.REVIEW_GATES and gate != open_gate:
+        raise HTTPException(409, "A different review gate is open; refresh the scan")
     if action == "confirm":
-        if not (d / "stages" / "masks.done").exists():
+        required = "identity" if gate == "review2" else "masks"
+        if not (d / "stages" / f"{required}.done").exists():
             raise HTTPException(409, "Nothing to confirm yet")
-        (d / "stages" / "review.done").touch()
+        # Publish gate provenance too, so resumption does not reinterpret approval as stale.
+        from types import SimpleNamespace
+        ctx = SimpleNamespace(job_dir=d, job=job)
+        hh_provenance.StageProvenance(ctx, gate).publish()
+        store.update(job_id, {"review_approval": {"gate": gate, "mask_revision": body["expected_revision"]}})
     elif action == "reopen":
-        # Back to the object check with the existing masks; only clicks (below) re-run anything
-        if not (d / hh_stages.REVIEW_REPORT).exists():
+        if not hh_stages.review_report(d, gate).is_file():
             raise HTTPException(409, "No masks to review yet")
-        (d / "stages" / "review.done").unlink(missing_ok=True)
-        store.update(job_id, {"status": "review", "stage": "review", "error": None,
-                              "stage_text": "Waiting for you to confirm the object"})
-        return {"ok": True}
-    elif action == "points":
-        table = hh_stages.read_json(d / "hh" / "frames.json")
+        (d / "stages" / f"{gate}.done").unlink(missing_ok=True)
+        label = next(label for name, _, label in hh_stages.HANDHELD_STAGES if name == gate)
+        store.update(job_id, {"status": "review", "stage": gate, "error": None, "stage_text": label})
+        return {"ok": True, "gate": gate}
+    elif action in ("points", "reject_candidate", "exclude", "seed"):
+        table = hh_stages.read_json(d / "hh/frames.json")
         if not isinstance(table, dict) or not isinstance(table.get("frames"), list):
             raise HTTPException(409, "No frames to review yet")
-        ids = {f["id"] for f in table["frames"] if isinstance(f, dict) and isinstance(f.get("id"), int)}
-        new = _parse_clicks(body.get("points"), ids)
-        path = d / "hh" / "review_clicks.json"
+        ids = {f["id"] for f in table["frames"] if isinstance(f, dict) and type(f.get("id")) is int}
+        path = d / "hh/review_clicks.json"
         old = hh_stages.read_json(path)
-        merged = dict(old["points"]) if isinstance(old, dict) and isinstance(old.get("points"), dict) else {}
-        for fid, pts in new.items():  # clicks per frame replace that frame's earlier clicks
-            if pts:
-                merged[fid] = pts
-            else:
-                merged.pop(fid, None)
-        _write_json(path, {"version": 1, "coords": "normalised", "image": "native_landscape",
-                           "updated": time.time(), "points": merged})
-        hh_stages.invalidate(store, job_id, "review")  # masks re-propagate; poses onward run again
+        old = old if isinstance(old, dict) else {}
+        corrections = {**old, "version": 2, "revision": int(old.get("revision", 0)) + 1,
+                       "space": "native_norm", "image_revision": body["expected_revision"],
+                       "coords": "normalised", "image": "native_landscape", "updated": time.time()}
+        # An action history retains the image revision each correction was drawn against;
+        # aggregate fields below are the current instructions consumed by the masks stage.
+        event = {"action": action, "image_revision": body["expected_revision"], "space": "native_norm"}
+        if action in ("points", "seed") and body.get("space", "native_norm") != "native_norm":
+            raise HTTPException(400, "space must be native_norm")
+        if action == "points":
+            new = _parse_clicks(body.get("points"), ids)
+            merged = dict(old.get("points", {}))
+            for fid, pts in new.items():
+                if pts:
+                    merged[fid] = pts
+                else:
+                    merged.pop(fid, None)
+            corrections["points"] = merged
+            event["points"] = new
+        elif action == "reject_candidate":
+            tracklet = body.get("tracklet_id")
+            if not ((type(tracklet) is int and tracklet >= 0) or
+                    (isinstance(tracklet, str) and 0 < len(tracklet) <= 128)):
+                raise HTTPException(400, "tracklet_id must name a candidate")
+            rejected = list(old.get("rejected_candidates", []))
+            if tracklet not in rejected:
+                rejected.append(tracklet)
+            corrections["rejected_candidates"] = rejected
+            event["tracklet_id"] = tracklet
+        elif action == "exclude":
+            first, last = body.get("from_id"), body.get("to_id")
+            if type(first) is not int or type(last) is not int or first not in ids or last not in ids or first > last:
+                raise HTTPException(400, "from_id and to_id must be an ordered interval of frame ids")
+            interval = {"from_id": first, "to_id": last}
+            corrections["excluded_intervals"] = [*old.get("excluded_intervals", []), interval]
+            event.update(interval)
+        else:
+            fid = body.get("frame_id")
+            if type(fid) is not int or fid not in ids:
+                raise HTTPException(400, "frame_id must name a recording frame")
+            try:
+                nx, ny = _number(body.get("nx")), _number(body.get("ny"))
+            except (ValueError, TypeError):
+                raise HTTPException(400, "Seed coordinates must be numbers between 0 and 1")
+            if not (0 <= nx <= 1 and 0 <= ny <= 1) or body.get("space") != "native_norm":
+                raise HTTPException(400, "Seed must use native_norm coordinates between 0 and 1")
+            seed = {"frame_id": fid, "nx": nx, "ny": ny, "space": "native_norm"}
+            corrections["seed"] = seed
+            event.update(seed)
+        corrections["history"] = [*old.get("history", []), {"revision": corrections["revision"], **event}]
+        _write_json(path, corrections)
+        hh_stages.invalidate(store, job_id, "review")
     else:
-        raise HTTPException(400, "action must be confirm, reopen or points")
+        raise HTTPException(400, "action must be confirm, reopen, points, reject_candidate, exclude or seed")
     worker.enqueue(job_id)
-    return {"ok": True}
+    return {"ok": True, "gate": gate}
 
 
 # ----------------------------------------------------------------------------- handheld edits
 
 @app.post("/api/jobs/{job_id}/component")
+@_revision_edit("pose")
 def set_component(job_id: str, body: dict = Body(...)):
     """Pick which registered component of a split handheld recording becomes the model."""
     job = _job_or_404(job_id)
@@ -592,17 +693,24 @@ def set_component(job_id: str, body: dict = Body(...)):
     poses_path = _poses_file(d, sel)
     poses = hh_stages.read_json(poses_path) if poses_path else None
     comps = poses.get("components") if isinstance(poses, dict) else None
-    if isinstance(comps, list) and k not in {c.get("id") for c in comps if isinstance(c, dict)}:
+    if not isinstance(comps, list):
+        raise HTTPException(409, "No registered components yet")
+    if k not in {c.get("id") for c in comps if isinstance(c, dict)}:
         raise HTTPException(400, "No such component")
     if sel.get("component") == k:
         return {"ok": True}
-    _write_json(sel_path, {**sel, "component": k, "manual": True})
+    try:
+        pose_contract.write_selected(d / "poses", sel["backend"], sel["revision"], k,
+                                     pass_number=sel["pass"], manual=True)
+    except pose_contract.PoseContractError as err:
+        raise HTTPException(409, str(err))
     hh_stages.invalidate(store, job_id, "component")
     worker.enqueue(job_id)
     return {"ok": True}
 
 
 @app.post("/api/jobs/{job_id}/orient")
+@_revision_edit("pose")
 def set_orient(job_id: str, body: dict = Body(...)):
     """Manual up direction for a handheld result, given in the output frame the viewer shows."""
     job = _job_or_404(job_id)
@@ -682,9 +790,10 @@ def set_scale(job_id: str, body: dict = Body(...)):
 MANUAL_SCALE_NOTE = "Scale set from one measured length; that doesn't validate the whole surface."
 
 
+@_revision_edit("pose")
 def _scale_handheld(job_id: str, body: dict):
     """Manual length on a handheld result (plan §8): scale_source "manual", validation_status
-    "manual_single_length". Stored on the job (manual_scale) and applied by the export."""
+    "manual_single_length". Stored on the job; evidence and exports are recomputed."""
     if "sheet_line_mm" in body:
         raise HTTPException(400, "Handheld scans don't use the scale sheet; measure one length on the model")
     rep = hh_stages.read_json(store.dir(job_id) / "output" / "report.json")
@@ -723,14 +832,18 @@ def _safe_file(base: Path, name: str) -> Path:
 def review_image(job_id: str, name: str):
     job = _job_or_404(job_id)
     base = store.dir(job_id) / ("hh" if _is_handheld(job) else "seg") / "review"
+    if _is_handheld(job):
+        base = _review_assets(store.dir(job_id), "review")
     return FileResponse(_safe_file(base, name), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/jobs/{job_id}/thumbs/{name}")
 def mask_thumb(job_id: str, name: str):
     job = _job_or_404(job_id)
-    seg = store.dir(job_id) / "hh" / "seg" if _is_handheld(job) else store.dir(job_id) / "seg"
-    return FileResponse(_safe_file(seg / "thumbs", name))
+    if _is_handheld(job):
+        return FileResponse(_safe_file(_review_assets(store.dir(job_id), "thumbs"), name),
+                            headers={"Cache-Control": "no-store"})
+    return FileResponse(_safe_file(store.dir(job_id) / "seg/thumbs", name))
 
 
 @app.get("/api/jobs/{job_id}/output/{name}")

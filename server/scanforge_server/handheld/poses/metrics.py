@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .contract import PoseResult
+from .contract import PoseResult, TRANSITION_TYPES
 
 MM_PER_UNIT = {"m": 1000.0, "cm": 10.0, "mm": 1.0}
 COLLINEAR_RATIO = 1e-2   # 2nd / 1st singular value of the calibration camera centres
@@ -171,7 +171,7 @@ def _stats(values) -> dict | None:
     if not len(v):
         return None
     return {"median": float(np.median(v)), "mean": float(v.mean()), "p90": float(np.percentile(v, 90)),
-            "max": float(v.max())}
+            "p99": float(np.percentile(v, 99)), "max": float(v.max())}
 
 
 def _errors(T_hat: np.ndarray, G: np.ndarray, mm: float) -> dict:
@@ -240,6 +240,131 @@ def pose_errors(est: PoseResult, gt_T_CO: dict, calib_ids, eval_ids, component: 
     }
 
 
+def _row_summary(rows) -> dict:
+    registered = [r for r in rows if r["registered"]]
+    return {"eval_frames": len(rows), "registered": len(registered),
+            "registration_share": len(registered) / len(rows) if rows else None,
+            **{key: _stats(r[key] for r in registered) for key in ("rot_deg", "trans_mm", "centre_mm")}}
+
+
+def _event_range(value, name) -> list[int]:
+    if (not isinstance(value, (tuple, list)) or len(value) != 2 or
+            any(not isinstance(i, (int, np.integer)) or isinstance(i, bool) or i < 0 for i in value) or
+            value[0] > value[1]):
+        raise ValueError(f"{name} must be an inclusive, ordered pair of non-negative frame ids")
+    return [int(value[0]), int(value[1])]
+
+
+def transition_metrics(est: PoseResult, gt_T_CO: dict, events, calib_ids, eval_ids,
+                       component: int | None = None, *, rot_threshold_deg: float,
+                       trans_threshold_mm: float, gt_units: str = "m", with_scale: bool = True,
+                       method: str = "umeyama") -> dict:
+    """E1 transition metrics for ONE component, with ONE alignment fixed before ALL events.
+
+    events: [{type: regrip|setdown|exit|occlusion, frame_range: [first,last],
+              window?: [first,last], post_range?: [first,last]}]; ranges are inclusive frame
+    ids (time-ordered bundle ids). Default window is frame_range; default post_range runs
+    from last+1 to the next event's first-1 or the final eval id. Windows select from the
+    caller's frozen eval_ids, never add frames. Every calib_id must precede the first event.
+    Default component has the most registered PRE-event calibration frames (lowest id on
+    ties), so a large disconnected post-event component cannot replace the reference gauge.
+
+    Reports window registration share, post-event rotation/T_CO translation/centre error,
+    p90/p99/max tails, and threshold-defined GT-inconsistent joins. A wrong join is a
+    post-event frame retained in the calibrated component whose fixed-alignment rotation OR
+    translation error exceeds the supplied frozen gate thresholds. No per-segment refit,
+    temporal heuristic, or component-id comparison against GT is used. This is a conservative
+    GT inconsistency flag, not a diagnosis of its cause. Splits/unregistered frames cost
+    coverage but are not wrong joins. If calibration itself exceeds either threshold, the
+    join verdict is null/insufficient evidence. Zero eval support also produces null.
+
+    Call separately for each component with independent pre-event calibration to audit all
+    components. Thresholds have no defaults: the benchmark must supply its frozen gates.
+    """
+    for threshold in (rot_threshold_deg, trans_threshold_mm):
+        if (not isinstance(threshold, (int, float, np.number)) or isinstance(threshold, (bool, np.bool_)) or
+                not math.isfinite(threshold) or threshold < 0):
+            raise ValueError("transition thresholds must be non-negative finite numbers")
+    calib = sorted(set(int(i) for i in calib_ids))
+    evals = sorted(set(int(i) for i in eval_ids))
+    normalized = []
+    for event in events:
+        if not isinstance(event, dict) or event.get("type") not in TRANSITION_TYPES:
+            raise ValueError(f"transition event type must be one of {TRANSITION_TYPES}")
+        normalized.append({**event, "frame_range": _event_range(event.get("frame_range"), "frame_range")})
+    normalized.sort(key=lambda e: e["frame_range"])
+    if not normalized or not evals or not calib:
+        raise ValueError("transition metrics need events, pre-event calibration and evaluation frames")
+    if any(i >= normalized[0]["frame_range"][0] for i in calib):
+        raise ValueError("all calibration frames must be strictly pre-event")
+    for n, event in enumerate(normalized):
+        a, b = event["frame_range"]
+        event["window"] = _event_range(event.get("window", [a, b]), "window")
+        if not event["window"][0] <= a <= b <= event["window"][1]:
+            raise ValueError("transition window must contain frame_range")
+        following = normalized[n + 1]["frame_range"][0] if n + 1 < len(normalized) else max(b + 2, evals[-1] + 1)
+        if following <= b:
+            raise ValueError("transition events must not overlap")
+        # Adjacent events have an empty default post interval, represented as null.
+        default_post = [b + 1, following - 1] if following > b + 1 else None
+        post = event.get("post_range", default_post)
+        event["post_range"] = _event_range(post, "post_range") if post is not None else None
+        if post is not None and (post[0] <= b or (n + 1 < len(normalized) and post[1] >= following)):
+            raise ValueError("post_range must follow its event and precede the next event")
+    if component is None:
+        counts = {c.id: sum(i in est.poses(c.id) for i in calib) for c in est.components}
+        eligible = [c for c in counts if counts[c]]
+        if not eligible:
+            raise ValueError("no pre-event calibration frame is registered")
+        component = min(eligible, key=lambda c: (-counts[c], c))
+    # This is the sole fitting call. All event/window summaries below reuse these errors.
+    report = pose_errors(est, gt_T_CO, calib, evals, component, gt_units=gt_units,
+                         with_scale=with_scale, method=method)
+    alignment = report["alignment"]
+    alignment["calib_ids"] = [i for i in calib if i in est.poses(component)]
+    alignment["fixed_pre_event"] = True
+    residual = alignment["residual"]
+    calibration_ok = (residual["rot_deg"]["max"] <= rot_threshold_deg and
+                      residual["trans_mm"]["max"] <= trans_threshold_mm)
+    rows, output_events = report["frames"], []
+    window_ids, post_ids, wrong_ids = set(), set(), set()
+    for event in normalized:
+        wa, wb = event["window"]
+        window = [r for r in rows if wa <= r["id"] <= wb]
+        post_range = event["post_range"]
+        post = [r for r in rows if post_range is not None and post_range[0] <= r["id"] <= post_range[1]]
+        window_ids.update(r["id"] for r in window)
+        post_ids.update(r["id"] for r in post)
+        registered = [r for r in post if r["registered"]]
+        bad = [r["id"] for r in registered if r["rot_deg"] > rot_threshold_deg or r["trans_mm"] > trans_threshold_mm]
+        if not calibration_ok:
+            verdict, status = None, "inconsistent_calibration"
+        elif not post:
+            verdict, status = None, "no_post_event_evaluation"
+        elif not registered:
+            verdict, status = False, "split_or_unregistered"
+        else:
+            verdict, status = bool(bad), "evaluated"
+        flagged = bad if verdict else []
+        wrong_ids.update(flagged)
+        output_events.append({"type": event["type"], "frame_range": event["frame_range"],
+                              "window": event["window"], "post_range": post_range,
+                              "transition_window": _row_summary(window), "post_event": _row_summary(post),
+                              "wrong_join": verdict, "wrong_join_frames": flagged, "status": status})
+    windows = _row_summary([r for r in rows if r["id"] in window_ids])
+    post = _row_summary([r for r in rows if r["id"] in post_ids])
+    return {"component": component, "gt_units": gt_units, "alignment": alignment,
+            "thresholds": {"rot_deg": float(rot_threshold_deg), "trans_mm": float(trans_threshold_mm)},
+            "events": output_events, "frames": rows,
+            "summary": {"events": len(output_events),
+                        "evaluable_events": sum(e["wrong_join"] is not None for e in output_events),
+                        "transition_window_registration_share": windows["registration_share"],
+                        "transition_window": windows, "post_event_pose_error": post,
+                        "pose_error_tails": {k: report["summary"][k] for k in ("rot_deg", "trans_mm", "centre_mm")},
+                        "wrong_joins": sum(e["wrong_join"] is True for e in output_events),
+                        "wrong_join_frames": len(wrong_ids)}}
+
+
 def loop_consistency(result: PoseResult, pairs, component: int | None = None, *,
                      length: float | None = None) -> dict:
     """Loop consistency: a consistency check, NOT accuracy (plan §6).
@@ -273,7 +398,7 @@ def loop_consistency(result: PoseResult, pairs, component: int | None = None, *,
     return {
         "name": "loop consistency",
         "note": "agreement between the result and independent relative poses; a consistency check, not accuracy",
-        "component": c, "units": result.units, "length": length,
+        "component": c, "units": result.component_units(c) if c is not None else result.units, "length": length,
         "pairs": rows,
         "summary": {"pairs": len(rows), "evaluated": len(ok),
                     "rot_deg": _stats(r["rot_deg"] for r in ok),

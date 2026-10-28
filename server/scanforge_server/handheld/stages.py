@@ -24,6 +24,7 @@ HANDHELD_STAGES = [
     ("review", 0.0, "Waiting for you to confirm the object"),
     ("poses", 0.16, "Tracking the object's position"),
     ("identity", 0.10, "Checking the outline against the object's shape"),
+    ("review2", 0.0, "Waiting for you to confirm the geometry check"),
     ("scale", 0.02, "Measuring scale"),
     ("orient", 0.01, "Finding which way is up"),
     ("dense", 0.30, "Computing depth"),
@@ -32,7 +33,7 @@ HANDHELD_STAGES = [
     ("export", 0.04, "Exporting the model"),
 ]
 STAGE_NAMES = [s[0] for s in HANDHELD_STAGES]
-# "review" is the runner's gate, not a function
+# Review gates belong to the runner, not stage functions.
 STAGE_FUNCS = {
     "ingest": "ingest:st_ingest", "masks": "masks:st_masks", "poses": "poses.runner:st_poses",
     "identity": "geomcheck:st_identity", "scale": "scale:st_scale", "orient": "orient:st_orient",
@@ -43,7 +44,7 @@ STAGE_FUNCS = {
 # or result the user changed; "component" is the component picker (IMPL §8).
 RESET_FROM = {
     "ingest": "ingest", "review": "masks", "poses": "poses", "identity": "identity",
-    "component": "identity", "scale": "export", "orient": "export", "dense": "dense",
+    "component": "identity", "scale": "evidence", "review2": "masks", "orient": "export", "dense": "dense",
     "mesh": "mesh", "evidence": "export",
 }
 # Manual corrections made on an earlier result (POST /scale, /orient). They refer to that
@@ -51,6 +52,8 @@ RESET_FROM = {
 FRAME_OVERRIDES = ("manual_scale", "orient_override")
 # Segmentation summary the review gate reads (written by the masks stage)
 REVIEW_REPORT = "hh/seg/report.json"
+REVIEW2_REPORT = "hh/geomcheck/report.json"
+REVIEW_GATES = ("review", "review2")
 # Held by callers around "is it still unchecked? -> prepare -> enqueue", so a repeated /start
 # (e.g. the phone retrying a lost reply) never unpacks into bundle/ while another one does.
 PREPARE_LOCK = threading.Lock()
@@ -83,10 +86,25 @@ def read_json(path: Path):
         return None
 
 
+def review_report(job_dir: Path, gate="review") -> Path:
+    """Review uses the immutable selected masks; legacy builders may still use hh/seg."""
+    from .provenance import mask_directory
+    if gate == "review2":
+        return job_dir / REVIEW2_REPORT
+    directory = mask_directory(job_dir)
+    return directory / "report.json" if directory else job_dir / REVIEW_REPORT
+
+
 def invalidate(store, job_id: str, edit: str) -> str:
     """Forget the stages an edit makes stale (RESET_FROM) and return the stage that runs next."""
     stage = RESET_FROM[edit]
     store.reset_from(job_id, stage)
+    clear_frame_overrides(store, job_id, stage)
+    return stage
+
+
+def clear_frame_overrides(store, job_id: str, stage: str) -> None:
+    """A newly computed pose frame invalidates manual measurements, including on resume."""
     if STAGE_NAMES.index(stage) <= STAGE_NAMES.index("identity"):
         def drop(job):
             dropped = [k for k in FRAME_OVERRIDES if job.pop(k, None) is not None]
@@ -96,7 +114,6 @@ def invalidate(store, job_id: str, edit: str) -> str:
                 job["warnings"].append(note)
 
         store.mutate(job_id, drop)
-    return stage
 
 
 def _check(b) -> tuple[list[str], list[str]]:

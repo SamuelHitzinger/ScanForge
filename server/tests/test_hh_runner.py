@@ -22,6 +22,7 @@ EXPECTED_STAGES = [
     ("review", 0.0, "Waiting for you to confirm the object"),
     ("poses", 0.16, "Tracking the object's position"),
     ("identity", 0.10, "Checking the outline against the object's shape"),
+    ("review2", 0.0, "Waiting for you to confirm the geometry check"),
     ("scale", 0.02, "Measuring scale"),
     ("orient", 0.01, "Finding which way is up"),
     ("dense", 0.30, "Computing depth"),
@@ -38,10 +39,10 @@ EXPECTED_FUNCS = {
 # IMPL §7 "edits reset from" (plus the component picker of §8)
 EXPECTED_RESET = {
     "ingest": "ingest", "review": "masks", "poses": "poses", "identity": "identity", "component": "identity",
-    "scale": "export", "orient": "export", "dense": "dense", "mesh": "mesh", "evidence": "export",
+    "scale": "evidence", "review2": "masks", "orient": "export", "dense": "dense", "mesh": "mesh", "evidence": "export",
 }
 NAMES = [n for n, _, _ in EXPECTED_STAGES]
-RUN_ORDER = [n for n in NAMES if n != "review"]
+RUN_ORDER = [n for n in NAMES if n not in ("review", "review2")]
 PKG = "scanforge_server.handheld"
 
 
@@ -63,10 +64,22 @@ def hb(app_mod):
     return sys.modules[f"{PKG}.bundle"]
 
 
-def _client(app_mod):
+def _client(app_mod, revisions=True):
     from fastapi.testclient import TestClient
     c = TestClient(app_mod.app, base_url="https://testserver")
     c.post("/api/pair", json={"token": app_mod.settings.token()})
+    if revisions:
+        post = c.post
+        def revision_post(url, **kwargs):
+            # Existing workflow tests now behave like an r2 client: fetch the shown revision.
+            if url.rsplit("/", 1)[-1] in ("review", "component", "orient", "scale"):
+                body = kwargs.get("json")
+                if body is not None:
+                    h = c.get(url.rsplit("/", 1)[0]).json().get("handheld", {})
+                    key = "mask_revision" if url.endswith("/review") else "pose_revision"
+                    kwargs["json"] = {"expected_revision": h.get(key), **body}
+            return post(url, **kwargs)
+        c.post = revision_post
     return c
 
 
@@ -115,9 +128,15 @@ def _finished_job(app_mod, **fields) -> dict:
     put("hh/frames.json", {"version": 1, "rgb": {"width": 1920, "height": 1440}, "frames": [
         {"id": i, "t": 1000 + i / 30, "use": {"pose": i % 2 == 0, "dense": i % 4 == 0}} for i in range(10)]})
     put("hh/seg/report.json", {"status": "ok", "counts": {"object": 10}, "frames": [{"id": i} for i in range(10)]})
-    put("poses/selected.json", {"backend": "colmap_masked", "component": 0, "pass": 2})
-    put("poses/colmap_masked/poses.json", {"format": "scanforge-poses", "components": [
-        {"id": 0, "frames": 7, "points": 900}, {"id": 1, "frames": 3, "points": 200}]})
+    put("hh/masks/current.json", {"revision": "aaaaaaaaaaaaaaaa"})
+    put("hh/masks/aaaaaaaaaaaaaaaa/report.json", {"status": "ok", "counts": {"object": 10}})
+    from scanforge_server.handheld.poses import contract as pc
+    result = pc.PoseResult(pc.backend_block("colmap_masked", "test", {}), "model", "similarity",
+                          {"width": 640, "height": 480, "K": [500, 0, 320, 0, 500, 240, 0, 0, 1], "model": "PINHOLE"},
+                          [pc.Component(0, 7, 900), pc.Component(1, 3, 200)],
+                          [pc.FramePose(i, 0 if i < 7 else 1, True, np.eye(4)) for i in range(10)])
+    pc.write_revision(result, d / "poses", input_fingerprint={}, model_revisions={}, code_version="test")
+    pc.write_selected(d / "poses", "colmap_masked", result.revision, 0, pass_number=2)
     put("output/report.json", {"output_units_per_model_unit": 2.0, "transform_model_to_output":
                                [[0, 0, 2, 0], [2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 1]],
                                "scale": {"scale_source": "similarity_fit", "scale_status": "unscaled",
@@ -326,7 +345,7 @@ def test_review_points_validated(app_mod, monkeypatch, points):
     c = _client(app_mod)
     monkeypatch.setattr(app_mod.worker, "enqueue", lambda job_id: None)
     job = _finished_job(app_mod)
-    r = c.post(f"/api/jobs/{job['id']}/review", content=json.dumps({"action": "points", "points": points}),
+    r = c.post(f"/api/jobs/{job['id']}/review", content=json.dumps({"action": "points", "points": points, "expected_revision": "aaaaaaaaaaaaaaaa", "space": "native_norm"}),
                headers={"Content-Type": "application/json"})
     assert r.status_code == 400
     assert _markers(app_mod, job["id"]) == set(NAMES)
@@ -368,7 +387,7 @@ def test_component_resets_from_identity(app_mod, monkeypatch):
     assert c.post(f"/api/jobs/{job['id']}/component", json={"component": 1}).status_code == 200
     assert _markers(app_mod, job["id"]) == {"ingest", "masks", "review", "poses"}
     sel = json.loads((d / "poses" / "selected.json").read_text())
-    assert sel == {"backend": "colmap_masked", "component": 1, "pass": 2, "manual": True}
+    assert sel == {"backend": "colmap_masked", "revision": c.get(f"/api/jobs/{job['id']}").json()["handheld"]["pose_revision"], "component": 1, "pass": 2, "manual": True}
     assert "manual_scale" not in app_mod.store.get(job["id"]) and queued == [job["id"]]
 
 
@@ -409,7 +428,7 @@ def test_scale_is_manual_single_length(app_mod, monkeypatch):
     assert ms["meters_per_unit"] == pytest.approx(0.05 * 2.0 / 0.1)
     assert (ms["scale_source"], ms["validation_status"], ms["scale_status"]) == ("manual", "manual_single_length", "metric")
     assert "doesn't validate the whole surface" in ms["note"]
-    assert _markers(app_mod, job["id"]) == set(NAMES) - {"export"} and queued == [job["id"]]
+    assert _markers(app_mod, job["id"]) == set(NAMES) - {"evidence", "export"} and queued == [job["id"]]
     # a report without the unit conversion can't be measured
     rep = app_mod.store.dir(job["id"]) / "output" / "report.json"
     rep.write_text(json.dumps({"scale": {}}))
@@ -662,7 +681,7 @@ def test_get_job_handheld_block(app_mod):
     assert got["stages"] == [{"name": n, "label": label} for n, _, label in EXPECTED_STAGES]
     assert got["handheld"] == {"frames": None, "selected": None, "components": [], "component": None,
                                "backend": None, "pass": None, "scale": None, "evidence": None, "review": [],
-                               "clicks": {}, "seg": None}
+                               "clicks": {}, "seg": None, "mask_revision": None, "pose_revision": None, "review_gate": None}
 
     job = _finished_job(app_mod)
     d = app_mod.store.dir(job["id"])
@@ -760,3 +779,217 @@ def test_cli_run_handheld(app_mod, hb, monkeypatch, tmp_path):
             cli.main()
         assert e.value.code != 0
     assert len(store.list()) == n_jobs and len(followed) == 2   # no job made for them
+
+
+@pytest.mark.parametrize("status", ["running", "queued", "review", "done"])
+@pytest.mark.parametrize("endpoint,body", [
+    ("review", {"action": "confirm"}), ("component", {"component": 1}),
+    ("orient", {"up": [0, 1, 0]}), ("scale", {"model_distance": .1, "real_mm": 10}),
+])
+def test_stale_edits_are_atomic(app_mod, monkeypatch, status, endpoint, body):
+    c = _client(app_mod, revisions=False)
+    queued = []
+    monkeypatch.setattr(app_mod.worker, "enqueue", queued.append)
+    job = _finished_job(app_mod, status=status)
+    d = app_mod.store.dir(job["id"])
+    before = {p.relative_to(d): p.read_bytes() for p in d.rglob("*") if p.is_file()}
+    for revision in ({}, {"expected_revision": "stale"}):
+        r = c.post(f"/api/jobs/{job['id']}/{endpoint}", json={**body, **revision})
+        assert r.status_code == 409
+        assert {p.relative_to(d): p.read_bytes() for p in d.rglob("*") if p.is_file()} == before
+    assert not queued
+
+
+@pytest.mark.parametrize("body,key,value", [
+    ({"action": "reject_candidate", "tracklet_id": 4}, "rejected_candidates", [4]),
+    ({"action": "exclude", "from_id": 2, "to_id": 5}, "excluded_intervals", [{"from_id": 2, "to_id": 5}]),
+    ({"action": "seed", "frame_id": 3, "nx": .2, "ny": .7, "space": "native_norm"},
+     "seed", {"frame_id": 3, "nx": .2, "ny": .7, "space": "native_norm"}),
+])
+def test_review_corrections_are_versioned_and_reset_masks(app_mod, monkeypatch, body, key, value):
+    c = _client(app_mod)
+    queued = []
+    monkeypatch.setattr(app_mod.worker, "enqueue", queued.append)
+    job = _finished_job(app_mod)
+    assert c.post(f"/api/jobs/{job['id']}/review", json=body).status_code == 200
+    d = app_mod.store.dir(job["id"])
+    clicks = json.loads((d / "hh/review_clicks.json").read_text())
+    assert clicks[key] == value
+    assert clicks["version"] == 2 and clicks["revision"] == 1
+    assert clicks["image_revision"] == "aaaaaaaaaaaaaaaa" and clicks["space"] == "native_norm"
+    assert _markers(app_mod, job["id"]) == {"ingest"} and queued == [job["id"]]
+
+
+def test_review2_gate_confirms_without_regenerating(app_mod, hh, monkeypatch):
+    calls = []
+    _fake_modules(monkeypatch, hh, calls)
+    def identity(ctx):
+        calls.append("identity")
+        ctx.write_json("hh/geomcheck/report.json", {"status": "needs_review"})
+    monkeypatch.setattr(sys.modules[f"{PKG}.geomcheck"], "st_identity", identity)
+    c = _client(app_mod)
+    job = app_mod.store.create("hh", "handheld", auto_confirm=True)
+    app_mod.worker.enqueue(job["id"])
+    j = _wait(app_mod, job["id"])
+    assert (j["status"], j["stage"]) == ("review", "review2")
+    assert c.get(f"/api/jobs/{job['id']}").json()["handheld"]["review_gate"] == "review2"
+    assert calls == ["ingest", "masks", "poses", "identity"]
+    assert c.post(f"/api/jobs/{job['id']}/review", json={"action": "confirm", "gate": "review2"}).status_code == 200
+    assert _wait(app_mod, job["id"])["status"] == "done"
+    assert calls == RUN_ORDER
+
+
+@pytest.mark.parametrize("change", ["input", "config", "model", "code", "missing", "output"])
+def test_worker_reruns_stale_stage_and_downstream(app_mod, hh, monkeypatch, change):
+    from scanforge_server.handheld import provenance as p
+    calls = []
+    _fake_modules(monkeypatch, hh, calls)
+    settings, models, code = {"threshold": 1}, {"model": "v1"}, ["v1"]
+    @p.tracked(inputs=["source"], outputs=["dense_result"], config=lambda ctx: settings,
+               model_revisions=lambda ctx: models, code_version=lambda ctx: code[0])
+    def dense(ctx):
+        calls.append("dense")
+        (ctx.job_dir / "dense_result").write_text("computed")
+    monkeypatch.setattr(sys.modules[f"{PKG}.dense"], "st_dense", dense)
+    job = app_mod.store.create("hh", "handheld", auto_confirm=True)
+    d = app_mod.store.dir(job["id"])
+    (d / "source").write_text("original")
+    app_mod.worker.enqueue(job["id"])
+    assert _wait(app_mod, job["id"])["status"] == "done"
+    assert {f.stem for f in (d / "stages").glob("*.json")} == set(NAMES)
+    calls.clear()
+    app_mod.worker.enqueue(job["id"])
+    assert _wait(app_mod, job["id"])["status"] == "done" and calls == []
+    if change == "input":
+        (d / "source").write_text("changed")
+    elif change == "config":
+        settings["threshold"] = 2
+    elif change == "model":
+        models["model"] = "v2"
+    elif change == "code":
+        code[0] = "v2"
+    elif change == "missing":
+        (d / "dense_result").unlink()
+    else:
+        (d / "dense_result").write_text("corrupted")
+    app_mod.worker.enqueue(job["id"])
+    assert _wait(app_mod, job["id"])["status"] == "done"
+    assert calls == ["dense", "mesh", "evidence", "export"]
+
+
+def test_review2_report_change_invalidates_approval(app_mod, hh, monkeypatch):
+    from scanforge_server.handheld import provenance as p
+    from types import SimpleNamespace
+    job = _finished_job(app_mod)
+    d = app_mod.store.dir(job["id"])
+    (d / "hh/geomcheck").mkdir()
+    report = d / "hh/geomcheck/report.json"
+    report.write_text('{"status":"ok"}')
+    p.StageProvenance(SimpleNamespace(job_dir=d, job=job), "review2").publish()
+    report.write_text('{"status":"needs_review"}')
+    assert not p.StageProvenance(SimpleNamespace(job_dir=d, job=job), "review2").valid()
+
+
+def test_component_edit_requires_a_registered_component_list(app_mod, monkeypatch):
+    c = _client(app_mod)
+    monkeypatch.setattr(app_mod.worker, "enqueue", lambda job_id: None)
+    job = _finished_job(app_mod)
+    d = app_mod.store.dir(job["id"])
+    app_mod._poses_file(d, json.loads((d / "poses/selected.json").read_text())).unlink()
+    assert c.post(f"/api/jobs/{job['id']}/component", json={"component": 42}).status_code == 409
+    assert _markers(app_mod, job["id"]) == set(NAMES)
+
+
+def test_current_revision_supplies_review_images_and_thumbs(app_mod):
+    c = _client(app_mod)
+    job = _finished_job(app_mod)
+    d = app_mod.store.dir(job["id"])
+    revision = d / "hh/masks/aaaaaaaaaaaaaaaa"
+    (revision / "review").mkdir()
+    (revision / "thumbs").mkdir()
+    (revision / "review/f_000004.jpg").write_bytes(b"revision-review")
+    (revision / "thumbs/t_000004.jpg").write_bytes(b"revision-thumb")
+    got = c.get(f"/api/jobs/{job['id']}").json()
+    assert got["handheld"]["review"] == [{"name": "f_000004.jpg", "frame": 4}]
+    assert got["mask_thumbs"] == ["t_000004.jpg"]
+    assert c.get(f"/api/jobs/{job['id']}/review/f_000004.jpg").content == b"revision-review"
+    assert c.get(f"/api/jobs/{job['id']}/thumbs/t_000004.jpg").content == b"revision-thumb"
+
+
+@pytest.mark.parametrize("body", [
+    {"action": "seed", "frame_id": 99, "nx": .5, "ny": .5, "space": "native_norm"},
+    {"action": "seed", "frame_id": 1, "nx": .5, "ny": .5},
+    {"action": "seed", "frame_id": 1, "nx": -1, "ny": .5, "space": "native_norm"},
+    {"action": "points", "points": {"1": [[.5, .5, "object"]]}, "space": "working"},
+    {"action": "exclude", "from_id": 8, "to_id": 2},
+    {"action": "exclude", "from_id": True, "to_id": 2},
+    {"action": "reject_candidate", "tracklet_id": None},
+    {"action": "reject_candidate", "tracklet_id": True},
+])
+def test_invalid_correction_does_not_mutate(app_mod, monkeypatch, body):
+    c = _client(app_mod)
+    monkeypatch.setattr(app_mod.worker, "enqueue", lambda job_id: pytest.fail("invalid correction queued"))
+    job = _finished_job(app_mod)
+    assert c.post(f"/api/jobs/{job['id']}/review", json=body).status_code == 400
+    assert _markers(app_mod, job["id"]) == set(NAMES)
+    assert not (app_mod.store.dir(job["id"]) / "hh/review_clicks.json").exists()
+
+
+def test_concurrent_edits_serialize_through_enqueue(app_mod, hh, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    c = _client(app_mod, revisions=False)
+    job = _finished_job(app_mod)
+    d = app_mod.store.dir(job["id"])
+    pose_revision = json.loads((d / "poses/selected.json").read_text())["revision"]
+    entered, release = threading.Event(), threading.Event()
+    invalidate = hh.invalidate
+    def block_invalidation(*args):
+        entered.set()
+        assert release.wait(5)
+        return invalidate(*args)
+    monkeypatch.setattr(hh, "invalidate", block_invalidation)
+    # Keep the job queued, without starting unrelated reconstruction work in this API test.
+    monkeypatch.setattr(app_mod.worker, "enqueue", lambda jid: app_mod.store.update(jid, {"status": "queued"}))
+    base = f"/api/jobs/{job['id']}"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(c.post, base + "/review", json={"action": "exclude", "from_id": 1,
+                           "to_id": 3, "expected_revision": "aaaaaaaaaaaaaaaa"})
+        assert entered.wait(5)
+        second = pool.submit(c.post, base + "/component", json={"component": 1, "expected_revision": pose_revision})
+        release.set()
+        assert first.result(timeout=5).status_code == 200
+        assert second.result(timeout=5).status_code == 409
+    assert json.loads((d / "poses/selected.json").read_text())["component"] == 0
+    assert json.loads((d / "hh/review_clicks.json").read_text())["excluded_intervals"] == [{"from_id": 1, "to_id": 3}]
+
+
+def test_missing_mask_pointer_reruns_masks(app_mod, hh, monkeypatch):
+    calls = []
+    _fake_modules(monkeypatch, hh, calls)
+    job = app_mod.store.create("hh", "handheld", auto_confirm=True)
+    app_mod.worker.enqueue(job["id"])
+    assert _wait(app_mod, job["id"])["status"] == "done"
+    d = app_mod.store.dir(job["id"])
+    (d / "hh/masks/current.json").unlink()
+    calls.clear()
+    app_mod.worker.enqueue(job["id"])
+    assert _wait(app_mod, job["id"])["status"] == "done"
+    assert calls == RUN_ORDER[1:]
+    assert json.loads((d / "hh/masks/current.json").read_text())["revision"]
+
+
+def test_stale_pose_frame_clears_manual_overrides(app_mod, hh, monkeypatch):
+    calls = []
+    _fake_modules(monkeypatch, hh, calls)
+    job = app_mod.store.create("hh", "handheld", auto_confirm=True)
+    d = app_mod.store.dir(job["id"])
+    (d / "bundle").mkdir()
+    (d / "bundle/input").write_text("original")
+    app_mod.worker.enqueue(job["id"])
+    assert _wait(app_mod, job["id"])["status"] == "done"
+    app_mod.store.update(job["id"], {"manual_scale": {"meters_per_unit": 1}, "orient_override": {"up": [0, 1, 0]}})
+    (d / "bundle/input").write_text("changed")
+    app_mod.worker.enqueue(job["id"])
+    final = _wait(app_mod, job["id"])
+    assert final["status"] == "done"
+    assert "manual_scale" not in final and "orient_override" not in final
