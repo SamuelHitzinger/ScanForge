@@ -597,4 +597,44 @@ dimensions and reports together.
     fields themselves.
   - Retention keeps the newest 3 revisions plus the selected one.
   - Legacy geometry migrates to component 0.
+- **F-score gate (§6):** computed against the *observable* ground-truth surface (faces
+  visible and unoccluded in ≥2 frames), like the static benchmark that excludes the unseen
+  bottom.
+  - The measured mesh has open holes by design (§9). Unseen surface belongs to the Phase 3
+    inferred layer.
+  - The full-surface F-score is always reported next to it.
+  - Decided before any gate freeze.
+  - Oracle control after the fixes below: observed-surface 95.8 %, full-surface 87.6 %.
+- **Dense diagnosis fixes:**
+  - The synthetic packer encoded with x265 assuming 1,000,000 fps, starving each frame of
+    bits. It is fixed, and earlier synthetic recordings must be repacked.
+  - Handheld meshing uses OpenMVS `remove-spurious=5`, which removes unsupported long
+    triangles spanning the grip. It trades a little completeness for precision and hand
+    leakage.
+  - Oracle control results:
+    - precision@1 mm 74.0 → 99.9 %;
+    - hand-proxy literal 1.53 → 0.075 %;
+    - off-surface 0.37 % → none sampled.
+  - The earlier 68 % control used the CPU OpenMVS densify path, not stock COLMAP. Stock
+    COLMAP reached 99.2 % precision and 95.1 % observed F-score.
+  - Not adopted:
+    - no silhouette band;
+    - no intrinsics shift;
+    - no wider PatchMatch defaults;
+    - RefineMesh and Poisson stay off.
+- **BundleSDF bring-up:** succeeded within the timebox (~1 h 52 min) in a `sm_120` Docker
+  image, with occluder masks wired through tracking, online SDF updates and global
+  refinement. Upstream discarded the masks after the first update; that was patched.
+  - Smoke split: 8/13 held-out frames, median 0.85° / 2.4 mm.
+  - Full-turn tracking still fails.
+- **Phase 3 environments:**
+  - TRELLIS.2 is blocked: it needs 24 GB VRAM and the card has 16 GB. Completion falls back
+    to guarded geometric hole filling in the inferred layer.
+  - 2DGS runs (fixed poses, Docker). PGSR was not evaluated.
+  - MapAnything runs and is gated on a documented back-end failure.
+  - VGGT and MASt3R-SLAM are probe-only (no native environment).
+  - FoundationPose runs (Docker) for Phase 2 joins.
+- **Static-pass merge** reports its scale as `scale_source: static_merge` (a Phase 3
+  addition to §8). Its validation is inherited from the static job's scale-sheet
+  uncertainty and is never "calibrated" by itself.
 
