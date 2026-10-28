@@ -83,8 +83,11 @@ ScanForge/Capture            ObjectCaptureSession wrapper + UI
 ScanForge/Reconstruct        PhotogrammetrySession (USDZ + OBJ, .reduced)
 ScanForge/Export             STL/PLY writer (mm, verified), PC export zip, thumbnails
 ScanForge/Views              library, new scan, flow, detail/export, tips
-ScanForge/Lab                Sensor Lab: RGB-D recorder for the handheld-scan experiments
-docs/                        research-driven plan and its revisions
+ScanForge/Lab                Sensor Lab + the shared RGB-D recorder (scanforge-rgbd v1 bundles)
+ScanForge/Handheld           handheld capture flow, coordinates, feedback, upload
+ScanForge/Handheld/Live      Phase 2 live guidance (EdgeTAM, ICP preview, coverage, benchmark)
+server/                      PC server; handheld route in server/scanforge_server/handheld
+docs/                        research-driven plans and their revisions
 ```
 
 ## Status / limitations
@@ -95,10 +98,33 @@ docs/                        research-driven plan and its revisions
 - Prompt matching is heuristic (Vision labels + word embeddings + colour). It says when it's
   unsure and always lets you tap. Object Capture's own box is what actually defines the scan.
 
-## Roadmap (deferred on purpose)
-Next stage: **handheld scanning** (turn the object in your hand), designed in
-[`docs/HANDHELD-PLAN.md`](docs/HANDHELD-PLAN.md). Phase 0 tools: Sensor Lab in the app
-(Library → Sensor Lab) and `server/scanforge_server/handheld` (see `server/README.md`).
+## Handheld scanning (move the phone, the object, or both)
+Designed in [`docs/HANDHELD-PLAN.md`](docs/HANDHELD-PLAN.md) (interfaces:
+[`docs/HANDHELD-IMPL.md`](docs/HANDHELD-IMPL.md); deviations: plan §13).
+- **Phone:**
+  - New scan → *Handheld — processed on your PC*.
+  - Tap the object, hold it upright for 2 s, then move the phone and/or the object
+    (regrips and set-downs are fine) for up to 60 s.
+  - Send to PC, which resumes after a relaunch.
+  - Live guidance (EdgeTAM mask, ICP preview, "show this side") turns on when the PC
+    serves the converted models.
+  - Sensor Lab (Library → Sensor Lab) records raw RGB-D for the sensor experiments.
+- **PC:** a `handheld` job route:
+  1. ingest
+  2. masks + review
+  3. poses (masked COLMAP; BundleSDF optional)
+  4. geometric identity check + second review
+  5. scale (§8: metric only with a depth calibration)
+  6. orient
+  7. dense
+  8. mesh
+  9. evidence
+  10. export
+
+  The web viewer shows an evidence-coloured model and the scale status.
+- **Status:** synthetic benchmarks only. Nothing has been recorded on the phone yet, so
+  every real-data gate (E0 sensor test, real E1/E2/E3, device tests) is *pending real data*;
+  see `server/README.md` for what to record.
 
 Custom masks fed into on-device reconstruction, Apple Foundation Models prompt parsing (iOS 26),
 open-vocabulary Core ML detector (e.g. EdgeSAM / YOLOE), mask review UI, GLB export,

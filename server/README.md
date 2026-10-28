@@ -54,3 +54,65 @@ python -m scanforge_server.handheld.e0 $jobs\<job-id> [$jobs\<job-id> ...] --jso
 It prints one row per recording: valid depth, centre depth and jitter, temporal noise, flat-target
 plane fit (flatness, tilt, bias vs. the distance typed in the app) and colour sharpness.
 
+## Handheld scans (`handheld` jobs)
+The app's handheld mode uploads a scanforge-rgbd v1 recording. The server checks it at
+upload and runs the handheld stage list (`scanforge_server/handheld/stages.py`; design in
+`../docs/HANDHELD-PLAN.md` §7). You can also run a recording from the command line:
+```powershell
+python -m scanforge_server.cli run C:\rec\20261028-120000.zip --handheld
+```
+- **Review:** the web job page pauses at *review* (approve the object outline, or click
+  object/hand/background, reject a candidate, exclude an interval, set a new seed) and
+  again at *review2* when the geometric check changed a lot.
+- **Result:**
+  - Normal and evidence-coloured GLB (observed / weak / inferred surfaces).
+  - Scale badge (§8): sizes are metric only with a depth calibration (E3) or a manual
+    length.
+  - Component picker and orientation control.
+- **Pose back-ends:** `pose_backend` in the job: `colmap_masked` (default), `bundlesdf`
+  or `both`. BundleSDF, FoundationPose (Phase 2 joins), 2DGS and MapAnything (Phase 3) run in
+  Docker images built by `scripts/<name>/setup.ps1`; each README lists what is installed and
+  how to remove it.
+- **Phase 2/3 tools**, run on demand after a job finishes:
+  ```powershell
+  python -m scanforge_server.handheld.poses.join <job> [--with <job2>]
+  python -m scanforge_server.handheld.coverage <job>
+  python -m scanforge_server.handheld.consistency <job>
+  python -m scanforge_server.handheld.completion <job>
+  python -m scanforge_server.handheld.merge_static <handheld job> <static job>
+  ```
+- **Live-guidance models** for the phone: `scripts/edgetam/` converts or fetches EdgeTAM
+  Core ML packages into `%USERPROFILE%\ScanForgeServer\data\models`. The app downloads
+  them from `/api/models`.
+
+### Experiments and gates (plan §6)
+```powershell
+# synthetic scenes: Blender generator -> raw frames -> bundle + ground truth
+blender -b --python benchmarks\make_handheld_scene.py -- C:\tmp\raw regrip --frames 225 --size 1280x960
+python -m scanforge_server.handheld.synthetic pack C:\tmp\raw C:\tmp\scene
+python benchmarks\run_handheld_bench.py --help      # dev / eval runs, identity sweep, gate report
+```
+Gate thresholds, dev/eval scene lists and the identity config live in
+`scanforge_server/handheld/experiments/gates.json`. Evaluation is refused until gates and
+identity are frozen (`python -m scanforge_server.handheld.experiments.gates --help`).
+
+### What to record on the phone (pending real data)
+1. **E0 sensors:**
+   - Sensor Lab, each depth mode (rear AVFoundation LiDAR, rear ARKit sceneDepth, front
+     TrueDepth);
+   - a flat target and two objects at 20 / 30 / 40 / 50 cm, at 0° and 45°;
+   - then `python -m scanforge_server.handheld.e0 <jobs>`.
+2. **E1/E2 clips:**
+   - handheld mode, 2 supported objects (matte, textured, 5–30 cm) × 3 repeats;
+   - in each repeat: phone still / object turned; phone moved / object still; both moving;
+     one regrip; a cluttered table with a similar-looking distractor and a hand or object
+     passing in front;
+   - plus one low-texture and one symmetric object (they should be rejected);
+   - for real pose references, stick a small printed ArUco board on the object
+     (`experiments/aruco.py`).
+3. **E3 scale:** objects you have measured with calipers (including the printed part),
+   recorded at the E0 distances. Then run `python -m scanforge_server.handheld.experiments.e3 depth
+   <measurements.json> --out <dir>` to write the depth calibration table.
+4. **Release check:** one capture-to-viewer run on the phone, one interrupted recording and
+   one interrupted upload.
+
