@@ -1,0 +1,14 @@
+{
+  "method": "TRELLIS.2",
+  "minimum_vram_gib": 24,
+  "requirement_source": "https://github.com/microsoft/TRELLIS.2",
+  "smaller_variant_or_offloading": "not evaluated; no measured fit claimed",
+  "gpus": [
+    {
+      "name": "NVIDIA GeForce RTX 5080",
+      "memory_mib": 16303
+    }
+  ],
+  "ok": false,
+  "status": "not run: needs >=24 GB VRAM"
+}

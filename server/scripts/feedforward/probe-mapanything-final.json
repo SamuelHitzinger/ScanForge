@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "status": "environment ready; model execution still required",
+  "environment": {
+    "ok": true,
+    "backend": "mapanything",
+    "upstream": "3d10cf7a3016fc0f9bb13a071ee66c47b10be0d9",
+    "checkpoint": "facebook/map-anything-apache",
+    "checkpoint_revision": "00f9c245bbcb60522d1ed7f9e9d88462c6e3f38a",
+    "weights_loaded": false,
+    "gpu": "NVIDIA GeForce RTX 5080",
+    "memory_bytes": 17066033152,
+    "capability": [
+      12,
+      0
+    ],
+    "torch": "2.7.1+cu128",
+    "image_id": "sha256:c536532c122c1d391d6a76563536ef3eb1a362d98a65f083bcde0962bde7a638",
+    "runner_sha256": "80d813be90a9fa599029bce35bc14c27187f02e83e9ba11474223240cfc06a4f"
+  }
+}
