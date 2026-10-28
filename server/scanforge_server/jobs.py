@@ -106,7 +106,17 @@ class JobStore:
             path = self.dir(job["id"]) / "job.json"
             tmp = path.with_suffix(".tmp")
             tmp.write_text(json.dumps(job, indent=1), encoding="utf-8")
-            os.replace(tmp, path)
+            # Windows readers (including external progress viewers/antivirus) may
+            # briefly deny delete sharing. Keep the previous complete JSON intact
+            # and retry the atomic rename, never fall back to an in-place write.
+            for attempt in range(6):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError as exc:
+                    if getattr(exc, 'winerror', None) not in (5, 32, 33) or attempt == 5:
+                        raise
+                    time.sleep(.02 * 2**attempt)
             return job
 
     def update(self, job_id: str, changes: dict) -> dict:
@@ -274,18 +284,22 @@ class Worker:
                 job = self.store.update(job_id, {"status": "running", "stage": name, "stage_text": label,
                                                  "progress": before})
                 ctx.job = job
-                started = time.time()
+                started = time.monotonic()
                 old_mask = hh_provenance.current_mask_revision(job_dir) if handheld else None
-                (fn or stage_func(job, name))(ctx)
+                try:
+                    (fn or stage_func(job, name))(ctx)
+                finally:
+                    # A failed reconstruction is a measured run too. Preserve
+                    # timing and warnings without publishing a completion marker.
+                    timings = self.store.get(job_id).get("timings", {})
+                    timings[name] = round(time.monotonic() - started, 1)
+                    warnings = self.store.get(job_id).get("warnings", [])
+                    for w in ctx.warnings:
+                        if w not in warnings:
+                            warnings.append(w)
+                    self.store.update(job_id, {"timings": timings, "warnings": warnings})
                 if cancel.is_set():  # a CPU-only stage may finish after the user cancelled
                     raise Cancelled()
-                timings = self.store.get(job_id).get("timings", {})
-                timings[name] = round(time.time() - started, 1)
-                warnings = self.store.get(job_id).get("warnings", [])
-                for w in ctx.warnings:
-                    if w not in warnings:
-                        warnings.append(w)
-                self.store.update(job_id, {"timings": timings, "warnings": warnings})
                 if provenance:
                     with self.store.transaction():
                         if name == "masks":
