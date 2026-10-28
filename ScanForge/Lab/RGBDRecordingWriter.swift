@@ -23,7 +23,7 @@ import Foundation
 ///
 /// Crash safety: chunk files are renamed into place only when complete, and frames.jsonl lines
 /// are written right after their chunk, so an interrupted recording loses at most ~1 s of depth
-/// and the unfinished part of the current video fragment.
+/// and the current unfinished video segment (up to about 5 s). Metadata prefixes are hashed.
 ///
 /// Threading: every method except `init` must be called on the owner's capture queue. Disk
 /// writes and hashing run on a private serial queue.
@@ -58,6 +58,16 @@ final class RGBDRecordingWriter {
     private let motionHandle: FileHandle
     private var pendingLines = Data()
     private var pendingMotion = Data()
+    // IO-queue only. Finalise copies: finalising the live state would break the next prefix.
+    private var framesHash = SHA256()
+    private var motionHash = SHA256()
+    private var framesBytes = 0
+    private var motionBytes = 0
+    private var framesLines = 0
+    private var motionLines = 0
+    private var calibrationHash: String?
+    private var capabilitiesHash: String?
+    private var acceptingMotion = true
     private let lock = NSLock()
     private var compressedBytes: Int64 = 0
     private var diskError: String?
@@ -100,6 +110,7 @@ final class RGBDRecordingWriter {
     private var segments: [[String: Any]] = []
     private let finishing = DispatchGroup()
     private let fps: Double
+    private let isHandheld: Bool
 
     // depth
     private let framesPerChunk = 30
@@ -121,6 +132,7 @@ final class RGBDRecordingWriter {
         self.folder = folder
         self.manifest = manifest
         self.fps = fps
+        isHandheld = manifest["capture_mode"] as? String == "handheld"
         let fm = FileManager.default
         for sub in ["video", "depth", "conf"] {
             try fm.createDirectory(at: folder.appendingPathComponent(sub), withIntermediateDirectories: true)
@@ -131,6 +143,19 @@ final class RGBDRecordingWriter {
         framesHandle = try FileHandle(forWritingTo: folder.appendingPathComponent("frames.jsonl"))
         motionHandle = try FileHandle(forWritingTo: folder.appendingPathComponent("motion.jsonl"))
         self.manifest["status"] = "recording"
+        self.manifest["capture_mode"] = manifest["capture_mode"] ?? "lab"
+        self.manifest["clock_domain"] = "host_uptime_s"
+        self.manifest["app"] = HandheldConfig.appInfo
+        self.manifest["motion_format"] = ["quaternion": "xyzw", "direction": "reference_to_device",
+                                         "reference_frame": "xArbitraryZVertical", "clock_domain": "host_uptime_s", "hz": 100]
+        io.async { [self] in
+            let url = folder.appendingPathComponent("capabilities.json")
+            if FileManager.default.fileExists(atPath: url.path) {
+                do { capabilitiesHash = try Self.sha256(of: url) } catch { fail(error) }
+            }
+        }
+        setCalibration(["source": "pending first depth frame", "rectified": false,
+                        "depth_to_rgb": LabCaptureSource.identity4x4])
         writeManifest(snapshot())
     }
 
@@ -147,8 +172,8 @@ final class RGBDRecordingWriter {
 
         var rgbStored = false
         if let pb = frame.pixelBuffer, let t = frame.rgbTime {
-            line["t_rgb"] = t
             if case let (seg, index)? = appendVideo(pb, time: t) {
+                line["t_rgb"] = t
                 line["seg"] = seg
                 line["seg_frame"] = index
                 stats.rgbFrames += 1
@@ -160,6 +185,9 @@ final class RGBDRecordingWriter {
         if !rgbStored { line["rgb_dropped"] = true }
         if let depth = frame.depth, let size = frame.depthSize, let t = frame.depthTime {
             if let current = chunkSize, current != size { flushChunk() }
+            // Each confidence chunk must have exactly the same number of maps as its depth
+            // chunk. Split if confidence availability changes; never invent confidence.
+            if chunkFrames > 0 && chunkConf.isEmpty != (frame.confidence == nil) { flushChunk() }
             chunkSize = size
             if chunkFrames == 0 { chunkFirstFrame = id }
             line["t_depth"] = t
@@ -177,10 +205,11 @@ final class RGBDRecordingWriter {
             if stats.firstTime == nil { stats.firstTime = t }
             stats.lastTime = t
         }
-        if let data = try? JSONSerialization.data(withJSONObject: line) {
+        do {
+            let data = try JSONSerialization.data(withJSONObject: line)
             pendingLines.append(data)
             pendingLines.append(0x0A)
-        }
+        } catch { fail(error) }
         if chunkFrames >= framesPerChunk {
             flushChunk()
         } else if chunkFrames == 0 && stats.frames % framesPerChunk == 0 {
@@ -191,8 +220,11 @@ final class RGBDRecordingWriter {
 
     /// Called from the motion queue.
     func appendMotion(_ line: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: line) else { return }
+        let data: Data
+        do { data = try JSONSerialization.data(withJSONObject: line) }
+        catch { fail(error); return }
         lock.lock()
+        guard acceptingMotion else { lock.unlock(); return }
         pendingMotion.append(data)
         pendingMotion.append(0x0A)
         lock.unlock()
@@ -205,6 +237,7 @@ final class RGBDRecordingWriter {
             do {
                 let data = try JSONSerialization.data(withJSONObject: calibration, options: [.prettyPrinted, .sortedKeys])
                 try data.write(to: url, options: .atomic)
+                calibrationHash = Self.hex(SHA256.hash(data: data))
             } catch {
                 fail(error)
             }
@@ -220,6 +253,26 @@ final class RGBDRecordingWriter {
     /// time_limit, interrupted, failed).
     func finish(status: String = "complete", stopReason: String? = nil, completion: @escaping (String?) -> Void) {
         guard !closed else { return }
+        lock.lock()
+        acceptingMotion = false
+        lock.unlock()
+        // An interruption commits nothing beyond the last published checkpoint. In-flight
+        // IO finishes first; an open HEVC segment and pending JSONL lines are not published.
+        if status == "interrupted" && isHandheld {
+            closed = true
+            writer?.cancelWriting()
+            writer = nil
+            input = nil
+            adaptor = nil
+            finishing.notify(queue: io) { [self] in
+                try? framesHandle.close()
+                try? motionHandle.close()
+                if HandheldFiles.recover(folder) == nil { fail(message: "Couldn't close the interrupted manifest.") }
+                let error = failure
+                DispatchQueue.main.async { completion(error) }
+            }
+            return
+        }
         flushChunk()
         closed = true
         finishSegment()
@@ -232,7 +285,7 @@ final class RGBDRecordingWriter {
             // every frames/motion write queued before this block is on disk.
             var closing = base
             closing["depth_chunks"] = chunks
-            closing["video_segments"] = segments
+            closing["video_segments"] = publishedSegments
             if let failure {
                 closing["status"] = "failed"
                 closing["stop_reason"] = "failed"
@@ -241,12 +294,10 @@ final class RGBDRecordingWriter {
             try? framesHandle.synchronize()
             try? motionHandle.synchronize()
             var sums = checksums()
-            for name in ["frames.jsonl", "motion.jsonl", "calibration.json", "capabilities.json"] {
-                let url = folder.appendingPathComponent(name)
-                if FileManager.default.fileExists(atPath: url.path), let digest = try? Self.sha256(of: url) {
-                    sums[name] = digest
-                }
-            }
+            // Every closed payload plus metadata (manifest cannot include its own digest).
+            // Do not re-read the growing JSONL: the incremental states cover it exactly.
+            if let calibrationHash { sums["calibration.json"] = calibrationHash }
+            if let capabilitiesHash { sums["capabilities.json"] = capabilitiesHash }
             closing["checksums"] = sums
             do { try writeManifestNow(closing) } catch { fail(error) }
             try? framesHandle.close()
@@ -336,7 +387,9 @@ final class RGBDRecordingWriter {
             io.async { [self] in
                 // The segment is final now: hash it once, before any checkpoint lists it.
                 var digest: String?
-                if ok { digest = try? Self.sha256(of: url) }
+                if ok {
+                    do { digest = try Self.sha256(of: url) } catch { fail(error) }
+                }
                 if let i = segments.firstIndex(where: { $0["index"] as? Int == seg }) {
                     segments[i]["complete"] = ok
                     if let digest { segments[i]["sha256"] = digest }
@@ -360,10 +413,10 @@ final class RGBDRecordingWriter {
         let index = chunkIndex
         let depth = chunkDepth
         let conf = chunkConf
-        let entry: [String: Any] = ["index": index, "file": String(format: "depth/chunk_%04d.bin", index),
-                                    "conf_file": conf.isEmpty ? (NSNull() as Any) : (String(format: "conf/chunk_%04d.bin", index) as Any),
+        var entry: [String: Any] = ["index": index, "file": String(format: "depth/chunk_%04d.bin", index),
                                     "frames": chunkFrames, "first_frame_id": chunkFirstFrame,
                                     "width": size.0, "height": size.1, "bytes_raw": depth.count]
+        if !conf.isEmpty { entry["conf_file"] = String(format: "conf/chunk_%04d.bin", index) }
         let lines = pendingLines
         chunkIndex += 1
         chunkFrames = 0
@@ -390,12 +443,11 @@ final class RGBDRecordingWriter {
                     published["conf_sha256"] = c.sha256
                     written += c.bytes
                 }
-                try framesHandle.write(contentsOf: lines)
-                try motionHandle.write(contentsOf: motion)
+                try writeMetadata(lines: lines, motion: motion)
                 chunks.append(published)
                 var s = snap
                 s["depth_chunks"] = chunks
-                s["video_segments"] = segments
+                s["video_segments"] = publishedSegments
                 s["checksums"] = checksums()
                 try writeManifestNow(s)
                 lock.lock()
@@ -416,11 +468,15 @@ final class RGBDRecordingWriter {
         pendingMotion = Data()
         lock.unlock()
         guard !lines.isEmpty || !motion.isEmpty else { return }
+        let snap = snapshot()
         io.async { [self] in
             guard failure == nil else { return }
             do {
-                try framesHandle.write(contentsOf: lines)
-                try motionHandle.write(contentsOf: motion)
+                try writeMetadata(lines: lines, motion: motion)
+                var s = snap
+                s["depth_chunks"] = chunks
+                s["video_segments"] = publishedSegments
+                try writeManifestNow(s)
             } catch {
                 fail(error)
             }
@@ -439,6 +495,23 @@ final class RGBDRecordingWriter {
     }
 
     // MARK: - Checksums
+
+    private var publishedSegments: [[String: Any]] {
+        // Legacy Lab readers can recover fragmented, open video. Handheld commits only
+        // finalised, hashed segments and drops the unfinished half on interrupted ingest.
+        isHandheld ? segments.filter { $0["complete"] as? Bool == true && $0["sha256"] is String } : segments
+    }
+
+    private func writeMetadata(lines: Data, motion: Data) throws {
+        try framesHandle.write(contentsOf: lines)
+        framesHash.update(data: lines)
+        framesBytes += lines.count
+        framesLines += lines.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
+        try motionHandle.write(contentsOf: motion)
+        motionHash.update(data: motion)
+        motionBytes += motion.count
+        motionLines += motion.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
+    }
 
     static func hex(_ digest: SHA256.Digest) -> String {
         digest.map { String(format: "%02x", $0) }.joined()
@@ -489,6 +562,21 @@ final class RGBDRecordingWriter {
     }
 
     private func writeManifestNow(_ m: [String: Any]) throws {
+        try framesHandle.synchronize()
+        try motionHandle.synchronize()
+        var m = m
+        var f = framesHash, motion = motionHash
+        // checksums' prefix form is shared with bundle.py. `lines` also bounds JSONL parsing.
+        var sums: [String: Any] = checksums().mapValues { $0 as Any }
+        if let existing = m["checksums"] as? [String: Any] { sums.merge(existing) { _, new in new } }
+        sums["frames.jsonl"] = ["bytes": framesBytes, "lines": framesLines, "sha256": Self.hex(f.finalize())]
+        sums["motion.jsonl"] = ["bytes": motionBytes, "lines": motionLines, "sha256": Self.hex(motion.finalize())]
+        if let calibrationHash { sums["calibration.json"] = calibrationHash }
+        if let capabilitiesHash { sums["capabilities.json"] = capabilitiesHash }
+        var metadata: [String: Any] = ["frames.jsonl": sums["frames.jsonl"]!, "motion.jsonl": sums["motion.jsonl"]!]
+        if let calibrationHash { metadata["calibration.json"] = ["sha256": calibrationHash] }
+        m["metadata"] = metadata
+        m["checksums"] = sums
         let data = try JSONSerialization.data(withJSONObject: m, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
     }

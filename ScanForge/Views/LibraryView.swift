@@ -64,7 +64,6 @@ struct LibraryView: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { showNewScan = true } label: { Image(systemName: "plus") }
-                        .disabled(!ObjectCaptureSession.isSupported)
                         .accessibilityLabel("New scan")
                 }
             }
@@ -123,6 +122,7 @@ private struct ProjectRow: View {
     }
 
     private var statusText: String {
+        if project.captureMode == .handheld { return "Handheld — processed on your PC" }
         let date = project.createdAt.formatted(date: .abbreviated, time: .shortened)
         switch project.status {
         case .new: return "Not captured · \(date)"

@@ -53,8 +53,20 @@ struct LabLive {
     /// that frame's RGB wasn't stored. A tap on the preview refers to this frame.
     var frameID: Int?
     var frameTime: Double?
+    var seedFrame: LabSeedFrame?
     /// Handheld feedback as of this frame (nil in the Lab).
     var feedback: HandheldFeedback.State?
+}
+
+/// A deep copy of the exact RGB frame displayed by the preview, already accepted by the
+/// encoder. Retained only until selection; capture never holds camera-owned buffers for UI.
+struct LabSeedFrame {
+    let id: Int
+    let time: Double
+    let pixelBuffer: CVPixelBuffer
+    let depth: Data?
+    let depthSize: (Int, Int)?
+    let info: [String: Any]
 }
 
 /// Shared part of the AVFoundation and ARKit sources: recording hand-off, CoreMotion logging,
@@ -74,9 +86,13 @@ class LabCaptureSource: NSObject {
     var onLive: ((LabLive) -> Void)?
     var onError: ((String) -> Void)?
     var onInterrupted: (() -> Void)?
+    var onTimeLimit: (() -> Void)?
     /// A disk write failed while recording; the owner should stop the recording.
     var onWriteFailure: ((String) -> Void)?
     private var reportedWriteFailure = false
+    private var seedSelected = false
+    private var recordingDeadline: Double?
+    private var reachedDeadline = false
 
     private(set) var writer: RGBDRecordingWriter?
     private let motion = CMMotionManager()
@@ -121,7 +137,7 @@ class LabCaptureSource: NSObject {
     /// Locks focus, exposure and white balance; `completion` (capture queue) receives the
     /// rgb_format "locks" entry: which locks took, `t_locked` (host clock) and the locked values.
     func lockForCapture(completion: @escaping ([String: Any]) -> Void) {
-        completion(["focus": false, "exposure": false, "white_balance": false, "t_locked": NSNull(),
+        completion(["focus": false, "exposure": false, "white_balance": false,
                     "error": "not supported"])
     }
 
@@ -132,6 +148,9 @@ class LabCaptureSource: NSObject {
             self.writer = writer
             describeNext = true
             reportedWriteFailure = false
+            seedSelected = false
+            recordingDeadline = nil
+            reachedDeadline = false
             recordStart = nil
             droppedRGB = 0
             droppedDepth = 0
@@ -162,6 +181,25 @@ class LabCaptureSource: NSObject {
         queue.async { [self] in writer?.setManifestValue(key, value) }
     }
 
+    func setRecordingDeadline(_ time: Double) {
+        queue.async { [self] in recordingDeadline = time }
+    }
+
+    func selectSeed(_ frame: LabSeedFrame, point: CGPoint, prompt: String?, completion: @escaping () -> Void) {
+        queue.async { [self] in
+            guard let writer, !seedSelected else { return }
+            seedSelected = true
+            var seed = HandheldCoordinates.seed(frameID: frame.id, time: frame.time, point: point, prompt: prompt)
+            writer.setManifestValue("seed", seed)
+            guard let feedback else { DispatchQueue.main.async { completion() }; return }
+            feedback.seed(at: point, frame: frame) { [weak self] box in
+                seed["roi"] = HandheldCoordinates.roi(box)
+                self?.writer?.setManifestValue("seed", seed)
+                DispatchQueue.main.async { completion() }
+            }
+        }
+    }
+
     private func startMotion(_ writer: RGBDRecordingWriter) {
         guard motion.isDeviceMotionAvailable else { return }
         motion.deviceMotionUpdateInterval = 0.01
@@ -172,6 +210,9 @@ class LabCaptureSource: NSObject {
             let gravity = [m.gravity.x, m.gravity.y, m.gravity.z]
             writer.appendMotion([
                 "t": m.timestamp,
+                "clock_domain": "host_uptime_s",
+                "quaternion_convention": "xyzw; reference_to_device; CoreMotion CMAttitude",
+                "reference_frame": "xArbitraryZVertical",
                 "q": quaternion,
                 "gravity": gravity,
                 "rot_rate": [m.rotationRate.x, m.rotationRate.y, m.rotationRate.z],
@@ -201,6 +242,10 @@ class LabCaptureSource: NSObject {
     func deliver(_ input: RGBDRecordingWriter.Frame) {
         var frame = input
         let now = frame.rgbTime ?? frame.depthTime ?? ProcessInfo.processInfo.systemUptime
+        if writer != nil, let recordingDeadline, now >= recordingDeadline {
+            if !reachedDeadline { reachedDeadline = true; onTimeLimit?() }
+            return
+        }
         if frame.rgbTime != nil { rgbTimes.append(now) }
         if frame.depthTime != nil { depthTimes.append(now) }
         rgbTimes.removeAll { now - $0 > 1 }
@@ -239,6 +284,10 @@ class LabCaptureSource: NSObject {
             if let written, written.rgbStored {
                 live.frameID = written.id
                 live.frameTime = frame.rgbTime
+                if !seedSelected, let time = frame.rgbTime, let copy = Self.deepCopy(pb) {
+                    live.seedFrame = LabSeedFrame(id: written.id, time: time, pixelBuffer: copy,
+                                                 depth: frame.depth, depthSize: frame.depthSize, info: frame.info)
+                }
             }
         }
         if profile == .lab, let depth = frame.depth, let size = frame.depthSize {
@@ -414,10 +463,11 @@ class LabCaptureSource: NSObject {
     /// z-depth in metres, registered to the RGB image.
     static func depthFormat(accuracy: String, filtered: Bool, confidence: Bool, width: Int, height: Int,
                             fps: Double) -> [String: Any] {
-        ["units": "m", "type": "z", "dtype": "float32", "invalid": "<=0 or non-finite", "accuracy": accuracy,
+        var out: [String: Any] = ["units": "m", "type": "z", "dtype": "float32", "invalid": "<=0 or non-finite", "accuracy": accuracy,
          "filtered": filtered, "registered_to_rgb": true,
-         "confidence": confidence ? ("uint8 0..2" as Any) : (NSNull() as Any),
          "width": width, "height": height, "fps": fps]
+        if confidence { out["confidence"] = "uint8 0..2" }
+        return out
     }
 
     /// Focus and expose on `point` (continuous auto modes), for the handheld tap.
@@ -427,6 +477,7 @@ class LabCaptureSource: NSObject {
         if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
         if device.isExposurePointOfInterestSupported { device.exposurePointOfInterest = point }
         if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
         device.unlockForConfiguration()
     }
 
@@ -436,7 +487,6 @@ class LabCaptureSource: NSObject {
         do {
             try device.lockForConfiguration()
         } catch {
-            locks["t_locked"] = NSNull()
             locks["error"] = error.localizedDescription
             return locks
         }
@@ -494,6 +544,14 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
 
     private func configure() throws {
         guard let device = mode.captureDevice() else { throw LabError.unavailable(mode.title) }
+        if profile == .handheld {
+            // Apple's LiDAR device is a virtual LiDAR + wide YUV pair, not a switchable
+            // dual/triple colour camera. Reject any source containing an ultra-wide lens.
+            guard device.deviceType == .builtInLiDARDepthCamera,
+                  !device.constituentDevices.contains(where: { $0.deviceType == .builtInUltraWideCamera }) else {
+                throw LabError.configuration("Handheld needs the rear wide camera with LiDAR")
+            }
+        }
         guard let videoFormat = format.avFormat, let depthFormat = format.avDepthFormat else {
             throw LabError.configuration("no format selected")
         }
@@ -528,6 +586,8 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         device.unlockForConfiguration()
 
         for connection in [videoOut.connection(with: .video), depthOut.connection(with: .depthData)].compactMap({ $0 }) {
+            // Make the native landscape pixel contract explicit; preview rotation is UI-only.
+            if connection.isVideoRotationAngleSupported(0) { connection.videoRotationAngle = 0 }
             if connection.isVideoMirroringSupported {
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = false
@@ -548,12 +608,8 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
     private func configureHandheld(_ device: AVCaptureDevice) {
         var setup: [String: Any] = ["device_type": device.deviceType.rawValue, "virtual": device.isVirtualDevice,
                                     "constituents": device.constituentDevices.map(\.deviceType.rawValue)]
-        if device.isVirtualDevice && device.primaryConstituentDeviceSwitchingBehavior != .unsupported {
-            device.setPrimaryConstituentDeviceSwitchingBehavior(.locked, restrictedSwitchingBehaviorConditions: [])
-            setup["constituent_switching"] = "locked"
-        } else {
-            setup["constituent_switching"] = "unsupported (single colour camera)"
-        }
+        setup["constituent_switching"] = "single wide colour camera with LiDAR; no RGB lens switching"
+        device.videoZoomFactor = min(max(1, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
         if device.isGeometricDistortionCorrectionSupported {
             device.isGeometricDistortionCorrectionEnabled = false
             setup["geometric_distortion_correction"] = false
@@ -605,7 +661,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
     override func lockForCapture(completion: @escaping ([String: Any]) -> Void) {
         queue.async { [self] in
             guard let device else {
-                return completion(["focus": false, "exposure": false, "white_balance": false, "t_locked": NSNull(),
+                return completion(["focus": false, "exposure": false, "white_balance": false,
                                    "error": "no camera"])
             }
             completion(LabCaptureSource.applyLocks(device))
@@ -683,6 +739,10 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             // AVFoundation delivers depth registered to the colour image.
             "rectified": false,
             "depth_to_rgb": identity4x4,
+            "depth_to_rgb_direction": "depth_to_rgb",
+            "depth_to_rgb_units": "m",
+            "depth_to_rgb_kind": "already_registered",
+            "extrinsics_3x4_units": "mm (physical AVCameraCalibrationData; not applied to registered depth)",
         ]
         if let lut = floats(c.lensDistortionLookupTable) { out["distortion_lut"] = lut }
         if let lut = floats(c.inverseLensDistortionLookupTable) { out["inverse_distortion_lut"] = lut }
@@ -698,6 +758,7 @@ final class ARKitLabSource: LabCaptureSource, ARSessionDelegate {
     private var poolKey: (Int, Int, OSType)?
     /// ARKit's colour camera, for the per-frame ISO / lens position and the handheld locks.
     private var device: AVCaptureDevice?
+    private var configuration: ARWorldTrackingConfiguration?
 
     override func start() {
         guard ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) else {
@@ -708,14 +769,20 @@ final class ARKitLabSource: LabCaptureSource, ARSessionDelegate {
         session.delegate = self
         session.delegateQueue = queue
         let config = ARWorldTrackingConfiguration()
+        if profile == .handheld, format.arFormat?.captureDeviceType != .builtInWideAngleCamera {
+            onError?("Handheld ARKit capture needs the rear wide camera.")
+            return
+        }
         if let f = format.arFormat { config.videoFormat = f }
         config.frameSemantics = filtered ? [.smoothedSceneDepth] : [.sceneDepth]
         config.isAutoFocusEnabled = true
+        config.videoHDRAllowed = false
+        configuration = config
         session.run(config)
     }
 
     override func stop() {
-        session.pause()
+        queue.async { [self] in session.pause() }
     }
 
     override func setCameraLocked(_ locked: Bool, completion: @escaping (String) -> Void) {
@@ -753,12 +820,16 @@ final class ARKitLabSource: LabCaptureSource, ARSessionDelegate {
     }
 
     override func lockForCapture(completion: @escaping ([String: Any]) -> Void) {
-        queue.async {
+        queue.async { [self] in
             guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else {
-                return completion(["focus": false, "exposure": false, "white_balance": false, "t_locked": NSNull(),
+                return completion(["focus": false, "exposure": false, "white_balance": false,
                                    "error": "ARKit doesn't expose this camera"])
             }
-            // ARKit keeps its own autofocus enabled; frames.jsonl lens_position shows whether the lock held.
+            // Keep ARKit from re-enabling autofocus after the explicit device lock.
+            if let configuration {
+                configuration.isAutoFocusEnabled = false
+                session.run(configuration)
+            }
             completion(LabCaptureSource.applyLocks(device))
         }
     }
@@ -795,7 +866,7 @@ final class ARKitLabSource: LabCaptureSource, ARSessionDelegate {
                 writer.setManifestValue("depth_source", [
                     "source_pixel_format": LabFormat.fourCC(CVPixelBufferGetPixelFormatType(depth.depthMap)),
                     "source_kind": "depth",
-                    "accuracy": "absolute (ARKit, undocumented)",
+                    "accuracy": "unknown",
                     "filtered": filtered,
                     "stored": filtered ? "float32 metres, ARKit smoothedSceneDepth" : "float32 metres, ARKit sceneDepth",
                     "confidence": depth.confidenceMap != nil ? "uint8 0=low 1=medium 2=high" : "none",

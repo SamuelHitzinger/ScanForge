@@ -21,45 +21,52 @@ struct ScanFlowView: View {
         Group {
             if let project = store.project(id: request.projectID) {
                 let paths = store.paths(for: project)
-                switch step {
-                case .find:
-                    FindObjectView { prompt, label in
-                        var updated = project
-                        updated.prompt = prompt ?? label
-                        store.update(updated)
-                        step = .handoff
-                    } onCancel: {
-                        abandon(project)
+                if project.captureMode == .handheld {
+                    HandheldCaptureView(projectID: project.id, store: store) {
+                        let current = store.project(id: project.id) ?? project
+                        abandon(current, allowDelete: current.handheld == nil)
                     }
-                case .handoff:
-                    // A beat between tearing down the Find ARSession and starting Object Capture.
-                    VStack(spacing: 16) {
-                        ProgressView()
-                        Text("Starting Object Capture…").font(.headline)
-                        Text("You'll see a box around the object in the centre. Make sure it's the object you want.")
-                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }
-                    .padding()
-                    .task {
-                        prepareCaptureDirectories(project)
-                        try? await Task.sleep(for: .milliseconds(600))
-                        step = .capture
-                    }
-                case .capture:
-                    CaptureView(project: project, paths: paths) {
-                        var updated = store.project(id: project.id) ?? project
-                        updated.status = .captured
-                        updated.imageCount = paths.capturedImages().count
-                        store.update(updated)
-                        step = .reconstruct
-                    } onCancel: { deleteFiles in
-                        abandon(project, allowDelete: deleteFiles)
-                    }
-                case .reconstruct:
-                    NavigationStack {
-                        ReconstructionView(project: store.project(id: project.id) ?? project, paths: paths,
-                                           onLater: { onFinish(project.id) }) { finished in
-                            onFinish(finished.id)
+                } else {
+                    switch step {
+                    case .find:
+                        FindObjectView { prompt, label in
+                            var updated = project
+                            updated.prompt = prompt ?? label
+                            store.update(updated)
+                            step = .handoff
+                        } onCancel: {
+                            abandon(project)
+                        }
+                    case .handoff:
+                        // A beat between tearing down the Find ARSession and starting Object Capture.
+                        VStack(spacing: 16) {
+                            ProgressView()
+                            Text("Starting Object Capture…").font(.headline)
+                            Text("You'll see a box around the object in the centre. Make sure it's the object you want.")
+                                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }
+                        .padding()
+                        .task {
+                            prepareCaptureDirectories(project)
+                            try? await Task.sleep(for: .milliseconds(600))
+                            step = .capture
+                        }
+                    case .capture:
+                        CaptureView(project: project, paths: paths) {
+                            var updated = store.project(id: project.id) ?? project
+                            updated.status = .captured
+                            updated.imageCount = paths.capturedImages().count
+                            store.update(updated)
+                            step = .reconstruct
+                        } onCancel: { deleteFiles in
+                            abandon(project, allowDelete: deleteFiles)
+                        }
+                    case .reconstruct:
+                        NavigationStack {
+                            ReconstructionView(project: store.project(id: project.id) ?? project, paths: paths,
+                                               onLater: { onFinish(project.id) }) { finished in
+                                onFinish(finished.id)
+                            }
                         }
                     }
                 }

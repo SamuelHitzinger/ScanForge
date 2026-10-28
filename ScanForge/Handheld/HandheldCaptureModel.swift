@@ -1,0 +1,315 @@
+import AudioToolbox
+import AVFoundation
+import Observation
+import UIKit
+
+@MainActor
+@Observable
+final class HandheldCaptureModel {
+    enum State { case intro, tapSeed, countdown, upright, scanning, finishing, done, failed }
+    static let introCopy = "Use soft, even light. Hold the phone, or put it on a stand, about 30 cm from the object."
+    static let tapCopy = "Tap the object you want to scan."
+    static let uprightCopy = "Hold it upright and still"
+    static let scanCopy = "Move the phone, the object, or both, slowly, until every side has been seen. You can change your grip or put it down; keep it in view."
+
+    private(set) var state: State = .intro
+    private(set) var live = LabLive()
+    private(set) var countdown: Int?
+    private(set) var feedbackText = "Feedback is approximate: framing, blur, motion and distance only."
+    private(set) var error: String?
+    private(set) var scanElapsed = 0.0
+    var prompt = ""
+    var sensor = HandheldSensor.current
+    private(set) var starting = false
+    private let store: ProjectStore
+    let projectID: UUID
+    private var source: LabCaptureSource?
+    private var sequence: Task<Void, Never>?
+    private var watchdog: Task<Void, Never>?
+    private var startedAt = 0.0
+    private var lastFrameAt = 0.0
+    private var scanStart: Double?
+    private var selectedAt: Double?
+    private var lossCued = false
+    private var phases: [[String: Any]] = []
+    private var rgbFormat: [String: Any] = [:]
+    private let speech = AVSpeechSynthesizer()
+    private var lastCue = ""
+    private var lastCueAt = 0.0
+
+    init(projectID: UUID, store: ProjectStore) {
+        self.projectID = projectID
+        self.store = store
+        prompt = store.project(id: projectID)?.prompt ?? ""
+    }
+
+    var isRecording: Bool {
+        state == .tapSeed || state == .countdown || state == .upright || state == .scanning
+    }
+
+    func start() {
+        guard state == .intro, !starting else { return }
+        starting = true
+        error = nil
+        sequence = Task { [weak self] in
+            let allowed = await AVCaptureDevice.requestAccess(for: .video)
+            guard let self, !Task.isCancelled else { return }
+            self.starting = false
+            guard allowed else { self.error = "Allow camera access in Settings to record a scan."; return }
+            self.begin()
+        }
+    }
+
+    private func begin() {
+        guard var project = store.project(id: projectID) else { return }
+        let arkit = sensor == .arkitSceneDepth
+        let formats = arkit ? LabFormat.arFormats() : (sensor.labMode.captureDevice().map(LabFormat.avFormats(for:)) ?? [])
+        guard let format = HandheldConfig.pickFormat(formats, arkit: arkit) else {
+            error = "The selected rear depth camera is not available on this device."
+            return
+        }
+        let estimate = HandheldConfig.sizeEstimate(for: format, arkit: arkit)
+        guard HandheldFiles.freeBytes() >= estimate.storageNeeded else {
+            error = "Not enough free storage. Recording and its upload archive need about \(ByteCountFormatter.string(fromByteCount: estimate.storageNeeded, countStyle: .file))."
+            return
+        }
+        guard ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else {
+            error = "Let the phone cool down before recording."
+            return
+        }
+        HandheldSensor.current = sensor
+        let folderName = UUID().uuidString
+        let folder = store.paths(for: projectID).handheldBundle(folderName)
+        let fps = HandheldConfig.fps(for: format, arkit: arkit)
+        rgbFormat = ["codec": "hevc", "lossy": true, "width": format.width, "height": format.height,
+                     "fps": fps, "stabilization": arkit ? "ARKit default (no public control)" : "off",
+                     "camera": "back_wide", "auto_macro": false,
+                     "locks": ["focus": false, "exposure": false, "white_balance": false]]
+        let manifest: [String: Any] = [
+            "format": "scanforge-rgbd", "version": 1, "capture_mode": "handheld",
+            "mode": sensor.rawValue, "clock_domain": "host_uptime_s", "app": HandheldConfig.appInfo,
+            "created": ISO8601DateFormatter().string(from: Date()), "device": LabCapabilities.deviceInfo(),
+            "phases": [[String: Any]](), "rgb_format": rgbFormat,
+            "orientation": ["sensor": "landscape_native", "mirrored": false, "interface": "portrait", "camera_position": "back"],
+            "size_estimate": estimate.manifest,
+        ]
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let capabilities = try JSONSerialization.data(withJSONObject: LabCapabilities.report(), options: [.sortedKeys])
+            try capabilities.write(to: folder.appendingPathComponent("capabilities.json"), options: .atomic)
+            project.handheld = HandheldInfo(bundleFolder: folderName, bundleState: .recording, sensor: sensor.rawValue)
+            project.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            project.status = .new
+            project.errorMessage = nil
+            try store.save(project)
+            store.activeHandheldProjectID = projectID
+            let writer = try RGBDRecordingWriter(folder: folder, manifest: manifest, fps: fps)
+            let source: LabCaptureSource = arkit
+                ? ARKitLabSource(mode: sensor.labMode, format: format, filtered: false)
+                : AVFLabSource(mode: sensor.labMode, format: format, filtered: false)
+            source.profile = .handheld
+            source.feedback = HandheldFeedback(queue: source.queue)
+            source.onLive = { [weak self] live in Task { @MainActor in self?.apply(live) } }
+            source.onInterrupted = { [weak self] in Task { @MainActor in self?.stop(reason: "interrupted") } }
+            source.onTimeLimit = { [weak self] in Task { @MainActor in self?.stop(reason: "time_limit") } }
+            source.onError = { [weak self] error in Task { @MainActor in
+                self?.error = error
+                self?.stop(reason: "interrupted")
+            } }
+            source.onWriteFailure = { [weak self] error in Task { @MainActor in
+                self?.error = error
+                self?.stop(reason: "failed")
+            } }
+            self.source = source
+            source.beginRecording(writer)
+            source.start()
+            state = .tapSeed
+            startedAt = HostClock.now()
+            source.setRecordingDeadline(startedAt + HandheldConfig.maxRecordingSeconds)
+            lastFrameAt = startedAt
+            UIApplication.shared.isIdleTimerDisabled = true
+            cue(Self.tapCopy, force: true)
+            watchdog = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard !Task.isCancelled, let self, self.isRecording else { return }
+                    self.tick()
+                }
+            }
+        } catch {
+            store.activeHandheldProjectID = nil
+            self.error = "Couldn't start recording: \(error.localizedDescription)"
+            state = .failed
+        }
+    }
+
+    func select(point: CGPoint, frame: LabSeedFrame) {
+        guard state == .tapSeed, let source else { return }
+        state = .countdown
+        selectedAt = HostClock.now()
+        phase("settle")
+        source.focus(at: point)
+        source.selectSeed(frame, point: point, prompt: prompt) { [weak self] in
+            Task { @MainActor in self?.beginCountdown() }
+        }
+    }
+
+    private func beginCountdown() {
+        guard state == .countdown, let source else { return }
+        sequence = Task { [weak self] in
+            guard let self else { return }
+            // Focus/exposure/WB settle for at least two seconds after the tap.
+            let wait = max(0, 2 - (HostClock.now() - (self.selectedAt ?? HostClock.now())))
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled, self.state == .countdown else { return }
+            let locks: [String: Any] = await withCheckedContinuation { continuation in
+                source.lockForCapture { continuation.resume(returning: $0) }
+            }
+            guard !Task.isCancelled, self.state == .countdown else { return }
+            self.rgbFormat["locks"] = locks
+            source.setManifestValue("rgb_format", self.rgbFormat)
+            self.closePhase()
+            guard locks["focus"] as? Bool == true, locks["exposure"] as? Bool == true,
+                  locks["white_balance"] as? Bool == true else {
+                self.error = "The camera could not lock focus, exposure and white balance. Retake using rear AVFoundation LiDAR."
+                self.stop(reason: "failed")
+                return
+            }
+            for n in stride(from: 3, through: 1, by: -1) {
+                self.countdown = n
+                self.cue(String(n), force: true)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            self.countdown = nil
+            self.state = .upright
+            self.phase("upright")
+            self.cue(Self.uprightCopy, force: true)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            self.closePhase()
+            self.state = .scanning
+            self.scanStart = HostClock.now()
+            self.phase("scan")
+            source.setRecordingDeadline((self.scanStart ?? HostClock.now()) + HandheldConfig.scanSeconds)
+            self.cue(Self.scanCopy, force: true)
+        }
+    }
+
+    private func phase(_ name: String) {
+        let now = HostClock.now()
+        phases.append(["name": name, "t0": now, "t1": now])
+        source?.setManifestValue("phases", phases)
+    }
+
+    private func closePhase() {
+        guard !phases.isEmpty else { return }
+        let now = HostClock.now()
+        phases[phases.count - 1]["t1"] = scanStart.map { min(now, $0 + HandheldConfig.scanSeconds) } ?? now
+        source?.setManifestValue("phases", phases)
+    }
+
+    private func apply(_ live: LabLive) {
+        guard isRecording else { return }
+        self.live = live
+        if live.frameID != nil { lastFrameAt = HostClock.now() }
+        guard let feedback = live.feedback, selectedAt != nil else { return }
+        let text: String
+        if !feedback.tracking && feedback.lostSeconds > 0 { text = "Object lost. Keep it in view." }
+        else if !feedback.inFrame { text = "Keep the whole object in view." }
+        else if feedback.tooFast { text = "Move more slowly." }
+        else if feedback.blurry { text = "The object looks blurry. Hold still briefly." }
+        else if let distance = feedback.distance, distance < HandheldConfig.tooClose { text = "Move a little farther away." }
+        else if let distance = feedback.distance, distance > HandheldConfig.tooFar { text = "Move a little closer." }
+        else { text = "Keep the object in view. Feedback is approximate." }
+        feedbackText = text
+        if feedback.lostSeconds > 0 && !lossCued {
+            lossCued = true
+            cue(text, force: true)
+        } else if state == .scanning { cue(text) }
+        if feedback.lostSeconds >= HandheldConfig.lostStopSeconds { stop(reason: "target_lost") }
+    }
+
+    private func tick() {
+        let now = HostClock.now()
+        if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+            stop(reason: "thermal")
+        } else if HandheldFiles.freeBytes() < HandheldConfig.minFreeWhileRecording {
+            stop(reason: "storage")
+        } else if now - lastFrameAt > 5 {
+            error = "The camera stopped delivering frames. Retake to continue."
+            stop(reason: "interrupted")
+        } else if state == .tapSeed && now - startedAt >= HandheldConfig.tapTimeout {
+            error = "No object was selected. Retake and tap the object to start."
+            stop(reason: "user")
+        } else if state == .countdown, countdown == nil, let selectedAt, now - selectedAt > 10 {
+            error = "Object selection or camera locking timed out. Retake to try again."
+            stop(reason: "failed")
+        } else if now - startedAt >= HandheldConfig.maxRecordingSeconds {
+            stop(reason: "time_limit")
+        } else if let scanStart {
+            scanElapsed = now - scanStart
+            if scanElapsed >= HandheldConfig.scanSeconds { stop(reason: "time_limit") }
+        }
+        if isRecording, state == .upright || state == .scanning || (state == .countdown && countdown == nil) { closePhase() }
+    }
+
+    func stop(reason: String = "user") {
+        guard isRecording, let source else { return }
+        sequence?.cancel()
+        watchdog?.cancel()
+        if reason != "interrupted" { closePhase() }
+        state = .finishing
+        countdown = nil
+        speech.stopSpeaking(at: .immediate)
+        AudioServicesPlaySystemSound(1114)
+        let status = reason == "interrupted" ? "interrupted" : (reason == "failed" ? "failed" : "complete")
+        // Keep the model/store alive through the finite close, even if this view disappears.
+        source.endRecording(status: status, stopReason: reason) { [self] failure in
+            Task { @MainActor in self.finished(failure: failure) }
+        }
+        source.stop()
+    }
+
+    private func finished(failure: String?) {
+        store.activeHandheldProjectID = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+        source = nil
+        live.seedFrame = nil
+        guard var project = store.project(id: projectID), var info = project.handheld else { state = .failed; return }
+        let folder = store.paths(for: projectID).handheldBundle(info.bundleFolder)
+        if let manifest = HandheldFiles.manifest(folder) {
+            HandheldFiles.update(&info, from: manifest, folder: folder)
+            if manifest["seed"] == nil { error = error ?? "The tapped frame was not committed. Retake and select the object." }
+        } else { info.bundleState = .failed }
+        project.handheld = info
+        project.status = .captured
+        project.errorMessage = failure ?? error
+        do { try store.save(project) } catch { self.error = error.localizedDescription }
+        state = .done
+    }
+
+    func retake() {
+        guard state == .done || state == .failed else { return }
+        // A new UUID recording leaves the previous recording/archive on disk until deletion.
+        phases = []; scanStart = nil; selectedAt = nil; scanElapsed = 0
+        lossCued = false
+        live = LabLive(); error = nil; state = .intro
+    }
+
+    func shutdown() {
+        if isRecording { stop(reason: "interrupted") }
+        if starting { sequence?.cancel(); starting = false }
+    }
+
+    private func cue(_ text: String, force: Bool = false) {
+        let now = HostClock.now()
+        guard force || (text != lastCue && now - lastCueAt >= 5 && !speech.isSpeaking) else { return }
+        lastCue = text; lastCueAt = now
+        if force { speech.stopSpeaking(at: .immediate) }
+        AudioServicesPlaySystemSound(1103)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        speech.speak(utterance)
+    }
+}

@@ -1,0 +1,160 @@
+import SwiftUI
+
+struct HandheldCaptureView: View {
+    @State private var model: HandheldCaptureModel
+    @Environment(\.scenePhase) private var scenePhase
+    let onFinish: () -> Void
+
+    init(projectID: UUID, store: ProjectStore, onFinish: @escaping () -> Void) {
+        _model = State(initialValue: HandheldCaptureModel(projectID: projectID, store: store))
+        self.onFinish = onFinish
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                switch model.state {
+                case .intro:
+                    intro
+                case .tapSeed, .countdown, .upright, .scanning:
+                    capture
+                case .finishing:
+                    ProgressView("Saving recording…")
+                case .done:
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            Text("Recording saved").font(.title2)
+                            if let error = model.error { Text(error).foregroundStyle(.orange) }
+                            HandheldProjectActions(projectID: model.projectID)
+                            Button("Keep for later", action: onFinish).buttonStyle(.borderedProminent)
+                            Button("Retake") { model.retake() }
+                        }.padding()
+                    }
+                case .failed:
+                    Text(model.error ?? "Couldn't record this scan.").foregroundStyle(.red).padding()
+                    Button("Retake") { model.retake() }
+                    Button("Keep for later", action: onFinish)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("Handheld scan")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if model.state == .intro {
+                        Button("Close") { model.shutdown(); onFinish() }.disabled(model.starting)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(model.isRecording || model.state == .finishing)
+        .onChange(of: scenePhase) { _, phase in if phase != .active { model.shutdown() } }
+        .onDisappear { model.shutdown() }
+    }
+
+    private var intro: some View {
+        Form {
+            Section {
+                Text(HandheldCaptureModel.introCopy).font(.headline)
+                Text("For rigid, matte, textured objects, 5–30 cm across. Glossy, transparent, symmetric or deformable objects may not reconstruct reliably. Show an asymmetric feature, add removable texture, or use static Object Capture.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Optional extra evidence") {
+                TextField("Object name (optional)", text: $model.prompt)
+            }
+            Section("Depth source") {
+                Picker("Sensor", selection: $model.sensor) {
+                    ForEach(HandheldSensor.allCases) { Text($0.title).tag($0) }
+                }
+                Text("Sensor comparison is pending real recordings. ARKit controls its own stabilization; rear AVFoundation LiDAR is the default.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = model.error { Text(error).foregroundStyle(.red) }
+            Button(model.starting ? "Starting…" : "Continue") { model.start() }
+                .disabled(model.starting)
+        }
+    }
+
+    private var capture: some View {
+        VStack(spacing: 12) {
+            HandheldPreview(live: model.live, onSelect: { point, frame in model.select(point: point, frame: frame) })
+                .overlay {
+                    if let number = model.countdown {
+                        Text("\(number)").font(.system(size: 96, weight: .bold)).foregroundStyle(.white).shadow(radius: 8)
+                    }
+                }
+                .accessibilityLabel(model.state == .tapSeed ? HandheldCaptureModel.tapCopy : "Camera preview")
+            VStack(spacing: 10) {
+                Text(instruction).font(.headline).multilineTextAlignment(.center)
+                if model.state == .tapSeed {
+                    Text("Recording is running. Tap the object in the preview.").font(.caption).foregroundStyle(.secondary)
+                }
+                Text(model.feedbackText).font(.footnote).multilineTextAlignment(.center)
+                if let distance = model.live.feedback?.distance {
+                    Text(String(format: "Object distance: %.0f cm (approximate)", distance * 100)).font(.caption)
+                }
+                if model.state == .scanning {
+                    Text(String(format: "%.0f / 60 s", model.scanElapsed)).monospacedDigit()
+                }
+                Text("Feedback is approximate. It does not measure how many sides have been seen.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Stop and keep recording") { model.stop() }.buttonStyle(.borderedProminent)
+            }.padding(.horizontal).padding(.bottom)
+        }
+    }
+
+    private var instruction: String {
+        switch model.state {
+        case .tapSeed: return HandheldCaptureModel.tapCopy
+        case .countdown: return model.countdown == nil ? "Hold still while the camera settles." : "Get ready"
+        case .upright: return HandheldCaptureModel.uprightCopy
+        case .scanning: return HandheldCaptureModel.scanCopy
+        default: return ""
+        }
+    }
+}
+
+/// Displays only native, unmirrored images. Rendering and gestures use the same explicit
+/// rotation/mirror/scale, including the Lab front-camera preview and aspect-fit letterboxes.
+struct HandheldPreview: View {
+    let live: LabLive
+    var front = false
+    var aspectFill = true
+    var onSelect: ((CGPoint, LabSeedFrame) -> Void)?
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let image = live.rgb {
+                let native = CGSize(width: image.width, height: image.height)
+                let rotation: HandheldCoordinates.Rotation = front ? .counterclockwise : .clockwise
+                let rotated = HandheldCoordinates.displaySize(native, rotation: rotation)
+                let frame = live.seedFrame
+                Image(decorative: image, scale: 1, orientation: front ? .leftMirrored : .right)
+                    .resizable()
+                    .aspectRatio(rotated.width / rotated.height, contentMode: aspectFill ? .fill : .fit)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .overlay {
+                        if let feedback = live.feedback, feedback.tracking, let roi = feedback.roi {
+                            let box = HandheldCoordinates.previewBox(roi, view: geometry.size, native: native,
+                                                                      rotation: rotation, mirrored: front, aspectFill: aspectFill)
+                            Rectangle().stroke(.yellow, lineWidth: 2)
+                                .frame(width: box.width, height: box.height)
+                                .position(x: box.midX, y: box.midY)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(SpatialTapGesture().onEnded { tap in
+                        if let frame, let point = HandheldCoordinates.previewTap(tap.location, view: geometry.size,
+                                                                                 native: native, rotation: rotation,
+                                                                                 mirrored: front, aspectFill: aspectFill) {
+                            onSelect?(point, frame)
+                        }
+                    })
+                    .clipped()
+            } else {
+                Color.black.overlay(ProgressView().tint(.white))
+            }
+        }
+        .background(.black)
+    }
+}

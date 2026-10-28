@@ -52,12 +52,10 @@ final class HandheldFeedback {
     private(set) var state = State()
     private let queue: DispatchQueue
     private let seedQueue = DispatchQueue(label: "scanforge.handheld.seed", qos: .userInitiated)
-    private let segmenter = ObjectSegmenter()
     private var handler = VNSequenceRequestHandler()
     private var request: VNTrackObjectRequest?
-    private var pendingSeed: CGPoint?
-    private var seedCompletion: ((CGRect) -> Void)?
-    private var seeding = false
+    private var seedGeneration = UUID()
+    private var lostAt: Double?
     private var frameCount = 0
     private var lastSeen: Double?
     private var trackingSince: Double?
@@ -70,21 +68,33 @@ final class HandheldFeedback {
         self.queue = queue
     }
 
-    /// Starts following the object at `point` (any thread). The start box is the foreground
-    /// instance under the tap on the next frame (Vision), or a fixed box around the tap;
-    /// `completion` (capture queue) receives it.
-    func seed(at point: CGPoint, completion: @escaping (CGRect) -> Void) {
+    /// Segment precisely the recorded image the user tapped, not a later capture frame.
+    func seed(at point: CGPoint, frame: LabSeedFrame, completion: @escaping (CGRect) -> Void) {
         queue.async { [self] in
-            pendingSeed = point
-            seedCompletion = completion
+            let generation = UUID()
+            seedGeneration = generation
+            request = nil
+            seedQueue.async { [weak self] in
+                let box = Self.instanceBox(frame.pixelBuffer, at: point)
+                    ?? Self.fallbackBox(at: point, frame: frame)
+                self?.queue.async { [weak self] in
+                    guard let self, self.seedGeneration == generation else { return }
+                    self.startTracker(box, time: frame.time, keepLost: false)
+                    // Initialise the sequence on the immutable seed image before live frames.
+                    if let request = self.request {
+                        try? self.handler.perform([request], on: frame.pixelBuffer, orientation: .up)
+                    }
+                    completion(box)
+                }
+            }
         }
     }
 
     /// Stops tracking (any thread).
     func reset() {
         queue.async { [self] in
-            pendingSeed = nil
-            seedCompletion = nil
+            seedGeneration = UUID()
+            lostAt = nil
             request = nil
             grid = nil
             state = State()
@@ -95,26 +105,33 @@ final class HandheldFeedback {
 
     func process(_ frame: inout RGBDRecordingWriter.Frame) {
         guard let pb = frame.pixelBuffer, let t = frame.rgbTime else { return }
-        if let point = pendingSeed, !seeding { startSeed(point, pixelBuffer: pb, time: t) }
+        if let lostAt {
+            state.tracking = false
+            state.lostSeconds = max(0, t - lostAt)
+            return // Loss never silently assigns identity to a distractor.
+        }
         guard let request else { return }
         frameCount += 1
-        guard frameCount % Limits.every == 0 else { return }
+        guard frameCount % Limits.every == 0 else {
+            if state.tracking, let roi = state.roi { frame.info["roi"] = HandheldCoordinates.roi(roi) }
+            return
+        }
 
         var box: CGRect?
         do {
             try handler.perform([request], on: pb, orientation: .up)
             if let observation = request.results?.first as? VNDetectedObjectObservation {
                 request.inputObservation = observation
-                if observation.confidence >= Limits.minConfidence { box = Self.flipY(observation.boundingBox) }
+                if observation.confidence >= Limits.minConfidence { box = HandheldCoordinates.visionBoxToNative(observation.boundingBox) }
             }
         } catch {
-            // The tracker gave up (e.g. its box left the image): restart it from the last box.
-            if let last = state.roi { startTracker(last, time: t, keepLost: true) }
+            // A failed track is a loss. No automatic re-acquisition from the last box.
         }
 
         guard let b = box, b.width > 0.01, b.height > 0.01, b.midX > 0, b.midX < 1, b.midY > 0, b.midY < 1 else {
+            lostAt = lastSeen ?? t
             state.tracking = false
-            state.lostSeconds = lastSeen.map { max(0, t - $0) } ?? 0
+            state.lostSeconds = max(0, t - (lostAt ?? t))
             state.blurry = false
             state.tooFast = false
             lastCentre = nil
@@ -127,7 +144,7 @@ final class HandheldFeedback {
         state.lostSeconds = 0
         state.inFrame = b.minX >= m && b.minY >= m && b.maxX <= 1 - m && b.maxY <= 1 - m
         lastSeen = t
-        frame.info["roi"] = [Double(roi.minX), Double(roi.minY), Double(roi.maxX), Double(roi.maxY)]
+        frame.info["roi"] = HandheldCoordinates.roi(roi)
         measure(pb, box: roi, time: t, depth: frame.depth, depthSize: frame.depthSize)
     }
 
@@ -154,6 +171,7 @@ final class HandheldFeedback {
             state.blurry = settled && luma.sharpness < Limits.blurRatio * (best?.value ?? 0)
         }
         state.tooFast = tooFast
+        state.distance = nil
         if let depth, let size = depthSize {
             state.distance = Self.medianDepth(depth, width: size.0, height: size.1, box: box)
         }
@@ -161,35 +179,13 @@ final class HandheldFeedback {
 
     // MARK: - Seed + tracker
 
-    private func startSeed(_ point: CGPoint, pixelBuffer: CVPixelBuffer, time: Double) {
-        pendingSeed = nil
-        seeding = true
-        let completion = seedCompletion
-        seedCompletion = nil
-        // Segment a copy so the camera's buffer isn't held for the ~0.2 s the request takes.
-        let copy = LabCaptureSource.deepCopy(pixelBuffer)
-        let aspect = Double(CVPixelBufferGetWidth(pixelBuffer)) / Double(max(CVPixelBufferGetHeight(pixelBuffer), 1))
-        let segmenter = self.segmenter
-        let queue = self.queue
-        seedQueue.async { [weak self] in
-            let found = copy.flatMap { HandheldFeedback.instanceBox(segmenter, $0, at: point) }
-            let box = found ?? HandheldFeedback.fallbackBox(at: point, aspect: aspect)
-            queue.async {
-                guard let self else { return }
-                self.seeding = false
-                guard self.pendingSeed == nil else { return }  // tapped again meanwhile: that tap wins
-                self.startTracker(box, time: time, keepLost: false)
-                completion?(box)
-            }
-        }
-    }
-
     private func startTracker(_ box: CGRect, time: Double, keepLost: Bool) {
-        let r = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: Self.flipY(box)))
+        let r = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: HandheldCoordinates.nativeBoxToVision(box)))
         r.trackingLevel = .accurate
         request = r
         handler = VNSequenceRequestHandler()
         if !keepLost {
+            lostAt = nil
             lastSeen = time
             trackingSince = time
             lastCentre = nil
@@ -199,27 +195,53 @@ final class HandheldFeedback {
         }
     }
 
-    /// The foreground instance (Vision, rear-camera orientation) under the tap, as a native box.
-    private static func instanceBox(_ segmenter: ObjectSegmenter, _ pb: CVPixelBuffer, at p: CGPoint) -> CGRect? {
-        guard let result = try? segmenter.analyze(pixelBuffer: pb, classify: false) else { return nil }
-        // ObjectSegmenter works in the portrait image (sensor rotated 90° clockwise).
-        let id = result.instanceID(at: HandheldGeometry.portraitPoint(fromNative: p))
-        guard id != 0, let instance = result.instances.first(where: { $0.index == id }) else { return nil }
-        let box = HandheldGeometry.nativeRect(fromPortrait: instance.boundingBox)
-        // A box covering most of the view is the table or the background, not the object.
+    /// VNGenerateForegroundInstanceMaskRequest runs on the native image (.up). Its instance
+    /// mask is a raster with top-left rows; use the tapped label's full pixel-edge bounds.
+    private static func instanceBox(_ pb: CVPixelBuffer, at p: CGPoint) -> CGRect? {
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cvPixelBuffer: pb, orientation: .up)
+        guard (try? handler.perform([request])) != nil, let result = request.results?.first else { return nil }
+        let mask = result.instanceMask
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(mask) else { return nil }
+        let w = CVPixelBufferGetWidth(mask), h = CVPixelBufferGetHeight(mask)
+        let row = CVPixelBufferGetBytesPerRow(mask)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        let x = min(w - 1, max(0, Int(p.x * CGFloat(w))))
+        let y = min(h - 1, max(0, Int(p.y * CGFloat(h))))
+        let label = bytes[y * row + x]
+        guard label != 0 else { return nil }
+        var x0 = w, y0 = h, x1 = 0, y1 = 0
+        for yy in 0..<h {
+            for xx in 0..<w where bytes[yy * row + xx] == label {
+                x0 = min(x0, xx); x1 = max(x1, xx + 1)
+                y0 = min(y0, yy); y1 = max(y1, yy + 1)
+            }
+        }
+        let box = CGRect(x: Double(x0) / Double(w), y: Double(y0) / Double(h),
+                         width: Double(x1 - x0) / Double(w), height: Double(y1 - y0) / Double(h))
         return box.width * box.height < 0.6 ? box : nil
     }
 
-    private static func fallbackBox(at p: CGPoint, aspect: Double) -> CGRect {
-        let h = 0.3, w = 0.3 / max(aspect, 0.1)
-        let x = min(max(Double(p.x) - w / 2, 0), 1 - w)
-        let y = min(max(Double(p.y) - h / 2, 0), 1 - h)
-        return CGRect(x: x, y: y, width: w, height: h)
-    }
-
-    /// Vision boxes have their origin bottom-left; ours top-left (the flip is its own inverse).
-    private static func flipY(_ r: CGRect) -> CGRect {
-        CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height)
+    /// Approximate 10 cm square projected with the tapped depth and native RGB focal length.
+    /// When depth/K is unavailable use 30 cm and a conservative field-of-view estimate.
+    private static func fallbackBox(at p: CGPoint, frame: LabSeedFrame) -> CGRect {
+        let small = CGRect(x: max(0, p.x - 0.03), y: max(0, p.y - 0.03), width: 0.06, height: 0.06)
+        let distance: Double
+        if let depth = frame.depth, let size = frame.depthSize {
+            distance = medianDepth(depth, width: size.0, height: size.1, box: small) ?? 0.3
+        } else { distance = 0.3 }
+        let width = Double(CVPixelBufferGetWidth(frame.pixelBuffer))
+        let height = Double(CVPixelBufferGetHeight(frame.pixelBuffer))
+        let k = frame.info["K"] as? [Float]
+        let ref = frame.info["K_ref"] as? [Int]
+        let fx = k.flatMap { $0.count == 9 ? Double($0[0]) : nil } ?? width
+        let referenceWidth = Double(ref?.first ?? Int(width))
+        let sidePixels = min(height * 0.6, max(height * 0.08, 0.1 / max(distance, 0.05) * fx * width / referenceWidth))
+        let bw = sidePixels / width, bh = sidePixels / height
+        return CGRect(x: min(max(Double(p.x) - bw / 2, 0), 1 - bw),
+                      y: min(max(Double(p.y) - bh / 2, 0), 1 - bh), width: bw, height: bh)
     }
 
     // MARK: - Measurements
@@ -329,28 +351,5 @@ final class HandheldFeedback {
         guard values.count >= 10 else { return nil }
         values.sort()
         return Double(values[values.count / 2])
-    }
-}
-
-/// Conversions between the portrait preview (the native rear image shown with orientation
-/// `.right`, i.e. rotated 90° clockwise) and the native landscape image. All normalised 0...1,
-/// origin top-left, y down (corner convention: 0..1 spans the whole image).
-/// Portrait (u, v) shows native (x, y) = (v, 1 - u); the phone's bottom edge (gravity when
-/// upright) is native +x, matching bundle.py's R_CAM_FROM_DEVICE["back"].
-enum HandheldGeometry {
-    static func nativePoint(fromPortrait p: CGPoint) -> CGPoint {
-        CGPoint(x: p.y, y: 1 - p.x)
-    }
-
-    static func portraitPoint(fromNative p: CGPoint) -> CGPoint {
-        CGPoint(x: 1 - p.y, y: p.x)
-    }
-
-    static func nativeRect(fromPortrait r: CGRect) -> CGRect {
-        CGRect(x: r.minY, y: 1 - r.maxX, width: r.height, height: r.width)
-    }
-
-    static func portraitRect(fromNative r: CGRect) -> CGRect {
-        CGRect(x: 1 - r.maxY, y: r.minX, width: r.height, height: r.width)
     }
 }

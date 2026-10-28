@@ -49,10 +49,7 @@ final class LabStore {
             // Recovery: a recording that was still "recording" when the app died is kept as
             // interrupted (everything up to its last checkpoint is readable on the PC).
             if manifest["status"] as? String == "recording", folder.standardizedFileURL != activeFolder?.standardizedFileURL {
-                manifest["status"] = "interrupted"
-                if let out = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]) {
-                    try? out.write(to: manifestURL, options: .atomic)
-                }
+                manifest = HandheldFiles.recover(folder) ?? manifest
             }
             list.append(LabRecording(url: folder, manifest: manifest, sizeBytes: Self.size(of: folder)))
         }

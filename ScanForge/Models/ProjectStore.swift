@@ -6,6 +6,8 @@ import Observation
 final class ProjectStore {
     private(set) var projects: [ScanProject] = []
     var lastError: String?
+    /// Never recover the recording the current foreground capture owns.
+    var activeHandheldProjectID: UUID?
 
     private let rootURL: URL
 
@@ -43,6 +45,25 @@ final class ProjectStore {
                 let usdz = ProjectPaths(root: folder).usdz
                 project.status = FileManager.default.fileExists(atPath: usdz.path) ? .ready : .captured
             }
+            if project.captureMode == .handheld, project.id != activeHandheldProjectID {
+                let paths = ProjectPaths(root: folder)
+                let recordings = (try? fm.contentsOfDirectory(at: paths.handheld, includingPropertiesForKeys: nil)) ?? []
+                for recording in recordings where recording.pathExtension != "zip" {
+                    _ = HandheldFiles.recover(recording)
+                }
+                if var info = project.handheld {
+                    let recording = paths.handheldBundle(info.bundleFolder)
+                    if let m = HandheldFiles.manifest(recording) {
+                        HandheldFiles.update(&info, from: m, folder: recording)
+                    } else if info.bundleState == .recording {
+                        info.bundleState = .interrupted
+                        info.stopReason = "interrupted"
+                    }
+                    project.handheld = info
+                    if project.status == .new { project.status = .captured }
+                    do { try save(project) } catch { lastError = error.localizedDescription }
+                }
+            }
             loaded.append(project)
         }
         projects = loaded.sorted { $0.createdAt > $1.createdAt }
@@ -53,7 +74,7 @@ final class ProjectStore {
     func create(_ project: ScanProject) throws {
         let p = paths(for: project)
         let fm = FileManager.default
-        for dir in [p.root, p.images, p.checkpoint, p.model, p.exports] {
+        for dir in [p.root, p.images, p.checkpoint, p.model, p.exports, p.handheld] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         try save(project)

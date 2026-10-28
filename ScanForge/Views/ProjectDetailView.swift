@@ -27,7 +27,8 @@ struct ProjectDetailView: View {
     var body: some View {
         Group {
             if let project = store.project(id: projectID) {
-                content(project)
+                if project.captureMode == .handheld { handheldContent(project) }
+                else { content(project) }
             } else {
                 ContentUnavailableView("Scan deleted", systemImage: "trash")
             }
@@ -189,6 +190,21 @@ struct ProjectDetailView: View {
             Button(paths.capturedImages().isEmpty ? "Start" : "Re-scan", role: paths.capturedImages().isEmpty ? nil : .destructive) {
                 onRescan(project)
             }
+        }
+    }
+
+    private func handheldContent(_ project: ScanProject) -> some View {
+        List {
+            Section { HandheldProjectActions(projectID: project.id) }
+            if let error = project.errorMessage { Section { Text(error).foregroundStyle(.orange) } }
+            Section {
+                Button("Retake") { onRescan(project) }
+                Button("Delete scan", role: .destructive) { confirmDelete = true }
+            }
+        }
+        .navigationTitle(project.name)
+        .confirmationDialog("Delete this scan, all its recordings and upload archives?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { store.delete(project); dismiss() }
         }
     }
 

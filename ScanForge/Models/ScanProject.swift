@@ -150,6 +150,7 @@ struct HandheldInfo: Codable, Hashable {
 /// A resumable upload (same protocol as the web app): the job and file the server knows, the
 /// archive's fingerprint and how far the upload got.
 struct HandheldUploadState: Codable, Hashable, Sendable {
+    var serverURL: URL?
     var jobID: String?
     var fileID: String?
     var fingerprint: String?
@@ -158,10 +159,11 @@ struct HandheldUploadState: Codable, Hashable, Sendable {
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case jobID, fileID, fingerprint, bytesSent, size }
+    enum CodingKeys: String, CodingKey { case serverURL, jobID, fileID, fingerprint, bytesSent, size }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverURL = try c.decodeIfPresent(URL.self, forKey: .serverURL)
         jobID = try? c.decodeIfPresent(String.self, forKey: .jobID)
         fileID = try? c.decodeIfPresent(String.self, forKey: .fileID)
         fingerprint = try? c.decodeIfPresent(String.self, forKey: .fingerprint)
@@ -188,7 +190,7 @@ struct ProjectPaths {
     var handheld: URL { root.appendingPathComponent("Handheld", isDirectory: true) }
 
     func handheldBundle(_ folder: String) -> URL { handheld.appendingPathComponent(folder, isDirectory: true) }
-    /// The zip that is uploaded; kept until the upload finished so a resumed upload sends the same bytes.
+    /// Kept after upload too, until the user deletes the project; resumes send identical bytes.
     func handheldArchive(_ folder: String) -> URL { handheld.appendingPathComponent(folder + ".zip") }
 
     /// HEIC images written by ObjectCaptureSession, sorted by name (capture order).

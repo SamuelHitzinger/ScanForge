@@ -32,6 +32,7 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         NSCameraUsageDescription: ScanForge uses the camera and LiDAR to capture the object you want to turn into a 3D model.
+        NSMotionUsageDescription: ScanForge records device motion and gravity to help orient your scan.
         NSMicrophoneUsageDescription: ScanForge listens to your spoken prompt (e.g. "the mug") to pick the object to scan.
         NSSpeechRecognitionUsageDescription: Your spoken prompt is transcribed on-device to pick the object to scan.
         NSPhotoLibraryAddUsageDescription: ScanForge can save renders of your models to Photos.

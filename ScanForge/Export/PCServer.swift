@@ -122,6 +122,92 @@ final class PCServerClient {
         return (jobID, web.url ?? config.baseURL)
     }
 
+    /// Foreground handheld upload. The awaited throwing callback durably saves identity
+    /// before any bytes are sent. Re-registration is authoritative for the received offset.
+    func sendHandheld(zip: URL, name: String, prompt: String?, resume: HandheldUploadState,
+                      persist: @escaping @MainActor (HandheldUploadState) throws -> Void) async throws -> (String, URL) {
+        let attributes = try FileManager.default.attributesOfItem(atPath: zip.path)
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        guard size > 0 else { throw PCServerError.badResponse }
+        let fingerprint = try Self.fingerprint(of: zip, size: size)
+        var state = resume
+        // Never use an old server file ID for different bytes.
+        if state.fingerprint != nil && state.fingerprint != fingerprint { state = HandheldUploadState() }
+        if let server = state.serverURL, server != config.baseURL { state = HandheldUploadState() }
+        state.serverURL = config.baseURL
+        state.fingerprint = fingerprint
+        state.size = Int64(size)
+        if state.jobID == nil {
+            let job = try await json("POST", "/api/jobs", body: ["name": name, "input_type": "handheld",
+                                                                 "prompt": prompt ?? "", "auto_confirm": false])
+            guard let id = job["id"] as? String else { throw PCServerError.badResponse }
+            state.jobID = id
+            try await persist(state)
+        }
+        guard let jobID = state.jobID else { throw PCServerError.badResponse }
+        guard let resultURL = URL(string: "/job/\(jobID)", relativeTo: config.baseURL)?.absoluteURL else { throw PCServerError.badResponse }
+        // /start may have succeeded before the app lost its response. The server no longer
+        // accepts registration after that; recover the existing job instead of duplicating it.
+        let job = try await json("GET", "/api/jobs/\(jobID)")
+        if let status = job["status"] as? String, status != "uploading" {
+            if state.fileID != nil && state.bytesSent == state.size {
+                return (jobID, resultURL)
+            }
+            throw PCServerError.http(409, "This upload's job is no longer accepting files. Open the PC job to inspect it.")
+        }
+        let registration: [String: Any] = ["name": zip.lastPathComponent, "size": size, "fingerprint": fingerprint]
+        let reg = try await json("POST", "/api/jobs/\(jobID)/files", body: registration)
+        guard let fileID = reg["file_id"] as? String, let received = reg["received"] as? Int,
+              received >= 0, received <= size else { throw PCServerError.badResponse }
+        state.fileID = fileID
+        state.bytesSent = Int64(received)
+        try await persist(state) // MUST finish before the first PUT (including after relaunch).
+        let handle = try FileHandle(forReadingFrom: zip)
+        defer { try? handle.close() }
+        var offset = received
+        var retries = 0
+        while offset < size {
+            try Task.checkCancellation()
+            try handle.seek(toOffset: UInt64(offset))
+            let chunk = try handle.read(upToCount: min(chunkSize, size - offset)) ?? Data()
+            guard !chunk.isEmpty else { throw PCServerError.badResponse }
+            let digest = SHA256.hash(data: chunk).map { String(format: "%02x", $0) }.joined()
+            do {
+                let response = try await raw("PUT", "/api/jobs/\(jobID)/files/\(fileID)?offset=\(offset)", body: chunk,
+                                             headers: ["X-Chunk-SHA256": digest, "Content-Type": "application/octet-stream"])
+                guard let next = response["received"] as? Int, next > offset, next <= size else { throw PCServerError.badResponse }
+                offset = next
+                retries = 0
+            } catch {
+                try Task.checkCancellation()
+                retries += 1
+                guard retries <= 6 else { throw error }
+                try await Task.sleep(nanoseconds: UInt64(min(16, pow(2.0, Double(retries))) * 1_000_000_000))
+                // A request can reach the PC even when its response is lost. Ask before retrying.
+                let reg = try await json("POST", "/api/jobs/\(jobID)/files", body: registration)
+                guard reg["file_id"] as? String == fileID, let next = reg["received"] as? Int,
+                      next >= 0, next <= size else { throw PCServerError.badResponse }
+                offset = next
+            }
+            state.bytesSent = Int64(offset)
+            try await persist(state)
+        }
+        try Task.checkCancellation()
+        _ = try await json("POST", "/api/jobs/\(jobID)/files/\(fileID)/complete")
+        try Task.checkCancellation()
+        _ = try await json("POST", "/api/jobs/\(jobID)/start")
+        return (jobID, resultURL) // Persist a plain result URL, never the pairing secret.
+    }
+
+    /// Safari has its own cookie jar. Add pairing only at open time, for this PC's origin.
+    func pairedResultURL(_ result: URL) -> URL {
+        guard result.host == config.baseURL.host, result.port == config.baseURL.port,
+              result.scheme == config.baseURL.scheme,
+              var components = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false) else { return result }
+        components.fragment = "pair=\(config.token)&next=\(result.path)"
+        return components.url ?? result
+    }
+
     // MARK: - HTTP
 
     private func json(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> [String: Any] {

@@ -29,14 +29,14 @@ enum HandheldSensor: String, CaseIterable, Identifiable {
 /// Fixed numbers of the handheld flow (HANDHELD-PLAN §7).
 enum HandheldConfig {
     /// The user has this long to tap the object (the recording is already running: the tapped
-    /// preview frame must be part of it). Unused recordings are discarded.
+    /// preview frame must be part of it). Unselected recordings require a retake.
     static let tapTimeout = 30.0
     static let countdown = 3
     static let uprightSeconds = 2.0
     static let scanSeconds = 60.0
     static let lostStopSeconds = 5.0
     /// Upper bound of one recording, for the storage check.
-    static var maxRecordingSeconds: Double { tapTimeout + Double(countdown) + uprightSeconds + scanSeconds }
+    static var maxRecordingSeconds: Double { tapTimeout + 10 + Double(countdown) + uprightSeconds + scanSeconds }
     /// Stop (and keep the data) when free space falls below this while recording.
     static let minFreeWhileRecording: Int64 = 300_000_000
     /// Distance advice (m): the main camera can't focus much closer than ~20 cm; 25–40 cm works.
@@ -55,7 +55,7 @@ enum HandheldConfig {
         var pool = formats.filter { $0.fps >= 30 }
         if arkit {
             let wide = pool.filter { $0.arFormat?.captureDeviceType == .builtInWideAngleCamera }
-            if !wide.isEmpty { pool = wide }
+            pool = wide
             let at30 = pool.filter { Int($0.fps.rounded()) == 30 }
             if !at30.isEmpty { pool = at30 }
         } else {
@@ -69,7 +69,7 @@ enum HandheldConfig {
         let fourThree = pool.filter { $0.width * 3 == $0.height * 4 && $0.width <= 1920 }
         return fourThree.max { $0.width * $0.height < $1.width * $1.height }
             ?? pool.max { $0.width * $0.height < $1.width * $1.height }
-            ?? formats.first
+            ?? (arkit ? nil : formats.first)
     }
 
     /// Frame rate the source records at (AVFoundation is capped at 30; ARKit runs at its format's rate).
@@ -89,7 +89,7 @@ enum HandheldConfig {
 
         var manifest: [String: Any] {
             ["bytes_per_s_raw_depth": depthRaw, "bytes_per_s_video": video, "bytes_per_s_raw_confidence": confidenceRaw,
-             "seconds_max": Int(HandheldConfig.scanSeconds)]
+             "seconds_max": Int(HandheldConfig.scanSeconds), "recording_seconds_max": Int(HandheldConfig.maxRecordingSeconds)]
         }
     }
 
@@ -125,9 +125,12 @@ enum HandheldFiles {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    private static func writeManifest(_ manifest: [String: Any], to folder: URL) {
-        guard let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]) else { return }
-        try? data.write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+    private static func writeManifest(_ manifest: [String: Any], to folder: URL) -> Bool {
+        do {
+            let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+            return true
+        } catch { return false }
     }
 
     /// Recovery (plan §7): a recording that was still "recording" when the app died is closed
@@ -136,16 +139,45 @@ enum HandheldFiles {
     static func recover(_ folder: URL) -> [String: Any]? {
         guard var m = manifest(folder) else { return nil }
         guard m["status"] as? String == "recording" else { return m }
+        // Legacy Lab readers do not apply a metadata-prefix limit while parsing JSONL.
+        // Trim only uncommitted tails; the bytes covered by each checkpoint hash stay intact.
+        if m["capture_mode"] as? String != "handheld", let metadata = m["metadata"] as? [String: Any] {
+            for name in ["frames.jsonl", "motion.jsonl"] {
+                if let entry = metadata[name] as? [String: Any], let bytes = entry["bytes"] as? Int, bytes >= 0 {
+                    do {
+                        let handle = try FileHandle(forWritingTo: folder.appendingPathComponent(name))
+                        defer { try? handle.close() }
+                        let length = try handle.seekToEnd()
+                        if length > UInt64(bytes) { try handle.truncate(atOffset: UInt64(bytes)) }
+                    } catch { return nil }
+                }
+            }
+        }
         m["status"] = "interrupted"
         m["stop_reason"] = "interrupted"
-        if var phases = m["phases"] as? [[String: Any]], var last = phases.last,
-           last["t1"] == nil || last["t1"] is NSNull, let t = lastFrameTime(folder) {
-            last["t1"] = t
-            phases[phases.count - 1] = last
-            m["phases"] = phases
+        let rows = committedFrames(folder, manifest: m)
+        var stats = m["stats"] as? [String: Any] ?? [:]
+        stats["frames"] = rows.count
+        stats["rgb_frames"] = rows.filter { $0["seg"] != nil }.count
+        stats["depth_frames"] = rows.filter { $0["chunk"] != nil }.count
+        let first = rows.first.flatMap { ($0["t_rgb"] ?? $0["t_depth"]) as? Double } ?? 0
+        let last = rows.last.flatMap { ($0["t_rgb"] ?? $0["t_depth"]) as? Double } ?? first
+        stats["duration_s"] = max(0, last - first)
+        m["stats"] = stats
+        if let seed = m["seed"] as? [String: Any], let id = seed["frame_id"] as? Int,
+           !rows.contains(where: { $0["id"] as? Int == id && $0["seg"] != nil }) {
+            m.removeValue(forKey: "seed")
         }
-        writeManifest(m, to: folder)
-        return m
+        if let t = rows.last.flatMap({ ($0["t_rgb"] ?? $0["t_depth"]) as? Double }),
+           let phases = m["phases"] as? [[String: Any]] {
+            m["phases"] = phases.compactMap { phase -> [String: Any]? in
+                guard let start = phase["t0"] as? Double, start <= t else { return nil }
+                var phase = phase
+                phase["t1"] = min(phase["t1"] as? Double ?? t, t)
+                return phase
+            }
+        }
+        return writeManifest(m, to: folder) ? m : nil
     }
 
     /// The scan phase started, i.e. the recording is worth keeping.
@@ -168,15 +200,26 @@ enum HandheldFiles {
         info.sizeBytes = size(of: folder)
     }
 
-    private static func lastFrameTime(_ folder: URL) -> Double? {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent("frames.jsonl")) else { return nil }
-        for line in data.split(separator: 0x0A).reversed() {
-            if let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-               let t = (row["t_rgb"] ?? row["t_depth"]) as? Double {
-                return t
+    static func committedFrames(_ folder: URL, manifest: [String: Any]) -> [[String: Any]] {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("frames.jsonl")) else { return [] }
+        let sums = (manifest["metadata"] ?? manifest["checksums"]) as? [String: Any]
+        let prefix = sums?["frames.jsonl"] as? [String: Any]
+        let count = prefix?["bytes"] as? Int ?? data.count
+        let segments = Set(((manifest["video_segments"] as? [[String: Any]]) ?? []).compactMap { $0["index"] as? Int })
+        let chunks = Set(((manifest["depth_chunks"] as? [[String: Any]]) ?? []).compactMap { $0["index"] as? Int })
+        return data.prefix(max(0, count)).split(separator: 0x0A).compactMap { line in
+            guard var row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { return nil }
+            if let seg = row["seg"] as? Int, !segments.contains(seg) {
+                for key in ["seg", "seg_frame", "t_rgb"] { row.removeValue(forKey: key) }
+                row["rgb_dropped"] = true
             }
+            if let chunk = row["chunk"] as? Int, !chunks.contains(chunk) {
+                for key in ["chunk", "chunk_frame", "t_depth"] { row.removeValue(forKey: key) }
+                row["depth_missing"] = true
+            }
+            guard row["seg"] != nil || row["chunk"] != nil else { return nil }
+            return row
         }
-        return nil
     }
 
     static func size(of folder: URL) -> Int64 {
@@ -215,6 +258,7 @@ enum HandheldFiles {
                 moveError = error
             }
         }
-        if let error = coordinatorError ?? moveError { throw error }
+        if let error = coordinatorError { throw error }
+        if let error = moveError { throw error }
     }
 }

@@ -92,6 +92,7 @@ final class LabRecorderModel {
 
     private(set) var live = LabLive()
     private(set) var isRecording = false
+    private(set) var hasSeed = false
     private(set) var countdown: Int?
     private(set) var cameraStatus = ""
     private(set) var message: String?
@@ -242,6 +243,9 @@ final class LabRecorderModel {
         var manifest: [String: Any] = [
             "format": "scanforge-rgbd",
             "version": 1,
+            "capture_mode": "lab",
+            "orientation": ["sensor": "landscape_native", "mirrored": false, "interface": "portrait",
+                            "camera_position": mode.isFront ? "front" : "back"],
             "mode": mode.rawValue,
             "created": ISO8601DateFormatter().string(from: Date()),
             "device": LabCapabilities.deviceInfo(),
@@ -264,6 +268,7 @@ final class LabRecorderModel {
             store.activeFolder = folder
             source.beginRecording(writer)
             isRecording = true
+            hasSeed = false
             UIApplication.shared.isIdleTimerDisabled = true
             let limit = maxSeconds
             stopTask = Task { [weak self] in
@@ -274,6 +279,13 @@ final class LabRecorderModel {
         } catch {
             self.error = "Couldn't start recording: \(error.localizedDescription)"
         }
+    }
+
+    func selectSeed(point: CGPoint, frame: LabSeedFrame) {
+        guard isRecording, !hasSeed, let source else { return }
+        hasSeed = true
+        source.selectSeed(frame, point: point, prompt: note) {}
+        message = "Object selected on recorded frame \(frame.id)."
     }
 
     func stop(status: String = "complete") {
@@ -363,13 +375,8 @@ struct LabRecordView: View {
     private var preview: some View {
         let orientation: Image.Orientation = model.mode.isFront ? .leftMirrored : .right
         return HStack(spacing: 4) {
-            Group {
-                if let rgb = model.live.rgb {
-                    Image(decorative: rgb, scale: 1, orientation: orientation).resizable().scaledToFit()
-                } else {
-                    Color.black.overlay(ProgressView().tint(.white))
-                }
-            }
+            HandheldPreview(live: model.live, front: model.mode.isFront, aspectFill: false,
+                            onSelect: { point, frame in model.selectSeed(point: point, frame: frame) })
             Group {
                 if let depth = model.live.depth {
                     Image(decorative: depth, scale: 1, orientation: orientation).resizable().interpolation(.none).scaledToFit()
@@ -450,6 +457,8 @@ struct LabRecordView: View {
     private var recordingSection: some View {
         Section {
             stats
+            Text(model.hasSeed ? "Identity seed saved." : "Optional: tap an object in the colour preview to save its identity seed.")
+                .font(.caption).foregroundStyle(.secondary)
             Text(String(format: "%.1f s of %d s · %d frames · depth %@", model.live.seconds, model.maxSeconds, model.live.frames,
                         ByteCountFormatter.string(fromByteCount: model.live.depthBytes, countStyle: .file)))
                 .monospacedDigit()
