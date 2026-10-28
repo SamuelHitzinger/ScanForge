@@ -1,0 +1,199 @@
+{
+ "scenario": "same_depth_distractor",
+ "object": "keyed_box_0",
+ "units": "m",
+ "labels": {
+  "0": "background",
+  "1": "target",
+  "2": "hand",
+  "3": "distractor",
+  "4": "occluder",
+  "5": "table"
+ },
+ "calibration_frames": [
+  5,
+  7,
+  9,
+  11,
+  13
+ ],
+ "eval_frames": [
+  6,
+  8,
+  10,
+  12,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34
+ ],
+ "events": [
+  {
+   "name": "same_depth_distractor",
+   "frames": [
+    14,
+    25
+   ],
+   "calibration_frames": [
+    5,
+    7,
+    9,
+    11,
+    13
+   ],
+   "observability": "connectable"
+  }
+ ],
+ "up_O": [
+  0.0,
+  0.0,
+  1.0
+ ],
+ "connectable": true,
+ "observability": "connectable",
+ "split": "dev",
+ "variant": 0,
+ "variant_factors": {
+  "object": [
+   0.045,
+   0.03,
+   0.06
+  ],
+  "material": {
+   "seed": 7,
+   "palette": 0
+  },
+  "distractor": {
+   "seed": 8,
+   "yaw": 35
+  },
+  "motion": {
+   "azimuth_amplitude_deg": 0
+  },
+  "lighting": [
+   {
+    "direction": [
+     -0.3980148760839957,
+     -0.5970223141259935,
+     0.6965260331469924
+    ],
+    "intensity": 0.6
+   },
+   {
+    "direction": [
+     0.7171371656006361,
+     0.35856858280031806,
+     0.5976143046671968
+    ],
+    "intensity": 0.3
+   }
+  ]
+ },
+ "grips": [
+  {
+   "grip": 0,
+   "hand": "hand0",
+   "name": "below",
+   "frames": [
+    0,
+    34
+   ],
+   "T_OH": [
+    1.0,
+    0.0,
+    0.0,
+    -0.0,
+    0.0,
+    1.0,
+    0.0,
+    -0.0,
+    0.0,
+    0.0,
+    1.0,
+    -0.06,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  }
+ ],
+ "hand_poses": "hand_poses.json",
+ "rgb_size": [
+  640,
+  480
+ ],
+ "depth_size": [
+  160,
+  120
+ ],
+ "K": [
+  502.2993846775969,
+  0.0,
+  319.5,
+  0.0,
+  502.2993846775969,
+  239.5,
+  0.0,
+  0.0,
+  1.0
+ ],
+ "camera_position": "back",
+ "mirrored": false,
+ "seed": {
+  "frame_id": 1,
+  "x": 0.463281,
+  "y": 0.496875,
+  "t": 1000.1,
+  "space": "native_norm",
+  "image_revision": "native-v1",
+  "prompt": null,
+  "roi": [
+   0.33438,
+   0.31667,
+   0.67812,
+   0.68542
+  ]
+ },
+ "phases": [
+  {
+   "name": "settle",
+   "t0": 999.95,
+   "t1": 1000.15
+  },
+  {
+   "name": "upright",
+   "t0": 1000.15,
+   "t1": 1000.45
+  },
+  {
+   "name": "scan",
+   "t0": 1000.45,
+   "t1": 1003.45
+  }
+ ],
+ "frames": 35,
+ "recording": "../recording",
+ "noise": null,
+ "noise_seed": 0,
+ "drop_depth_every": 0,
+ "gap_s": null,
+ "generator": "scanforge synthetic.py (CPU procedural ray casting)"
+}

@@ -1,0 +1,194 @@
+{
+  "revision": "17c41adfb1a190ca",
+  "revision_path": "C:\\Users\\samue\\AppData\\Local\\Temp\\scanforge-bundlesdf-scene-3\\job\\poses\\bundlesdf\\17c41adfb1a190ca",
+  "valid_frame_ids": [
+    0,
+    8,
+    12,
+    16,
+    18,
+    22,
+    24,
+    28,
+    30,
+    34
+  ],
+  "total_frames": 35,
+  "units": "m",
+  "scale_status": "metric",
+  "export_scale_status": "unscaled",
+  "geometry": [
+    {
+      "component": 0,
+      "path": "C:\\Users\\samue\\AppData\\Local\\Temp\\scanforge-bundlesdf-scene-3\\job\\poses\\bundlesdf\\17c41adfb1a190ca\\geometry\\component_0.ply",
+      "vertices": 33735,
+      "faces": 67516,
+      "units": "m"
+    }
+  ],
+  "metrics": {
+    "smoke": {
+      "component": 0,
+      "gt_units": "m",
+      "alignment": {
+        "scale": 1.0,
+        "R": [
+          [
+            0.002712507714487218,
+            -0.2596894700776846,
+            -0.9656883666238656
+          ],
+          [
+            -0.9999956892224268,
+            0.0003812285194448297,
+            -0.002911391656805986
+          ],
+          [
+            0.0011242057027976067,
+            0.9656921009284409,
+            -0.2596873165288414
+          ]
+        ],
+        "t": [
+          -0.00013937647609150685,
+          0.00026410758421541863,
+          0.03629343084987757
+        ],
+        "method": "rotations (calibration centres collinear)",
+        "with_scale": false,
+        "gt_units_per_est_unit": 1.0,
+        "calib_frames": 2,
+        "calib_requested": 7,
+        "residual": {
+          "rot_deg": {
+            "median": 0.08807514457907958,
+            "mean": 0.08807514457907958,
+            "p90": 0.08807514457908222,
+            "p99": 0.0880751445790828,
+            "max": 0.08807514457908287
+          },
+          "trans_mm": {
+            "median": 0.24782729357196795,
+            "mean": 0.24782729357196795,
+            "p90": 0.24856237506499673,
+            "p99": 0.24872776840092822,
+            "max": 0.24874614543825393
+          }
+        }
+      },
+      "frames": [
+        {
+          "id": 1,
+          "registered": false
+        },
+        {
+          "id": 2,
+          "registered": false
+        },
+        {
+          "id": 4,
+          "registered": false
+        },
+        {
+          "id": 6,
+          "registered": false
+        },
+        {
+          "id": 10,
+          "registered": false
+        },
+        {
+          "id": 12,
+          "registered": true,
+          "rot_deg": 0.6608091408034323,
+          "trans_mm": 1.8286272632737457,
+          "centre_mm": 1.226331467684648
+        },
+        {
+          "id": 16,
+          "registered": true,
+          "rot_deg": 0.6807622388809029,
+          "trans_mm": 2.1431114124784356,
+          "centre_mm": 1.5892345026619983
+        },
+        {
+          "id": 18,
+          "registered": true,
+          "rot_deg": 0.5505372902705578,
+          "trans_mm": 2.2438060042944783,
+          "centre_mm": 1.3682201674110512
+        },
+        {
+          "id": 22,
+          "registered": true,
+          "rot_deg": 0.8542440499232627,
+          "trans_mm": 2.365210753114078,
+          "centre_mm": 2.8074819480728674
+        },
+        {
+          "id": 24,
+          "registered": true,
+          "rot_deg": 0.8383063327956843,
+          "trans_mm": 2.3526347610157847,
+          "centre_mm": 2.7721003807661826
+        },
+        {
+          "id": 28,
+          "registered": true,
+          "rot_deg": 1.2026234617707912,
+          "trans_mm": 2.529996301627081,
+          "centre_mm": 4.4928614357692505
+        },
+        {
+          "id": 30,
+          "registered": true,
+          "rot_deg": 1.26056466332048,
+          "trans_mm": 2.4750884569349614,
+          "centre_mm": 4.901277138965319
+        },
+        {
+          "id": 34,
+          "registered": true,
+          "rot_deg": 1.5686296774480974,
+          "trans_mm": 2.4536477475232723,
+          "centre_mm": 6.861303979592887
+        }
+      ],
+      "summary": {
+        "eval_frames": 13,
+        "registered": 8,
+        "registration_share": 0.6153846153846154,
+        "rot_deg": {
+          "median": 0.8462751913594735,
+          "mean": 0.9520596069016509,
+          "p90": 1.352984167558765,
+          "p99": 1.5470651264591642,
+          "max": 1.5686296774480974
+        },
+        "trans_mm": {
+          "median": 2.3589227570649314,
+          "mean": 2.2990153375327296,
+          "p90": 2.4915608103425972,
+          "p99": 2.5261527524986325,
+          "max": 2.529996301627081
+        },
+        "centre_mm": {
+          "median": 2.7897911644195252,
+          "mean": 3.2523513776155255,
+          "p90": 5.489285191153589,
+          "p99": 6.724102100748957,
+          "max": 6.861303979592887
+        }
+      }
+    },
+    "generator": {
+      "status": "not evaluated",
+      "reason": "no calibration frame is registered in the component"
+    }
+  },
+  "sampled_board_memory_mib": {
+    "max": 15643,
+    "samples": 1023,
+    "scope": "Total board memory, includes desktop and other builders; approximately one-second sampling, not an isolated process peak"
+  }
+}
