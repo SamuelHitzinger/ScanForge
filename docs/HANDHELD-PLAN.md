@@ -539,3 +539,32 @@ dimensions and reports together.
   - separate tracking / pose / dense frame budgets;
   - stage provenance.
 - Implementation interfaces are pinned in `HANDHELD-IMPL.md`.
+- **Labels** (`labels.py`):
+  - Reference annotations may use id 255 ("not scored") for pixels a reviewer left
+    undecided. Synthetic ground truth never uses it.
+  - Widening the uncertain band and masking a region (e.g. the ArUco board) keep occluder
+    pixels as `occluder`. Both labels are excluded anyway, and `occluder` keeps the "something
+    is in front" information for stage 4b.
+  - The no-hand-seed band is two-sided: object pixels near the boundary and background
+    pixels next to the object.
+  - The contact band is the pixels within the band width of both object and occluder.
+  - An identity switch is when the largest non-target instance (hand, distractor, passing
+    occluder or table) holds more target-labelled pixels than the target and at least half
+    of them. A drift onto plain background counts as other leakage.
+- **Pose contract** (`poses/contract.py`, `metrics.py`):
+  - The COLMAP image id is the frame id + 1.
+  - A frame registered in several COLMAP models goes to the largest model; the others are
+    listed in its diagnostics.
+  - The importer requires one identical PINHOLE camera (intrinsics fixed in COLMAP).
+  - The E1 translation error is that of T_CO (object origin in the camera). Camera-centre
+    error is reported as well.
+  - Alignment uses Umeyama on camera centres, with a rotation-averaging fallback when the
+    centres are collinear. Calibration and evaluation frames must not overlap.
+  - Loop consistency compares relative motions with an independent reference.
+- **Runner / API:**
+  - Reopening a handheld review keeps later stages (it is not an edit). Clicks still reset
+    from `masks`.
+  - Edits that reset from `poses` or earlier also drop a manual scale or orientation, which
+    were measured in the old pose frame.
+  - Review clicks are merged per frame; too many points is a 400, not silent truncation.
+

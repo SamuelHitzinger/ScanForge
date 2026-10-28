@@ -194,7 +194,10 @@ output/                       exports + report.json
 (both-claimed, contact band and segmenter disagreement become UNCERTAIN), `pose_mask(labels,
 erode_px)`, `surface_validity(labels)`, `boundary_band(labels, k_px)` (pixels within k px of
 OCCLUDER/UNCERTAIN), `widen_uncertain(labels, px)` (no hand seed: wider band), `transform`
-helpers for resize/undistort, and `leakage(labels, gt)` metrics used by E2.
+helpers for resize/undistort, and `leakage(labels, gt)` metrics used by E2. As built:
+also `dense_validity`, `resize_conservative`, `remap`, `warp`, `support_ok` with
+`SIFT_SUPPORT_PER_SCALE` (≈10.61 px per unit keypoint scale), `clip_leakage`,
+`reference_from_labels`, `save_mask` (0/255 PNG for COLMAP and OpenMVS).
 
 ## 6. Pose contract (`poses/contract.py`, `poses/<backend>/poses.json`)
 ```jsonc
@@ -209,8 +212,9 @@ helpers for resize/undistort, and `leakage(labels, gt)` metrics used by E2.
 ```
 `PoseResult` dataclass with `read(path)`, `write(path)`, `validate()`, `component_frames(c)`,
 `to_colmap(component, out_dir)` (cameras/images/points3D txt; one PINHOLE camera) and
-`reprojection_check(points_O, frames)`: points reproject identically (≤1e-6 px) through the
-native T_CO and the exported COLMAP model (adapter test, plan §3).
+`reprojection_check(result, points_O, component, *, colmap_dir=None, tol_px=1e-6)`: points
+reproject identically through the native T_CO and the exported COLMAP model (adapter test,
+plan §3). `metrics.py`: `pose_errors`, `registration_share`, `loop_consistency`, Umeyama.
 
 ## 7. Handheld stage list (`handheld/stages.py`, run by `jobs.Worker`)
 | name | weight | label | function | edits reset from |
@@ -255,7 +259,8 @@ Stage functions take the static `pipeline.stages.Context`.
 "evidence": {"thresholds_version": "ev-1", "counts": {"observed": n, "weak": n, "inferred": n},
              "areas": {...}, "sidecar": "evidence.json", "mesh_sha256": ".."},
 "components": [...], "pose_backend": {...}, "identity_check": {...},
-"files": [..., "model_evidence.glb", "model.ply (with face 'evidence')", "evidence.json"]
+"files": [..., "model_evidence.glb", "model.ply (with face 'evidence')", "evidence.json"],
+"output_units_per_model_unit": .., "transform_model_to_output": [[4x4]]   // as in static; /scale and /orient need them
 ```
 
 ## 10. Phone (Swift, `ScanForge/Handheld/`)
