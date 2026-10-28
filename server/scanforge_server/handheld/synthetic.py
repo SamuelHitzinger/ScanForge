@@ -195,9 +195,11 @@ def _encode_segment(pngs: list[Path], times: list[float], fps: float, out: Path,
     listing = tmp / (out.stem + ".ffconcat")
     listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
     vf = ("hflip," if mirrored else "") + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
+    # The concat microsecond clock is for PTS, not encoder rate control. Without
+    # nominal fps, x265 budgets bits at 1,000,000 fps and destroys stereo texture.
     cmd = [ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing), "-vf", vf,
            "-fps_mode", "passthrough", "-an", "-c:v", "libx265", "-preset", "fast", "-tag:v", "hvc1",
-           "-b:v", str(bitrate), "-x265-params", f"bframes=0:keyint={max(1, round(fps))}:min-keyint=1:log-level=error",
+           "-b:v", str(bitrate), "-x265-params", f"fps={fps:g}:bframes=0:keyint={max(1, round(fps))}:min-keyint=1:log-level=error",
            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
            "-video_track_timescale", "1000000", str(out)]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)

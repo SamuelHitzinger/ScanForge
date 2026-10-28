@@ -111,8 +111,12 @@ def st_mesh(ctx):
         ctx.progress(.02, 'Importing the supported dense surface')
         import_dense(ctx, workspace, mvs)
         ctx.progress(.15, 'Building the object surface')
+        # Graph-cut can bridge unobserved grip regions even without hole filling.
+        # Prune edges above 5x the mesh's 95th-percentile edge length (OpenMVS's
+        # scale-invariant spurious filter); its default 20 leaves those bridges.
         ctx.openmvs('mesh', 'ReconstructMesh', '-i', 'scene.mvs', '-o', 'scene_mesh.ply',
-                    '--close-holes', '0', '--max-threads', str(ctx.job.get('hh_dense_threads', 8)), '-w', str(mvs))
+                    '--close-holes', '0', '--remove-spurious', '5',
+                    '--max-threads', str(ctx.job.get('hh_dense_threads', 8)), '-w', str(mvs))
         if not (mvs / 'scene_mesh.ply').is_file():
             raise ToolError('ReconstructMesh did not publish a surface.')
         ctx.progress(.7, 'Texturing from valid object pixels')
@@ -122,6 +126,7 @@ def st_mesh(ctx):
     ctx.write_json('mesh.json', {'engine': 'openmvs', 'surface': 'scene_mesh.ply',
                                 'textured': 'mvs/scene_textured.obj',
                                 'notes': ['RefineMesh disabled; Poisson fallback disabled; hole closing disabled.',
+                                          'Conservative long-edge/component pruning: OpenMVS remove-spurious=5; unsupported spans may remain open.',
                                           'Texture uses surface-validity masks, ignore-mask-label=0; uncovered faces have no texture assignment.',
                                           'surface is relative to mvs/; textured is relative to job directory.'],
                                 'untextured_faces': untextured, 'runtime_s': time.monotonic() - start})

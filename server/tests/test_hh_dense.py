@@ -54,6 +54,31 @@ def test_boundary_zeroing():
     assert stats['before'] == 81 and stats['after'] == np.count_nonzero(d)
 
 
+@pytest.mark.parametrize('fps', [15., 29.97])
+def test_recording_encoder_rate_control_uses_nominal_fps_with_precise_pts(tmp_path, monkeypatch, fps):
+    """The concat clock must not become x265's million-fps rate-control clock.
+
+    That silently starved the dense benchmark's video of bits. Keep the precise
+    input timestamps and gaps while declaring the actual encoder cadence.
+    """
+    import subprocess
+    from scanforge_server.handheld import synthetic
+    commands = []
+    def capture(cmd, **kwargs):
+        commands.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+    monkeypatch.setattr(synthetic.subprocess, 'run', capture)
+    synthetic._encode_segment([tmp_path / 'a.png', tmp_path / 'b.png'], [1000., 1000.137], fps,
+                              tmp_path / 'test.mov', (1280, 960), False, 'ffmpeg', tmp_path)
+    cmd = commands[0]
+    params = dict(item.split('=', 1) for item in cmd[cmd.index('-x265-params') + 1].split(':'))
+    assert float(params.get('fps', 'nan')) == fps
+    assert cmd[cmd.index('-fps_mode') + 1] == 'passthrough'
+    listing = (tmp_path / 'test.ffconcat').read_text()
+    assert 'option framerate 1000000' in listing
+    assert 'duration 0.137000' in listing
+
+
 def test_support_all_sources_and_vis_roundtrip(tmp_path):
     result = poses(1)
     f = result.frames[0]
@@ -87,7 +112,7 @@ def test_view_selection_baseline_component_and_budget():
     assert select_views(r, 0, 0) == []
 
 
-def test_mesh_failure_has_no_poisson_or_refinement(tmp_path, monkeypatch):
+def test_mesh_prunes_bridges_and_failure_has_no_poisson_or_refinement(tmp_path, monkeypatch):
     from scanforge_server.handheld import mesh
     from scanforge_server.pipeline.stages import Context
     from scanforge_server.pipeline.tools import ToolError
@@ -104,12 +129,17 @@ def test_mesh_failure_has_no_poisson_or_refinement(tmp_path, monkeypatch):
     monkeypatch.setattr(mesh, 'import_dense', lambda *a: None)
     calls = []
     def fail(stage, tool, *args, **kwargs):
-        calls.append(tool)
+        calls.append((tool, args))
         raise ToolError('test failure')
     monkeypatch.setattr(ctx, 'openmvs', fail)
     with pytest.raises(ToolError, match='Poisson fallback and RefineMesh are disabled'):
         mesh.st_mesh(ctx)
-    assert calls == ['ReconstructMesh']
+    assert [tool for tool, _ in calls] == ['ReconstructMesh']
+    args = calls[0][1]
+    # Long graph-cut triangles can bridge the grip even with hole filling off.
+    assert '--remove-spurious' in args
+    assert args[args.index('--remove-spurious') + 1] == '5'
+    assert args[args.index('--close-holes') + 1] == '0'
     assert not (tmp_path / 'mesh.json').exists()
     assert (tmp_path / 'mvs/workspace/images/f_000000.mask.png').is_file()
     assert not (dense / 'images/f_000000.mask.png').exists()
