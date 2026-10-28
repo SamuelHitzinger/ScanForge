@@ -261,6 +261,16 @@ final class RGBDRecordingWriter {
     /// Adds or replaces a manifest key; it is written with the next checkpoint (capture queue).
     func setManifestValue(_ key: String, _ value: Any) { manifest[key] = value }
 
+    /// Like `setManifestValue`, for values recovery depends on (the identity seed): publishes a
+    /// checkpoint at once through the ordered chunk path, so the seed and the frame lines it
+    /// points to are committed together and an interruption before the next chunk can't lose
+    /// them (capture queue).
+    func setManifestValueAndCheckpoint(_ key: String, _ value: Any) {
+        manifest[key] = value
+        guard !closed else { return }
+        flushChunk()
+    }
+
     /// Ends the recording; `completion` runs on the main queue after everything is on disk,
     /// with the first disk error if any write failed (the manifest then says "failed").
     /// `stopReason` is the manifest's `stop_reason` (user, target_lost, thermal, storage,

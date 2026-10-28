@@ -191,14 +191,14 @@ class LabCaptureSource: NSObject {
             guard let writer, writer.recordingID == frame.recordingID, !seedSelected else { return }
             seedSelected = true
             var seed = HandheldCoordinates.seed(frameID: frame.id, time: frame.time, point: point, prompt: prompt)
-            writer.setManifestValue("seed", seed)
+            writer.setManifestValueAndCheckpoint("seed", seed)
             guard let feedback else { DispatchQueue.main.async { completion() }; return }
             feedback.seed(at: point, frame: frame) { [weak self, weak writer] box in
                 // Segmentation can finish after stop/retake. Never attach its result to
                 // whichever writer happens to be running by then.
                 guard let self, let writer, self.writer === writer else { return }
                 seed["roi"] = HandheldCoordinates.roi(box)
-                writer.setManifestValue("seed", seed)
+                writer.setManifestValueAndCheckpoint("seed", seed)
                 DispatchQueue.main.async { completion() }
             }
         }
