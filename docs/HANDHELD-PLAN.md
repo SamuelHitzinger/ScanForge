@@ -1,12 +1,36 @@
 # ScanForge Handheld Scan — final design (after research + 3 Astra rounds)
 
-Next stage of ScanForge: **scan an object by turning it in your hand** in front of the phone.
+Next stage of ScanForge: **scan an object while moving the phone, the object in your hand, or
+both at once, in an ordinary cluttered scene** (see §0).
 Baseline: the user's ChatGPT conversation "Explain 3D Scanning Methods" (segment the object,
 track its rotation over time, accumulate confident points into a hypothetical model, keep every
 observation, resolve conflicts, let a second model correct it). History: `HANDHELD-PLAN-draft-r0`
 → `-r1` (Astra: REWORK, 17 points) → `-r2` (REWORK, 16 points) → this (ACCEPT WITH CHANGES,
 9 points + cuts, all applied). Evidence: `HANDHELD-RESEARCH.md`. Personal non-commercial
 project, so non-commercial research code is allowed.
+
+## 0. Requirement update (user, 2026-10-28)
+> "I should be able to move the camera around and move the object around in my hand, other
+> objects in the background and foreground should not interrupt this because segmentation
+> should correctly identify what data corresponds to the object I want to scan."
+
+What this changes (applied throughout this document):
+- **Free motion.** The phone stand is optional. Camera motion, object motion, or both are one
+  case: the PC estimates the object's pose relative to the camera (T_CO) per frame, which is
+  the same whichever of the two moved. Setting the object down and picking it up again within
+  one recording is allowed.
+- **Grip changes inside one recording are in scope for Phase 1** (they were deferred to
+  Phase 2). With global, object-masked pose estimation there is no motion model that a regrip
+  could break; the risk is only occlusion. A recording whose frames don't all connect is kept
+  as separate components, never forced together. This reverses an earlier deferral, so E1
+  tests it explicitly (§6).
+- **Clutter.** Other objects behind or in front of the target are expected. Segmentation must
+  keep the *identity* of the tapped object across the whole recording (similar-looking
+  distractors, short exits from the frame, objects passing in front), so §5 adds identity
+  tracking and a geometric second pass.
+- **Background no longer helps.** In static scans the background helps place the cameras.
+  Here the object moves relative to the background, so poses come from object pixels only;
+  the object must carry enough texture or shape.
 
 ## 1. What changed from the original idea, and why
 | Original idea | Design | Why |
@@ -40,8 +64,11 @@ project, so non-commercial research code is allowed.
   the job page shows the measured rate.
 
 ## 2. Supported envelope (Phase 1)
-Rigid, matte, textured, not strongly symmetric, 5–30 cm; broad diffuse light; phone on a
-stand; one continuous grip; slow turning; ≤60 s. Low-texture / symmetric / glossy /
+Rigid, matte, textured, not strongly symmetric, 5–30 cm; broad diffuse light; ≤60 s.
+Phone handheld or on a stand; object handheld, turned, regripped, or set down; slow motion of
+either. Cluttered background and foreground are fine. Out of scope: an identical copy of the
+target in view at the same time, and the target being completely hidden or out of frame for
+more than a few seconds (tracking then restarts as a new component). Low-texture / symmetric / glossy /
 transparent / deformable / thin objects are warned about (not claimed to be reliably
 auto-detected), with advice: show an asymmetric feature, add removable texture or markers, or
 use the static Object Capture / web flows.
@@ -51,6 +78,9 @@ use the static Object Capture / web flows.
 - **PC:** reconstruction with a separate `handheld` stage list (§7).
 - **Frames:** object O (virtual static object), camera C, device/world W (display, IMU). The
   PC estimates T_CO per frame. ARKit/CoreMotion are never object pose or scale sources.
+  Because only T_CO matters, "camera moved", "object moved" and "both moved" need no separate
+  handling. Device motion (CoreMotion, optionally ARKit camera poses) is recorded and may later
+  serve as a *prior* for live tracking (Phase 2), never as evidence of object pose.
 
 ### Method roles
 | Method | Role | When |
@@ -77,7 +107,10 @@ use the static Object Capture / web flows.
   the same object points reproject identically through the native output and the exported
   COLMAP model.
 
-## 4. Hand exclusion (enforced at every stage)
+## 4. Hand and occluder exclusion (enforced at every stage)
+"Occluder" means anything between the camera and the target: hands, and any other object in the
+foreground. Other objects behind the target are `background`. Pixels where an occluder covers
+the target are unobserved, never empty space.
 - **Conflict rules:** pixels claimed by both object and occluder, contact bands, and
   segmenter disagreement become `uncertain`. Uncertain pixels never count as geometry or
   texture evidence.
@@ -113,6 +146,26 @@ SAM 2.1's video predictor takes spatial prompts, not text:
 Initial frame selection uses time, sharpness and ROI overlap only. Pose-based baseline
 selection comes after the first registration.
 
+### 5a. Keeping the target's identity in clutter
+- **Seed:** the tap on the phone (frame ID + pixel) is stored in the recording and is the
+  object prompt; a typed or spoken name is optional extra evidence.
+- **Pass 1 — tracking:** SAM 2.1 video propagation from the seed, run forwards and backwards.
+  Each frame's target mask is checked against an appearance memory of the target from
+  confident frames (embedding similarity) and its depth against the previous frames. A frame
+  that fails is marked `uncertain`, not guessed.
+- **Re-acquisition:** after the target leaves the frame or is fully hidden, Grounding DINO
+  candidates (with the prompt, if any) are matched to the appearance memory; a match below the
+  threshold leaves the frames unassigned and starts a new component instead of risking a swap
+  with a similar object.
+- **Pass 2 — geometric check (after the first poses):** a coarse model of the target is
+  rendered into every frame. Mask pixels far outside the rendered silhouette are leaks from
+  another object; pixels inside the silhouette that aren't target (or whose sensor depth is in
+  front of the model) are occluded. Masks are corrected, then poses and dense reconstruction
+  run again on the corrected masks. This finds hands *and* any foreground object without
+  having to name them.
+- **Metrics:** identity switches (frames where the mask sits on the wrong object), distractor
+  leakage (other-object pixels labelled target), and occluder leakage, each reported separately.
+
 ## 6. Phase 0 — experiments (probe app + PC scripts)
 - **Probe app** (CI build + sideload, minimal UI):
   - capability report and format picker;
@@ -132,6 +185,8 @@ selection comes after the first registration.
   anchor. → Shortlist of at most 2 combos.
 - **Synthetic generator:** Blender handheld sequences:
   - rotating object with a rigidly attached hand proxy in a conspicuous colour;
+  - independently moving camera and object (both, either), including a regrip and a set-down;
+  - cluttered background, a similar-looking distractor object, and an object passing in front;
   - fixed lights;
   - rendered depth with iPhone-like noise and smoothing.
 
@@ -145,8 +200,10 @@ selection comes after the first registration.
     reference.
   - **Loop consistency:** reported before and after optimisation and named as such, not
     "accuracy".
-  - **Clips:** 2 supported objects × 3 repeats. Low-texture and symmetric clips test that the
-    system rejects them.
+  - **Clips:** 2 supported objects × 3 repeats, each covering: phone still / object turned;
+    phone moved / object still; both moving; one regrip; a cluttered table with a
+    similar-looking distractor and a hand or object passing in front. Low-texture and
+    symmetric clips test that the system rejects them.
   - **Runs:** masked COLMAP, then BundleSDF if its bring-up succeeds.
 - **BundleSDF bring-up (1-day timebox):**
   - Environment: WSL2/Docker. Blackwell (sm_120) needs a rebuilt CUDA ≥12.8 / Torch / Kaolin
@@ -154,8 +211,9 @@ selection comes after the first registration.
   - Steps: GPU access → extensions → headless sample → reconstruction + refinement under
     16 GB → pin the working environment.
   - If it doesn't work in the day: record "not evaluated — environment blocked".
-- **E2 masks:** automatic masks (§5) vs reference annotations, scored on leakage and retained
-  area.
+- **E2 masks:** automatic masks (§5, §5a) vs reference annotations, scored on occluder and
+  distractor leakage, identity switches and retained area, with and without the pass-2
+  geometric check.
 - **E3 scale:**
   - Calibrate depth bias per selected device/format/distance band against calipered
     references. The printed part is measured, so its manufacturing error is kept separate.
@@ -167,6 +225,8 @@ selection comes after the first registration.
     surface ≤0.5 % of object area.
   - Real: ≥90 % of evaluation frames registered in one component; reference-pose
     disagreement ≤1° / ≤2 mm median; caliper dimensions within 1 %, or ship "unscaled".
+  - Clutter: no identity switch in any evaluation clip; distractor leakage ≤0.5 % of target
+    area; regrip clips stay in one component.
   - Processing-time target for a 60 s capture set here (provisionally ≤30 min).
 
 ## 7. Phase 1 — first usable handheld scan
@@ -181,12 +241,13 @@ selection comes after the first registration.
   The library shows "Handheld — processed on your PC". The detail view offers Send to PC,
   upload progress, and Open PC result (persisted).
 - **Flow and copy:**
-  1. "Put your phone on a stand, about 30 cm away. Use soft, even light."
-  2. "Tap the object." (This seeds a `VNTrackObjectRequest` ROI tracker.)
-  3. "Keep the same grip the whole time. Surfaces covered by your fingers will be missing."
-  4. Audible 3-2-1, then "Hold it upright and still" for 2 s.
-  5. "Turn it slowly all the way round, then tilt it to show the top and bottom." (≤60 s)
-  6. Completion screen: **Send to PC**, **Keep for later**, **Retake**.
+  1. "Use soft, even light. Hold the phone, or put it on a stand, about 30 cm from the object."
+  2. "Tap the object you want to scan." (Stored as the identity seed; also seeds a
+     `VNTrackObjectRequest` ROI tracker for feedback.)
+  3. Audible 3-2-1, then "Hold it upright and still" for 2 s.
+  4. "Move the phone, the object, or both, slowly, until every side has been seen. You can
+     change your grip or put it down; keep it in view." (≤60 s)
+  5. Completion screen: **Send to PC**, **Keep for later**, **Retake**.
 - **Feedback** (limited, and the UI says so):
   - ROI in frame;
   - ROI blur or too fast (sharpness + flow, never "degrees turned");
@@ -228,6 +289,7 @@ selection comes after the first registration.
 | 2 | masks | §5 tracks → labels | — |
 | 3 | review | object/hand correction + propagation | poses onward |
 | 4 | poses | back-end per contract; components kept | onward |
+| 4b | identity + occlusion check | §5a pass 2: render coarse model, correct masks, re-run poses | onward |
 | 5 | scale | §8 | exports + reports |
 | 6 | orient | up from the registered upright keyframe; manual correction | exports |
 | 7 | dense | §4 baseline | onward |
@@ -282,8 +344,8 @@ dimensions and reports together.
   - EdgeTAM Core ML segmentation (asynchronous, mask age shown);
   - masked-depth ICP preview (frozen on loss);
   - heuristic coverage direction map and "show this side" prompts;
-  - grip changes as overlapping segments registered via FoundationPose plus geometric checks,
-    else kept as separate components;
+  - joining *separate recordings* or components that didn't connect (FoundationPose plus
+    geometric checks, else kept separate); grip changes inside one recording are Phase 1;
   - TrueDepth selfie mode if E0 supports it;
   - sustained on-phone benchmark.
 - **Phase 3 (the "second model"):**
