@@ -64,8 +64,11 @@ struct HandheldCaptureView: View {
             }
             Section("Depth source") {
                 Picker("Sensor", selection: $model.sensor) {
-                    ForEach(HandheldSensor.allCases.filter { $0 != .frontTrueDepth || model.experimentalSelfie }) { Text($0.title).tag($0) }
+                    ForEach(HandheldSensor.allCases.filter {
+                        ($0 != .arkitSceneDepth || model.experimentalARKit) && ($0 != .frontTrueDepth || model.experimentalSelfie)
+                    }) { Text($0.title).tag($0) }
                 }
+                Toggle("Experimental — stabilisation can't be turned off with ARKit; pending sensor test (E0)", isOn: $model.experimentalARKit)
                 Toggle("Experimental — pending sensor test (E0)", isOn: $model.experimentalSelfie)
                 Text("Enables front TrueDepth with a mirrored preview. Sensor pixels remain unmirrored.").font(.caption)
                 Text("Sensor comparison is pending real recordings. ARKit controls its own stabilization; rear AVFoundation LiDAR is the default.")

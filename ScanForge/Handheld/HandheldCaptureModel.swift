@@ -20,6 +20,12 @@ final class HandheldCaptureModel {
     private(set) var scanElapsed = 0.0
     var prompt = ""
     var sensor = HandheldSensor.current
+    var experimentalARKit = UserDefaults.standard.bool(forKey: "handheldExperimentalARKit") {
+        didSet {
+            UserDefaults.standard.set(experimentalARKit, forKey: "handheldExperimentalARKit")
+            if !experimentalARKit && sensor == .arkitSceneDepth { sensor = .avfLiDAR }
+        }
+    }
     var experimentalSelfie = UserDefaults.standard.bool(forKey: "handheldExperimentalSelfie") {
         didSet {
             UserDefaults.standard.set(experimentalSelfie, forKey: "handheldExperimentalSelfie")
@@ -56,6 +62,7 @@ final class HandheldCaptureModel {
         self.projectID = projectID
         self.store = store
         prompt = store.project(id: projectID)?.prompt ?? ""
+        if !experimentalARKit && sensor == .arkitSceneDepth { sensor = .avfLiDAR }
         if !experimentalSelfie && sensor == .frontTrueDepth { sensor = .avfLiDAR }
     }
 
@@ -78,6 +85,7 @@ final class HandheldCaptureModel {
 
     private func begin() {
         guard var project = store.project(id: projectID) else { return }
+        guard sensor != .arkitSceneDepth || experimentalARKit else { error = "Enable experimental ARKit mode first."; return }
         guard sensor != .frontTrueDepth || experimentalSelfie else { error = "Enable experimental selfie mode first."; return }
         let arkit = sensor == .arkitSceneDepth
         let formats = arkit ? LabFormat.arFormats() : (sensor.labMode.captureDevice().map(LabFormat.avFormats(for:)) ?? [])
@@ -99,7 +107,7 @@ final class HandheldCaptureModel {
         let folder = store.paths(for: projectID).handheldBundle(folderName)
         let fps = HandheldConfig.fps(for: format, arkit: arkit)
         rgbFormat = ["codec": "hevc", "lossy": true, "width": format.width, "height": format.height,
-                     "fps": fps, "stabilization": arkit ? "ARKit default (no public control)" : "off",
+                     "fps": fps, "stabilization": arkit ? "uncontrolled (ARKit)" : "off",
                      "camera": sensor == .frontTrueDepth ? "front_truedepth" : "back_wide", "auto_macro": false,
                      "locks": ["focus": false, "exposure": false, "white_balance": false]]
         let manifest: [String: Any] = [

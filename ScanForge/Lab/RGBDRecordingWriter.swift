@@ -8,7 +8,7 @@ import Foundation
 /// (handheld fields: docs/HANDHELD-IMPL.md §2).
 ///
 /// Folder layout:
-///   manifest.json        checkpointed atomically about once a second (status, segments, chunks, stats, checksums)
+///   manifest.json        checkpointed atomically after chunks and segment finalisation
 ///   frames.jsonl         one JSON line per frame (timestamps, where its RGB and depth are, intrinsics, exposure,
 ///                        attitude/gravity, tracker roi, rgb_dropped/depth_missing flags)
 ///   motion.jsonl         CoreMotion device motion at 100 Hz
@@ -19,7 +19,8 @@ import Foundation
 ///
 /// Checksums: SHA-256 of every depth/confidence chunk file (`sha256`, `conf_sha256`, computed when
 /// the chunk is published) and of every finished video segment (`sha256`); `checksums` in the
-/// manifest is their union at every checkpoint, plus the metadata files at finish.
+/// manifest is their union at every checkpoint, plus frames/motion prefix hashes and whole-file
+/// calibration/capabilities hashes.
 ///
 /// Crash safety: chunk files are renamed into place only when complete, and frames.jsonl lines
 /// are written right after their chunk, so an interrupted recording loses at most ~1 s of depth
@@ -69,6 +70,8 @@ final class RGBDRecordingWriter {
     private var motionLines = 0
     private var calibrationHash: String?
     private var capabilitiesHash: String?
+    // IO-queue only: the last successful atomic checkpoint, including its seed and stats.
+    private var committedManifest: [String: Any]?
     private var acceptingMotion = true
     private let lock = NSLock()
     private var compressedBytes: Int64 = 0
@@ -239,7 +242,8 @@ final class RGBDRecordingWriter {
             do {
                 let data = try JSONSerialization.data(withJSONObject: calibration, options: [.prettyPrinted, .sortedKeys])
                 try data.write(to: url, options: .atomic)
-                calibrationHash = Self.hex(SHA256.hash(data: data))
+                // Calibration is not append-only: hash the whole file after its atomic write.
+                calibrationHash = try Self.sha256(of: url)
             } catch {
                 fail(error)
             }
@@ -408,6 +412,7 @@ final class RGBDRecordingWriter {
         w.finishWriting { [self] in
             let ok = w.status == .completed
             io.async { [self] in
+                defer { finishing.leave() }
                 // The segment is final now: hash it once, before any checkpoint lists it.
                 var digest: String?
                 if ok {
@@ -421,7 +426,16 @@ final class RGBDRecordingWriter {
                 if !ok {
                     fail(message: "Saving the video failed (segment \(seg)): \(w.error?.localizedDescription ?? "unknown error")")
                 }
-                finishing.leave()
+                if isHandheld, ok, failure == nil, var checkpoint = committedManifest {
+                    // Do not wait for another depth chunk: it may never arrive. Reuse the
+                    // committed capture snapshot (including the seed), never a stale snapshot
+                    // from when this asynchronous finalisation started. All metadata writes,
+                    // prefix hashes, chunk checkpoints and this publish share the serial IO
+                    // queue, so writeManifestNow sees the current committed metadata prefix.
+                    checkpoint["video_segments"] = publishedSegments
+                    checkpoint["updated"] = ISO8601DateFormatter().string(from: Date())
+                    do { try writeManifestNow(checkpoint) } catch { fail(error) }
+                }
             }
         }
     }
@@ -597,10 +611,12 @@ final class RGBDRecordingWriter {
         if let calibrationHash { sums["calibration.json"] = calibrationHash }
         if let capabilitiesHash { sums["capabilities.json"] = capabilitiesHash }
         var metadata: [String: Any] = ["frames.jsonl": sums["frames.jsonl"]!, "motion.jsonl": sums["motion.jsonl"]!]
+        // No byte limit for calibration: both entries describe the whole file, never a prefix.
         if let calibrationHash { metadata["calibration.json"] = ["sha256": calibrationHash] }
         m["metadata"] = metadata
         m["checksums"] = sums
         let data = try JSONSerialization.data(withJSONObject: m, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+        committedManifest = m
     }
 }
