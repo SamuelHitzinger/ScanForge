@@ -24,7 +24,7 @@ Handheld recordings (``capture_mode: "handheld"``, docs/HANDHELD-IMPL.md §2) ad
 
   manifest.json   capture_mode, clock_domain ("host_uptime_s"), app {version, build},
                   seed {frame_id, x, y, t, prompt, roi}: the tap on the target, normalised
-                    x/width, y/height (0..1 spans the image) in the native landscape RGB image,
+                    (x+0.5)/width, (y+0.5)/height in the native, top-left-origin image,
                   phases [{name: settle | upright | scan, t0, t1}],
                   rgb_format {codec, lossy, width, height, fps, stabilization, camera,
                               auto_macro, locks {focus, exposure, white_balance, t_locked}},
@@ -32,10 +32,14 @@ Handheld recordings (``capture_mode: "handheld"``, docs/HANDHELD-IMPL.md §2) ad
                                 filtered, registered_to_rgb, confidence, width, height, fps},
                   orientation {sensor, mirrored, interface, camera_position back | front},
                   size_estimate, stop_reason,
-                  checksums {path: sha256 hex | {"sha256", "bytes"}}: payloads and, optionally,
-                    metadata files; the {"sha256", "bytes"} form hashes the first ``bytes`` of
+                  checksums {path: sha256 hex | {"sha256", "bytes"}}: payloads and metadata
+                    files; the {"sha256", "bytes"} form hashes the first ``bytes`` of
                     an append-only file (frames/motion) as of an interrupted checkpoint
                   depth_chunks[i].sha256 (+ conf_sha256), video_segments[i].sha256
+                  metadata {"frames.jsonl": {bytes, lines, sha256},
+                            "motion.jsonl": {bytes, lines, sha256},
+                            "calibration.json": {sha256}} at every checkpoint. Interrupted
+                    readers consume only these prefixes and omit unpublished RGB/depth halves.
   frames.jsonl    + attitude [x,y,z,w] (nearest CoreMotion sample), gravity [x,y,z] (device
                   frame, g), roi [x0,y0,x1,y1] (normalised; tracker feedback, never a mask),
                   rgb_dropped / depth_missing flags when that half is absent
@@ -132,12 +136,14 @@ def extract_zip(archive: Path, dest: Path) -> Path:
     return find_root(dest)
 
 
-def _read_jsonl(path: Path) -> tuple[list[dict], int]:
+def _read_jsonl(path: Path, limit: int | None = None) -> tuple[list[dict], int]:
     """Lines that parse; a torn last line (interrupted write) is counted, not fatal."""
     rows, bad = [], 0
     if not path.exists():
         return rows, bad
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    with path.open("rb") as f:
+        data = f.read() if limit is None else f.read(limit)
+    for line in data.decode("utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
         try:
@@ -216,14 +222,25 @@ def _parse_seed(raw) -> tuple[dict | None, str | None]:
         return None, None
     if not isinstance(raw, dict):
         return None, "it is not an object"
-    if not _int(raw.get("frame_id")):
-        return None, "frame_id must be an integer"
+    if not _int(raw.get("frame_id")) or raw["frame_id"] < 0:
+        return None, "frame_id must be a non-negative integer"
     x, y = raw.get("x"), raw.get("y")
     if not (_num(x) and _num(y) and 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
         return None, "x and y must be numbers between 0 and 1"
+    if not _num(raw.get("t")) or raw["t"] < 0:
+        return None, "t must be a non-negative finite timestamp"
+    if raw.get("prompt") is not None and not isinstance(raw["prompt"], str):
+        return None, "prompt must be text"
+    if raw.get("roi") is not None and _unit_box(raw["roi"]) is None:
+        return None, "roi must be a normalised box inside the image"
+    if raw.get("space", "native_norm") != "native_norm":
+        return None, "space must be native_norm"
+    if "image_revision" in raw and not isinstance(raw["image_revision"], str):
+        return None, "image_revision must be text"
     prompt = _text(raw.get("prompt"))
     return {"frame_id": raw["frame_id"], "x": float(x), "y": float(y),
             "t": float(raw["t"]) if _num(raw.get("t")) else None,
+            "space": "native_norm", "image_revision": _text(raw.get("image_revision", "native-v1"), 80),
             "prompt": prompt.strip() or None if prompt is not None else None,
             "roi": _unit_box(raw.get("roi"))}, None
 
@@ -251,7 +268,7 @@ def _sha256(path: Path, limit: int | None = None) -> tuple[str, int]:
     return h.hexdigest(), n
 
 
-GAP_FACTOR = 2.0 * 1.1   # > 2x the median interval, +10 % for clock jitter: one dropped frame isn't a gap
+GAP_FACTOR = 2.0
 
 
 def _gaps(t: list[float], ids: list[int]) -> dict:
@@ -284,6 +301,16 @@ class Bundle:
     invalid_frame_lines: int = 0
     _chunks: dict[int, dict] = field(default_factory=dict)
 
+    @property
+    def _partial(self) -> bool:
+        return self.capture_mode == "handheld" and self.manifest.get("status") in ("recording", "interrupted")
+
+    def _metadata_limit(self, name: str) -> int | None:
+        metadata = self.manifest.get("metadata", {})
+        entry = metadata.get(name) if isinstance(metadata, dict) else None
+        parsed = _parse_checksum(entry)
+        return parsed[1] if self._partial and parsed else None
+
     @classmethod
     def load(cls, path: Path) -> "Bundle":
         root = find_root(Path(path))
@@ -297,7 +324,8 @@ class Bundle:
         for key in ("mode", "status", "capture_mode", "clock_domain", "stop_reason"):
             if key in manifest and not isinstance(manifest[key], str):
                 raise BundleError(f"Malformed manifest: {key!r} must be text")
-        rows, bad = _read_jsonl(root / "frames.jsonl")
+        b = cls(root=root, manifest=manifest, frames=[])
+        rows, bad = _read_jsonl(root / "frames.jsonl", b._metadata_limit("frames.jsonl"))
         frames = [f for f in rows if _well_typed(f)]
         b = cls(root=root, manifest=manifest, frames=frames, bad_frame_lines=bad,
                 invalid_frame_lines=len(rows) - len(frames))
@@ -309,6 +337,22 @@ class Bundle:
                     raise TypeError("segment sha256 must be a string")
         except (TypeError, ValueError, KeyError, AttributeError) as e:
             raise BundleError(f"Malformed manifest entry: {e!r}") from e
+        if b._partial:
+            segments = {int(s["index"]) for s in manifest.get("video_segments", [])}
+            committed = []
+            for row in b.frames:
+                f = row.copy()
+                for key, known, fields, flag in (
+                    ("seg", segments, ("seg", "seg_frame", "t_rgb"), "rgb_dropped"),
+                    ("chunk", b._chunks, ("chunk", "chunk_frame", "t_depth"), "depth_missing"),
+                ):
+                    if key in f and f[key] not in known:
+                        for name in fields:
+                            f.pop(name, None)
+                        f[flag] = True
+                if "seg" in f or "chunk" in f:
+                    committed.append(f)
+            b.frames = committed
         return b
 
     # ------------------------------------------------------------------ metadata
@@ -347,7 +391,10 @@ class Bundle:
     def seed(self) -> dict | None:
         """The tap on the target: {"frame_id", "x", "y", "t", "prompt", "roi"} (x, y, roi
         normalised in the native image), or None when absent or malformed."""
-        return _parse_seed(self.manifest.get("seed"))[0]
+        seed = _parse_seed(self.manifest.get("seed"))[0]
+        if seed and self._partial and not any(f["id"] == seed["frame_id"] for f in self.frames):
+            return None
+        return seed
 
     def seed_frame(self) -> dict | None:
         s = self.seed
@@ -428,7 +475,7 @@ class Bundle:
         return cal if isinstance(cal, dict) else None
 
     def motion(self) -> list[dict]:
-        return _read_jsonl(self.root / "motion.jsonl")[0]
+        return _read_jsonl(self.root / "motion.jsonl", self._metadata_limit("motion.jsonl"))[0]
 
     def depth_frames(self) -> list[dict]:
         """Frames whose depth chunk is on disk."""
@@ -504,7 +551,7 @@ class Bundle:
 
     # ------------------------------------------------------------------ checks
 
-    def verify(self, decode_depth: bool = True, checksums: bool = True) -> dict:
+    def verify(self, decode_depth: bool = True) -> dict:
         """Consistency report: {"ok", "errors", "warnings", ...counts and timing}. Handheld
         recordings are also checked for their required fields (seed, formats, checksums)."""
         errors: list[str] = []
@@ -522,7 +569,8 @@ class Bundle:
         if self.invalid_frame_lines:
             errors.append(f"{self.invalid_frame_lines} frames.jsonl line(s) have invalid field types and were ignored.")
         ids = [int(f["id"]) for f in self.frames if "id" in f]
-        if ids and ids != list(range(ids[0], ids[0] + len(ids))):
+        if ids and (len(set(ids)) != len(ids) or ids != sorted(ids)
+                    or (not self._partial and ids != list(range(ids[0], ids[0] + len(ids))))):
             errors.append("Frame ids are not consecutive.")
 
         # depth chunks
@@ -559,7 +607,7 @@ class Bundle:
                     self._chunk_array(idx, "depth")
                     if c.get("conf_file"):
                         self._chunk_array(idx, "conf")
-                except (BundleError, zlib.error, ValueError) as e:
+                except (BundleError, zlib.error, ValueError, OSError) as e:
                     errors.append(f"Chunk {idx}: {e}")
 
         # video segments
@@ -599,7 +647,7 @@ class Bundle:
             errors.append(f"Video writer error on the phone: {m['video_error']}")
 
         # checksums
-        sums = self._verify_checksums(status, errors, warnings) if checksums else None
+        sums = self._verify_checksums(status, errors, warnings)
 
         # timing
         rgb_rows = [f for f in self.frames if "t_rgb" in f and "seg" in f]
@@ -667,7 +715,7 @@ class Bundle:
             "timing": timing,
             "gaps": gaps,
             "checksums": sums,
-            "has_calibration": self.calibration is not None,
+            "has_calibration": self._calibration_or_none() is not None,
             "clock_domain": self.clock_domain,
             "seed": self.seed,
             "phases": self.phases,
@@ -677,8 +725,7 @@ class Bundle:
         }
 
     def _verify_checksums(self, status, errors: list[str], warnings: list[str]) -> dict:
-        """Every listed checksum is verified (mismatch = error). Handheld recordings must list one
-        for each chunk and finished segment: an error when complete, a warning when interrupted."""
+        """Verify all committed payloads and checkpoint metadata, including required hashes."""
         m = self.manifest
         expected: dict[str, tuple[str, int | None]] = {}
         malformed: list[str] = []
@@ -688,7 +735,7 @@ class Bundle:
             parsed = _parse_checksum(value)
             if parsed is None or not (any(p.match(str(path)) for p in _PATHS.values()) or path in _META_FILES):
                 malformed.append(str(path)[:80])
-            elif path in expected and expected[path][0] != parsed[0]:
+            elif path in expected and expected[path] != parsed:
                 conflicts.append(path)
             else:
                 expected[path] = parsed
@@ -697,8 +744,48 @@ class Bundle:
         if listed is not None and not isinstance(listed, dict):
             errors.append("Malformed manifest: 'checksums' must be an object.")
             listed = None
+        committed = {c[key] for c in self._chunks.values() for key in ("file", "conf_file") if c.get(key)}
+        committed.update(s.get("file") for s in m.get("video_segments", []))
         for path, value in (listed or {}).items():
+            if self._partial and any(p.match(path) for p in _PATHS.values()) and path not in committed:
+                continue
             add(path, value)
+        metadata = m.get("metadata", {})
+        if not isinstance(metadata, dict):
+            errors.append("Malformed manifest: 'metadata' must be an object.")
+            metadata = {}
+        for name in ("frames.jsonl", "motion.jsonl", "calibration.json"):
+            entry = metadata.get(name)
+            if entry is None:
+                if self.capture_mode == "handheld":
+                    errors.append(f"Missing checkpoint metadata for {name}.")
+                continue
+            parsed = _parse_checksum(entry)
+            if parsed is None:
+                malformed.append(name)
+                continue
+            digest, limit = parsed
+            if name.endswith(".jsonl"):
+                if (limit is None or not isinstance(entry, dict) or not _int(entry.get("lines"))
+                        or entry["lines"] < 0):
+                    errors.append(f"Invalid checkpoint byte length / line count for {name}.")
+                    continue
+                p = self.root / name
+                if p.is_file():
+                    with p.open("rb") as f:
+                        data = f.read(limit)
+                    if len(data.splitlines()) != entry["lines"] or (data and not data.endswith(b"\n")):
+                        errors.append(f"Checkpoint line count does not match {name}.")
+                    if not self._partial and p.stat().st_size != limit:
+                        errors.append(f"Checkpoint byte length does not match complete {name}.")
+            # A complete bundle hashes the whole file; a partial one hashes the prefix.
+            if name in expected and expected[name][1] is None:
+                if expected[name][0] != digest:
+                    conflicts.append(name)
+                elif self._partial:
+                    expected[name] = parsed
+            else:
+                add(name, entry)
         payloads: list[str] = []   # files that a handheld recording must have a checksum for
         for c in self._chunks.values():
             for key, sum_key in (("file", "sha256"), ("conf_file", "conf_sha256")):
@@ -709,8 +796,11 @@ class Bundle:
         for s in m.get("video_segments", []):
             if s.get("sha256") is not None:
                 add(s.get("file"), s["sha256"])
-            if s.get("complete") and not s.get("error"):
-                payloads.append(s.get("file"))
+            payloads.append(s.get("file"))
+        if self.capture_mode == "handheld":
+            payloads.extend(("frames.jsonl", "motion.jsonl", "calibration.json"))
+            if (self.root / "capabilities.json").exists():
+                payloads.append("capabilities.json")
         if malformed:
             errors.append(f"Malformed checksum entries: {_names(malformed)}.")
         if conflicts:
@@ -723,18 +813,18 @@ class Bundle:
                 absent.append(path)
                 continue
             got, n = _sha256(p, limit)
-            if got != digest or (limit is not None and n < limit):
+            if (got != digest or (limit is not None and n < limit)
+                    or (status == "complete" and limit is not None and p.stat().st_size != limit)):
                 mismatched.append(path)
             else:
                 verified += 1
         if mismatched:
             errors.append(f"Checksum mismatch: {_names(mismatched)} (damaged or changed after recording).")
-        # Missing chunk / segment files are reported above; only report the others here.
-        absent_other = [p for p in absent if p not in payloads]
         handheld = self.capture_mode == "handheld"
-        unlisted = sorted({p for p in payloads if _PATHS["depth"].match(str(p)) or _PATHS["conf"].match(str(p))
-                           or _PATHS["video"].match(str(p))} - set(expected)) if handheld else []
-        target = errors if status == "complete" else warnings
+        # Some payloads (confidence with decode_depth=False, metadata) have no earlier check.
+        absent_other = absent if handheld else [p for p in absent if p not in payloads]
+        unlisted = sorted({p for p in payloads if isinstance(p, str)} - set(expected)) if handheld else []
+        target = errors if handheld or status == "complete" else warnings
         if absent_other:
             target.append(f"{len(absent_other)} file(s) with a checksum are missing: {_names(absent_other)}.")
         if unlisted:
@@ -764,11 +854,28 @@ class Bundle:
             warnings.append("The manifest has no depth format; assuming float32 z-depth in metres.")
         elif df["type"] not in DEPTH_TYPES or df["units"] != DEPTH_TYPES[df["type"]] or df["dtype"] != "float32":
             errors.append(f"Unsupported depth format (type {df['type']!r}, units {df['units']!r}, dtype {df['dtype']!r}).")
+        for name, fmt in (("RGB", self.rgb_format), ("depth", df)):
+            if fmt is not None and any(fmt[k] is None for k in ("width", "height", "fps")):
+                errors.append(f"The {name} format needs positive width, height and fps.")
         orientation = self.orientation
         if not isinstance(m.get("orientation"), dict):
             warnings.append("The manifest has no orientation; assuming the rear camera, not mirrored.")
         elif orientation["mirrored"] is None:
             errors.append("The manifest doesn't say whether the video is mirrored.")
+        if isinstance(m.get("orientation"), dict) and orientation["camera_position"] is None:
+            errors.append("The camera position must be back or front.")
+        if "clock_domain" in m and m["clock_domain"] != "host_uptime_s":
+            errors.append("Unsupported recording clock domain; expected host_uptime_s.")
+        if "stop_reason" in m and self.stop_reason is None:
+            errors.append("The recording has an unknown stop reason.")
+        if m.get("stop_reason") == "failed" and m.get("status") != "failed":
+            errors.append("Recording failed on the phone.")
+        if "phases" in m:
+            phases = self.phases
+            if (not isinstance(m["phases"], list) or len(phases) != len(m["phases"])
+                    or any(p["name"] not in ("settle", "upright", "scan") for p in phases)
+                    or any(a["t1"] > b["t0"] for a, b in zip(phases, phases[1:]))):
+                errors.append("Recording phases must be ordered, non-overlapping settle/upright/scan intervals.")
         absent = [k for k in ("clock_domain", "app", "phases", "rgb_format", "depth_format", "orientation",
                               "size_estimate", "stop_reason", "checksums") if k not in m]
         if absent:
@@ -820,6 +927,8 @@ class Bundle:
 
     def _usable_segments(self, mismatched: set[str]) -> set[int]:
         """Segments that can be decoded: listed, present, not failed, not damaged, with frames."""
+        import cv2
+
         referenced = {f["seg"] for f in self.frames if "seg" in f}
         out = set()
         for s in self.manifest.get("video_segments", []):
@@ -827,7 +936,12 @@ class Bundle:
             p = self.root / name
             if (_PATHS["video"].match(name) and not s.get("error") and name not in mismatched and p.is_file()
                     and p.stat().st_size > 0 and int(s.get("frames", 0)) > 0 and int(s["index"]) in referenced):
-                out.add(int(s["index"]))
+                cap = cv2.VideoCapture(str(p))
+                try:
+                    if cap.isOpened() and cap.read()[0]:
+                        out.add(int(s["index"]))
+                finally:
+                    cap.release()
         return out
 
 

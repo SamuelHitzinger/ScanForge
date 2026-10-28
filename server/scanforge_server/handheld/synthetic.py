@@ -23,8 +23,10 @@ Raw format (metres; OpenCV camera; pixel (0, 0) is the centre of the top-left pi
      "camera_position": "back" | "front", "mirrored": bool (pack flips the stored pixels),
      "seed": {"frame_id", "x", "y"}  tap on the target, normalised (0..1 spans the image),
      "phases": [{"name": "settle" | "upright" | "scan", "t0", "t1"}],
-     "calibration_frames": [id], "eval_frames": [id], "events": [{"name", "frames": [a, b]}],
-     "up_O": [3] object up axis, "connectable": bool, "split": "dev" | "eval",
+     "calibration_frames": [id], "eval_frames": [id],
+     "events": [{"name", "frames": [a, b], "calibration_frames": [id], "observability": str}],
+     "up_O": [3] object up axis, "connectable": bool, "observability": "connectable" | "ambiguous",
+     "split": "dev" | "eval", "variant": int, "variant_factors": {object, material, distractor, motion, lighting},
      "grips": [{"grip", "frames": [first, last], "T_OH": [16]}]   hand proxy pose per grip,
      "frames": [{"id", "t", "gravity_dev": [3] (g units, CoreMotion device frame),
                  "attitude": [x, y, z, w] (device -> reference frame with z up),
@@ -35,6 +37,9 @@ Raw format (metres; OpenCV camera; pixel (0, 0) is the centre of the top-left pi
   raw/poses.json              {"frames": [{"id", "T_CO": [16]}]}  true object -> camera
   raw/object.ply              full object surface, object frame
   raw/hand.ply                optional: hand proxy of every grip in the object frame (vertex "grip")
+  raw/hand_poses.json         optional: {"frames": [{"id", "hands": [{"hand", "grip", "T_OH": [16]}]}]}
+                               Actual per-frame hand transforms, including release/approach.
+                               Apply T_OH(t) @ inverse(grips[grip].T_OH) to that grip's vertices.
 """
 from __future__ import annotations
 
@@ -59,7 +64,22 @@ from .bundle import FORMAT, R_CAM_FROM_DEVICE
 
 RAW_FORMAT = "scanforge-synthetic-raw"
 LABELS = {0: "background", 1: "target", 2: "hand", 3: "distractor", 4: "occluder", 5: "table"}
-SCENARIOS = ("turntable_hand", "camera_orbit", "both", "regrip", "setdown", "clutter")
+SCENARIOS = ("turntable_hand", "camera_orbit", "both", "regrip", "setdown", "clutter",
+             "release_recontact", "support_contact", "feature_covered", "underside",
+             "same_depth_distractor", "foreground_crossing", "exit_reentry", "locally_symmetric", "co_motion")
+AMBIGUOUS = ("feature_covered", "locally_symmetric", "co_motion")
+EVENTS = {"regrip": [("regrip", .4, .6)],
+          "setdown": [("set_down", .2, .4), ("pick_up", .6, .8)],
+          "clutter": [("occluder_crossing", .35, .65)],
+          "release_recontact": [("release", .2, .4), ("recontact", .6, .8)],
+          "support_contact": [("support_contact", .25, .65)],
+          "feature_covered": [("feature_covered", .3, .8)],
+          "underside": [("reveal_underside", .35, .75)],
+          "same_depth_distractor": [("same_depth_distractor", .3, .7)],
+          "foreground_crossing": [("foreground_crossing", .35, .65)],
+          "exit_reentry": [("exit", .25, .4), ("reentry", .6, .8)],
+          "locally_symmetric": [("symmetric_view", .3, .8)],
+          "co_motion": [("no_relative_baseline", .25, .8)]}
 FRAMES_PER_CHUNK = 30          # RGBDRecordingWriter.framesPerChunk
 
 
@@ -83,7 +103,8 @@ NOISE_PRESETS: dict[str, DepthNoise | None] = {"none": None, "iphone_lidar": Dep
 def add_depth_noise(z: np.ndarray, noise: DepthNoise | None, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     """(noisy float32 z, uint8 confidence 0..2) from clean z (metres, 0 = no hit)."""
     z = np.asarray(z, dtype=np.float64)
-    valid = z > 0
+    valid = (z > 0) & np.isfinite(z)
+    z = np.where(valid, z, 0.0)
     if noise is None:
         return z.astype(np.float32), np.where(valid, 2, 0).astype(np.uint8)
     size = 2 * noise.edge_px + 1
@@ -244,6 +265,10 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
     phase (both streams); ``seed`` seeds the depth noise. Returns ``out``."""
     raw, out = Path(raw_dir), Path(out_dir)
     meta = _load_raw(raw)
+    if drop_depth_every < 0 or (gap is not None and (not math.isfinite(gap) or gap < 0)):
+        raise ValueError("drop_depth_every and gap must be non-negative")
+    if not math.isfinite(segment_seconds) or segment_seconds <= 0:
+        raise ValueError("segment_seconds must be positive")
     noise_cfg = _noise(noise)
     rec, gt = out / "recording", out / "gt"
     for d in (rec, gt):
@@ -290,7 +315,7 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
             return
         idx = len(chunks)
         depth = np.stack(buf_d).astype("<f4")
-        entry = {"index": idx, "file": f"depth/chunk_{idx:04d}.bin", "conf_file": None, "frames": len(buf_d),
+        entry = {"index": idx, "file": f"depth/chunk_{idx:04d}.bin", "frames": len(buf_d),
                  "first_frame_id": first, "width": w, "height": h, "bytes_raw": depth.nbytes}
         (rec / entry["file"]).write_bytes(_deflate(depth.tobytes()))
         entry["sha256"] = _sha(rec / entry["file"])
@@ -377,7 +402,12 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
     checksums = {c["file"]: c["sha256"] for c in chunks}
     checksums.update({c["conf_file"]: c["conf_sha256"] for c in chunks if c.get("conf_file")})
     checksums.update({s["file"]: s["sha256"] for s in segs})
-    checksums.update({name: _sha(rec / name) for name in ("frames.jsonl", "motion.jsonl", "calibration.json")})
+    checksums.update({name: _sha(rec / name) for name in ("frames.jsonl", "motion.jsonl", "calibration.json", "capabilities.json")})
+    metadata = {name: {"bytes": (rec / name).stat().st_size,
+                       "lines": len((rec / name).read_bytes().splitlines()), "sha256": checksums[name]}
+                for name in ("frames.jsonl", "motion.jsonl")}
+    metadata["calibration.json"] = {"sha256": checksums["calibration.json"]}
+    checksums.update({name: metadata[name] for name in ("frames.jsonl", "motion.jsonl")})
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     manifest = {
         "format": FORMAT, "version": 1, "status": "complete",
@@ -390,6 +420,7 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
                       "drop_depth_every": drop_depth_every, "gap_s": gap},
         "tags": {"target": str(meta.get("object", "")), "note": f"synthetic {meta.get('scenario', '')}"},
         "seed": {"frame_id": sd["frame_id"], "x": sd["x"], "y": sd["y"], "t": round(float(t_pack[seed_i]), 6),
+                 "space": "native_norm", "image_revision": "native-v1",
                  "prompt": sd.get("prompt", meta.get("prompt")), "roi": seed_roi},
         "phases": phases,
         "rgb_format": {"codec": "hevc", "lossy": True, "width": W, "height": H, "fps": fps, "stabilization": "off",
@@ -414,26 +445,35 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
                   "rgb_source_dropped": 0, "depth_source_dropped": int(n - sum(has_depth)), "duration_s": duration,
                   "thermal_max": 0},
         "checksums": checksums,
+        "metadata": metadata,
+        "motion_format": {"quaternion": "xyzw", "direction": "device_to_reference",
+                          "reference_frame": "z_up", "clock_domain": "host_uptime_s", "hz": 100},
     }
     _json(rec / "manifest.json", manifest)
 
     # ground truth, next to the recording
     gt.mkdir(parents=True)
     shutil.copytree(raw / "labels", gt / "labels")
-    for name in ("poses.json", "object.ply", "hand.ply"):
+    for name in ("poses.json", "object.ply", "hand.ply", "hand_poses.json"):
         if (raw / name).exists():
             shutil.copy2(raw / name, gt / name)
     _json(gt / "meta.json", {
         "scenario": meta.get("scenario"), "object": meta.get("object"), "units": "m", "labels": LABELS,
         "calibration_frames": meta.get("calibration_frames", []), "eval_frames": meta.get("eval_frames", []),
         "events": meta.get("events", []), "up_O": meta.get("up_O", [0.0, 0.0, 1.0]),
-        "connectable": meta.get("connectable"), "split": meta.get("split"), "grips": meta.get("grips", []),
+        "connectable": meta.get("connectable"), "observability": meta.get("observability"),
+        "split": meta.get("split"), "variant": meta.get("variant"), "variant_factors": meta.get("variant_factors"),
+        "grips": meta.get("grips", []),
+        "hand_poses": "hand_poses.json" if (gt / "hand_poses.json").exists() else None,
         "rgb_size": [W, H], "depth_size": [w, h], "K": K, "camera_position": position, "mirrored": mirrored,
         "seed": manifest["seed"], "phases": phases, "frames": n, "recording": "../recording",
         "noise": manifest["synthetic"]["noise"], "noise_seed": seed, "drop_depth_every": drop_depth_every,
         "gap_s": gap, "generator": meta.get("generator")})
     shutil.rmtree(tmp, ignore_errors=True)
     return out
+
+
+pack_raw = pack
 
 
 # ============================================================================ geometry helpers
@@ -567,7 +607,7 @@ def _albedo(tex: dict, p: np.ndarray, face: np.ndarray) -> np.ndarray:
         out = base * (0.5 + 0.7 * v)[:, None]
         axis = face // 2
         uv = np.stack([np.where(axis == 0, p[:, 1], p[:, 0]), np.where(axis == 2, p[:, 1], p[:, 2])], axis=1)
-        motif = (face + seed) % 4
+        motif = (face + seed % 4) % 4
         fine = _vnoise(p * 160.0, seed + 5)
         stripes = np.sin(2 * np.pi * uv[:, 0] / 0.014 + 4 * v) > 0.35
         cell = np.floor(uv / 0.016)
@@ -588,6 +628,8 @@ def _albedo(tex: dict, p: np.ndarray, face: np.ndarray) -> np.ndarray:
         s = 0.5 + 0.5 * np.sin(2 * np.pi * (p[:, 0] * 40.0 + 3.0 * warp))
         fine = _vnoise(p * 140.0, seed + 1)[:, None]
         out = (cols[0] * (1 - s[:, None]) + cols[1] * s[:, None]) * (0.75 + 0.45 * fine)
+    elif kind == "solid":
+        out = np.broadcast_to(cols[0], (len(p), 3))
     else:                 # flat: low texture, conspicuous colour (hand proxy)
         out = cols[0] * (0.9 + 0.15 * _fbm(p * 40.0, seed))[:, None]
     return np.clip(out, 0.0, 1.0)
@@ -730,7 +772,7 @@ def _window(radius: float, c: np.ndarray, K: np.ndarray, W: int, H: int):
 
 
 def render(prims: list[_Prim], poses: dict, T_WC: np.ndarray, K: np.ndarray, size: tuple[int, int],
-           shade: bool = True, rays: np.ndarray | None = None):
+           shade: bool = True, rays: np.ndarray | None = None, lights=None):
     """Nearest-hit ray casting. Returns (rgb float HxWx3 in 0..1 | None, z HxW (0 = no hit),
     labels uint8 HxW). Pass 1 finds the nearest primitive per pixel, pass 2 shades each
     primitive's own pixels only."""
@@ -772,7 +814,7 @@ def render(prims: list[_Prim], poses: dict, T_WC: np.ndarray, K: np.ndarray, siz
         nW = nW @ T_WC[:3, :3].T
         dW = d[m] @ T_WC[:3, :3].T
         nW[(nW * dW).sum(1) > 0] *= -1          # two-sided surfaces face the camera
-        light = _AMBIENT + sum(I * np.clip(nW @ L, 0, None) for L, I in _LIGHTS)
+        light = _AMBIENT + sum(I * np.clip(nW @ L, 0, None) for L, I in (lights if lights is not None else _LIGHTS))
         rgb[m] = _albedo(pr.tex, p, f) * light[:, None]
     z = np.where(np.isfinite(zbuf), zbuf, 0.0).astype(np.float32)
     return (np.clip(rgb, 0, 1) if shade else None), z, labels
@@ -812,6 +854,28 @@ class SceneSpec:
     seed: int = 0
     t0: float = 1000.0
     split: str = "dev"
+    variant: int = 0               # deterministic factors; dev uses even indices, eval odd
+
+
+def _variant(spec: SceneSpec) -> int:
+    return 2 * spec.variant + int(spec.split == "eval")
+
+
+def _half(spec: SceneSpec) -> tuple[float, float, float]:
+    v = _variant(spec)
+    return (.045 + .001 * (v % 4), .03 + .001 * ((v // 2) % 5), .06 + .001 * (v % 7))
+
+
+def _target_prims(spec: SceneSpec) -> list[_Prim]:
+    v, half = _variant(spec), _half(spec)
+    colors = np.roll(np.asarray(_FACE_COLORS), v % 6, axis=0).tolist()
+    tex = {"kind": "faces", "colors": colors, "seed": spec.seed + 7 + 31 * v, "freq": 70 + v % 13}
+    keyed = spec.scenario in ("feature_covered", "locally_symmetric")
+    body = _Prim("cylinder" if keyed else "box", (half[0], half[2]) if keyed else half,
+                 "target", _T(), 1, {"kind": "solid", "colors": [colors[0]]} if keyed else tex)
+    # A raised, textured tab breaks shape symmetry; covering it makes the cylinder ambiguous.
+    tab = _Prim("box", (.016, .012, .014), "target", _T(t=[0, -(half[0] if keyed else half[1]) - .006, .025]), 1, tex)
+    return [body, tab]
 
 
 def _smooth(x: float) -> float:
@@ -828,19 +892,23 @@ def _held(yaw: float, tilt: float = 0.0, z: float = HOLD_Z, xy=(0.0, 0.0)) -> np
     return _T(_rot([1, 0, 0], tilt) @ _rot([0, 0, 1], yaw), [xy[0], xy[1], z])
 
 
-def _grip_T(name: str) -> np.ndarray:
+def _grip_T(name: str, half=BOX_HALF) -> np.ndarray:
     """Hand frame H in the object frame: origin at the contact face centre, +z into the object,
     +y towards the fingers' face."""
+    if name == "feature":
+        return _T(t=[0, -half[0] - .032, .025])
     axis, sign, finger = GRIPS[name]
     e = np.eye(3)
     z_h, y_h = -sign * e[axis], e[finger]
-    return _T(np.column_stack([np.cross(y_h, z_h), y_h, z_h]), sign * BOX_HALF[axis] * e[axis])
+    return _T(np.column_stack([np.cross(y_h, z_h), y_h, z_h]), sign * half[axis] * e[axis])
 
 
-def _hand_prims(body: str, grip: str) -> list[_Prim]:
+def _hand_prims(body: str, grip: str, half=BOX_HALF) -> list[_Prim]:
     """Palm, four fingers, thumb and forearm around the grip's contact face (hand frame)."""
-    hy = BOX_HALF[GRIPS[grip][2]]
     tex = {"kind": "flat", "colors": [_HAND_COLOR], "seed": 3}
+    if grip == "feature":
+        return [_Prim("box", (.025, .012, .022), body, _T(), 2, tex)]
+    hy = half[GRIPS[grip][2]]
     out = [_Prim("box", (0.04, hy + 0.012, 0.01), body, _T(t=[0, 0, -0.011]), 2, tex)]
     for x in (-0.027, -0.009, 0.009, 0.027):
         out.append(_Prim("cylinder", (0.0085, 0.03), body, _T(t=[x, hy + 0.0095, 0.02]), 2, tex))
@@ -854,15 +922,15 @@ def _hand_prims(body: str, grip: str) -> list[_Prim]:
 
 
 def _static_prims(spec: SceneSpec) -> list[_Prim]:
-    s = spec.seed
+    s = spec.seed + 31 * _variant(spec)
     prims = [_Prim("dome", (1.6,), "world", _T(), 0, {"kind": "noise", "colors": [(0.55, 0.6, 0.65), (0.8, 0.75, 0.65)],
                                                        "seed": s + 101, "freq": 4.0}),
              _Prim("rect", (0.45, 0.35), "world", _T(t=[0, 0.05, 0]), 5,
                    {"kind": "wood", "colors": [(0.45, 0.28, 0.14), (0.7, 0.5, 0.3)], "seed": s + 102})]
-    prims.append(_Prim("box", BOX_HALF, "target", _T(), 1, {"kind": "faces", "colors": _FACE_COLORS, "seed": s + 7}))
+    prims.extend(_target_prims(spec))
     if spec.scenario == "clutter":
         similar = [_FACE_COLORS[i] for i in (1, 0, 3, 2, 4, 5)]   # same palette, other faces / motifs
-        prims.append(_Prim("box", BOX_HALF, "world", _T(_rot([0, 0, 1], 35), [0.12, 0.13, BOX_HALF[2]]), 3,
+        prims.append(_Prim("box", _half(spec), "world", _T(_rot([0, 0, 1], 35 + _variant(spec) % 40), [0.12, 0.13, _half(spec)[2]]), 3,
                            {"kind": "faces", "colors": similar, "seed": s + 8}))
         prims += [_Prim("cylinder", (0.04, 0.05), "world", _T(t=[-0.17, 0.12, 0.05]), 0,
                         {"kind": "noise", "colors": [(0.9, 0.9, 0.9), (0.2, 0.3, 0.6)], "seed": s + 11, "freq": 50.0}),
@@ -874,6 +942,14 @@ def _static_prims(spec: SceneSpec) -> list[_Prim]:
                         {"kind": "noise", "colors": [(0.3, 0.15, 0.1), (0.75, 0.6, 0.4)], "seed": s + 14, "freq": 45.0}),
                   _Prim("cylinder", (0.025, 0.11), "occluder", _T(), 4,
                         {"kind": "noise", "colors": [(0.1, 0.55, 0.2), (0.6, 0.9, 0.5)], "seed": s + 15, "freq": 35.0})]
+    if spec.scenario == "same_depth_distractor":
+        prims.append(_Prim("box", _half(spec), "distractor", _T(), 3,
+                           {"kind": "faces", "colors": _FACE_COLORS[::-1], "seed": s + 8}))
+    if spec.scenario == "foreground_crossing":
+        prims.append(_Prim("box", (.025, .03, .09), "occluder", _T(), 4,
+                           {"kind": "noise", "colors": [(0.1, .55, .2), (.6, .9, .5)], "seed": s + 15}))
+    if spec.scenario == "feature_covered":
+        prims.extend(_hand_prims("feature_hand", "feature", _half(spec)))
     return prims
 
 
@@ -897,6 +973,7 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
     """Poses of everything at one frame: target, hands (attached or moving), occluder, phone.
     Forearms point down or away from the phone, so a turning hand never sweeps into it."""
     sc = spec.scenario
+    half = _half(spec)
     hands: dict[str, tuple[np.ndarray, str]] = {}
     attached: dict[str, str] = {}
     cam = {"az": -90.0, "el": 15.0, "dist": spec.distance_m, "tremor_m": 0.0006, "roll_deg": 0.8}
@@ -904,7 +981,7 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
 
     def hand(name, grip, T_WO, d=0.0):
         """Hand on the object, or ``d`` metres back from its contact pose (and raised)."""
-        hands[name] = (_T(t=[0, 0, 0.6 * d]) @ T_WO @ _grip_T(grip) @ _T(t=[0, 0, -d]), grip)
+        hands[name] = (_T(t=[0, 0, 0.6 * d]) @ T_WO @ _grip_T(grip, half) @ _T(t=[0, 0, -d]), grip)
         if d == 0.0:
             attached[name] = grip
 
@@ -920,7 +997,7 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
         else:
             cam.update(az=-90.0 + 20.0 * math.sin(2 * math.pi * u), el=15.0 + 8.0 * u)
     elif sc == "camera_orbit":
-        T_WO = _T(_rot([0, 0, 1], 20.0), [0, 0, BOX_HALF[2]])
+        T_WO = _T(_rot([0, 0, 1], 20.0), [0, 0, half[2]])
         cam.update(az=-90.0 + 360.0 * u, el=20.0 + 15.0 * math.sin(math.pi * u),
                    dist=spec.distance_m * (1 + 0.08 * math.sin(2 * math.pi * u)))
     elif sc == "regrip":
@@ -932,10 +1009,10 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
             hand("hand0", "below", T_WO, 0.25 * _ramp(u, 0.5, 0.6))
         if u >= 0.4:
             hand("hand1", "side_x", T_WO, 0.25 * (1 - _ramp(u, 0.4, 0.5)))
-    elif sc == "setdown":
+    elif sc in ("setdown", "release_recontact"):
         # held from behind, set down, phone moves round, picked up at the side, turned again
         yaw = 120.0 * _ramp(u, 0.0, 0.2) + 120.0 * _ramp(u, 0.8, 1.0)
-        z = HOLD_Z + (BOX_HALF[2] - HOLD_Z) * (_ramp(u, 0.2, 0.3) - _ramp(u, 0.7, 0.8))
+        z = HOLD_Z + (half[2] - HOLD_Z) * (_ramp(u, 0.2, 0.3) - _ramp(u, 0.7, 0.8))
         tilt = -30.0 * math.sin(math.pi * _ramp(u, 0.8, 1.0))
         T_WO = _held(yaw, tilt, z)
         if u <= 0.4:
@@ -943,33 +1020,149 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
         if u >= 0.6:
             hand("hand1", "side_x", T_WO, 0.25 * (1 - _ramp(u, 0.6, 0.7)))
         cam.update(az=-90.0 + 100.0 * _ramp(u, 0.35, 0.65), el=18.0)
+        if sc == "release_recontact":
+            cam.update(az=-90.0 + 25.0 * u)
+    elif sc == "support_contact":
+        z = HOLD_Z + (half[2] - HOLD_Z) * (_ramp(u, .25, .4) - _ramp(u, .65, .85))
+        T_WO = _held(35 * u, z=z)
+        hand("hand0", "back_y", T_WO)
+    elif sc == "underside":
+        T_WO = _held(50 * u, -110 * _ramp(u, .35, .75))
+        hand("hand0", "side_x", T_WO)
+        cam.update(el=5.0)
+    elif sc in ("feature_covered", "locally_symmetric"):
+        T_WO = _held(180 * _ramp(u, .3, .8) if sc == "locally_symmetric" else 30 * u)
+        hand("hand0", "below", T_WO)
+        cam.update(tremor_m=0.0, roll_deg=0.0)
+    elif sc in ("same_depth_distractor", "foreground_crossing", "exit_reentry", "co_motion"):
+        T_WO = _held(65 * u if sc != "co_motion" else 0)
+        hand("hand0", "below", T_WO)
+        cam.update(tremor_m=0.0, roll_deg=0.0)
     else:
         raise ValueError(f"unknown scenario {sc!r} (have {', '.join(SCENARIOS)})")
 
     P = T_WO[:3, 3].copy()                                  # the phone follows the nominal position
     amp = {"settle": 1.0, "upright": 0.3, "scan": 1.0}[phase]
-    if attached:                                            # held: hand tremor moves object + hands
+    if attached and sc != "co_motion":                    # held: hand tremor moves object + hands
         dt, dR = _tremor(t, spec.seed + 1, 0.0005 * amp, 0.3 * amp)
         T_WO = _T(dR, dt) @ T_WO
         for name, grip in attached.items():
-            hands[name] = (T_WO @ _grip_T(grip), grip)
+            hands[name] = (T_WO @ _grip_T(grip, half), grip)
+    # Camera path varies independently of the frozen transition times.
+    if sc != "co_motion":
+        cam["az"] += (_variant(spec) % 11) * math.sin(2 * math.pi * u)
     el, az = math.radians(cam["el"]), math.radians(cam["az"])
     C = P + cam["dist"] * np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])
     dC, _ = _tremor(t, spec.seed + 2, cam["tremor_m"] * amp, 0.0)
     C = C + dC
     roll = cam["roll_deg"] * amp * math.sin(2 * math.pi * 1.3 * t + spec.seed)
-    if sc == "clutter" and phase == "scan" and 0.35 <= u <= 0.65:
+    if sc in ("clutter", "foreground_crossing") and phase == "scan" and 0.35 <= u <= 0.65:
         s = -1 + 2 * (u - 0.35) / 0.3                     # a bottle crosses between phone and target
         lateral = np.cross(P - C, [0, 0, 1])
         lateral /= np.linalg.norm(lateral)
         occluder = _T(t=C + 0.45 * (P - C) + 0.13 * s * lateral)
-    return {"T_WO": T_WO, "hands": hands, "attached": attached, "C": C, "P": P, "roll": roll, "occluder": occluder}
+    extra = {}
+    if sc == "same_depth_distractor":
+        lateral = np.cross(P - C, [0, 0, 1])
+        lateral /= np.linalg.norm(lateral)
+        extra["distractor"] = _T(_rot([0, 0, 1], 30 + _variant(spec) % 40),
+                                 P + lateral * (.12 + .025 * math.sin(2 * math.pi * u)))
+    if sc == "feature_covered" and phase == "scan" and .3 <= u <= .8:
+        extra["feature_hand"] = T_WO @ _grip_T("feature", half)
+    if sc == "exit_reentry":
+        lateral = np.cross(P - C, [0, 0, 1])
+        lateral /= np.linalg.norm(lateral)
+        shift = _T(t=lateral * .45 * (_ramp(u, .25, .4) - _ramp(u, .6, .8)))
+        T_WO = shift @ T_WO
+        hands = {name: (shift @ T, grip) for name, (T, grip) in hands.items()}
+    if sc == "co_motion":
+        shared = _T(_rot([0, 0, 1], (100 + _variant(spec) % 11) * u), [.06 * math.sin(math.pi * u), .03 * u, .02 * u])
+        T_WO = shared @ T_WO
+        hands = {name: (shared @ T, grip) for name, (T, grip) in hands.items()}
+        C, P = (shared[:3, :3] @ p + shared[:3, 3] for p in (C, P))
+    return {"T_WO": T_WO, "hands": hands, "attached": attached, "C": C, "P": P,
+            "roll": roll, "occluder": occluder, "extra": extra}
 
 
 def _box_mesh(half) -> tuple[np.ndarray, np.ndarray]:
     import trimesh
     m = trimesh.creation.box(extents=2 * np.asarray(half))
     return np.asarray(m.vertices), np.asarray(m.faces)
+
+
+def _target_mesh(spec: SceneSpec) -> tuple[np.ndarray, np.ndarray]:
+    """Exterior of the body + tab union; internal overlap faces are not ground truth."""
+    import trimesh
+
+    body, tab = _target_prims(spec)
+    vertices, faces, indices = [], [], {}
+
+    def polygon(points):
+        ids = []
+        for p in points:
+            key = tuple(np.round(p, 12))
+            if key not in indices:
+                indices[key] = len(vertices)
+                vertices.append(key)
+            ids.append(indices[key])
+        for i in range(1, len(ids) - 1):
+            faces.append([ids[0], ids[i], ids[i + 1]])
+
+    lo, hi = tab.T_BP[:3, 3] - tab.size, tab.T_BP[:3, 3] + tab.size
+    if body.kind == "box":
+        half = np.asarray(body.size)
+        grid = [np.unique([-half[k], half[k], lo[k], hi[k]]) for k in range(3)]
+        shape = tuple(len(g) - 1 for g in grid)
+        occupied = np.zeros(shape, bool)
+        for cell in np.ndindex(shape):
+            p = np.array([(grid[k][cell[k]] + grid[k][cell[k] + 1]) / 2 for k in range(3)])
+            occupied[cell] = body.contains(p) or tab.contains(p - tab.T_BP[:3, 3])
+        for cell in np.ndindex(shape):
+            if not occupied[cell]:
+                continue
+            for axis in range(3):
+                other = [k for k in range(3) if k != axis]
+                for side in (0, 1):
+                    neighbour = list(cell)
+                    neighbour[axis] += 2 * side - 1
+                    if 0 <= neighbour[axis] < shape[axis] and occupied[tuple(neighbour)]:
+                        continue
+                    points = []
+                    for a, b in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                        idx = list(cell)
+                        idx[axis] += side
+                        idx[other[0]] += a
+                        idx[other[1]] += b
+                        points.append([grid[k][idx[k]] for k in range(3)])
+                    polygon(points)
+    else:
+        # Cut the tab's attachment window out of the cylinder, and close the tab's sides
+        # against that same ring. 128 sides keep the analytic/mesh difference below 0.02 mm.
+        radius, hz = body.size
+        alpha = math.asin(hi[0] / radius)
+        angles = np.unique(np.r_[np.linspace(-math.pi, math.pi, 129)[:-1], -math.pi / 2 - alpha, -math.pi / 2 + alpha])
+        ring = np.column_stack([radius * np.cos(angles), radius * np.sin(angles)])
+        zs = [-hz, lo[2], hi[2], hz]
+        for i, a in enumerate(ring):
+            b = ring[(i + 1) % len(ring)]
+            in_window = -math.pi / 2 - alpha - 1e-10 <= angles[i] < -math.pi / 2 + alpha - 1e-10
+            polygon([[0, 0, -hz], [*b, -hz], [*a, -hz]])
+            polygon([[0, 0, hz], [*a, hz], [*b, hz]])
+            for layer in range(3):
+                if layer == 1 and in_window:
+                    continue
+                polygon([[*a, zs[layer]], [*b, zs[layer]], [*b, zs[layer + 1]], [*a, zs[layer + 1]]])
+            if in_window:
+                for z in (lo[2], hi[2]):
+                    polygon([[*a, z], [*b, z], [b[0], lo[1], z], [a[0], lo[1], z]])
+                polygon([[a[0], lo[1], lo[2]], [b[0], lo[1], lo[2]],
+                         [b[0], lo[1], hi[2]], [a[0], lo[1], hi[2]]])
+        for x in (lo[0], hi[0]):
+            y = -math.sqrt(radius * radius - x * x)
+            polygon([[x, y, lo[2]], [x, lo[1], lo[2]], [x, lo[1], hi[2]], [x, y, hi[2]]])
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+    mesh.fix_normals()
+    return np.asarray(mesh.vertices), np.asarray(mesh.faces)
 
 
 def _prim_mesh(pr: _Prim) -> tuple[np.ndarray, np.ndarray]:
@@ -1023,6 +1216,18 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         raise ValueError(f"unknown scenario {spec.scenario!r} (have {', '.join(SCENARIOS)})")
     if spec.camera_position not in R_CAM_FROM_DEVICE:
         raise ValueError("camera_position must be back or front")
+    if spec.split not in ("dev", "eval") or not isinstance(spec.variant, int) or spec.variant < 0:
+        raise ValueError("split must be dev/eval and variant must be a non-negative integer")
+    if not math.isfinite(spec.fps) or spec.fps <= 0:
+        raise ValueError("fps must be positive")
+    if any(not math.isfinite(s) or s < 0 for s in (spec.settle_s, spec.upright_s, spec.scan_s)):
+        raise ValueError("phase durations must be non-negative")
+    if any(not isinstance(s, int) or s < 2 for s in (*spec.rgb_size, *spec.depth_size)):
+        raise ValueError("image sizes must be positive integer pairs")
+    if any(s % 2 for s in spec.rgb_size):
+        raise ValueError("HEVC yuv420 requires even RGB dimensions")
+    if not 0 < spec.hfov_deg < 180 or spec.distance_m <= 0:
+        raise ValueError("field of view and camera distance must be positive")
     raw = Path(raw_dir)
     shutil.rmtree(raw, ignore_errors=True)
     for sub in ("rgb", "depth", "labels"):
@@ -1032,29 +1237,39 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
     Kd = depth_K(K, spec.rgb_size, spec.depth_size)
     rays_rgb, rays_d = _rays(K, W, H), _rays(Kd, w, h)
     prims = _static_prims(spec)
+    v = _variant(spec)
+    light_R = _rot([0, 0, 1], v * 13 % 120)
+    lights = [(light_R @ L, I * (1 - .02 * (v % 4))) for L, I in _LIGHTS]
     timeline = _timeline(spec)
     n = len(timeline)
     if n == 0:
         raise ValueError("the scene has no frames")
-    frames, poses_out, grip_frames = [], [], {}
+    frames, poses_out, grip_frames, hand_poses = [], [], {}, []
     prims_by_hand: dict[str, list[_Prim]] = {}   # each hand body keeps one grip shape
     for i, (phase, u) in enumerate(timeline):
         t = spec.t0 + i / spec.fps
         st = _state(spec, phase, u, t)
         for name, (_, grip) in st["hands"].items():
-            prims_by_hand.setdefault(name, _hand_prims(name, grip))
+            prims_by_hand.setdefault(name, _hand_prims(name, grip, _half(spec)))
         for name, grip in st["attached"].items():
             grip_frames.setdefault((name, grip), []).append(i)
+        actual_hands = dict(st["hands"])
+        if "feature_hand" in st["extra"]:
+            actual_hands["feature_hand"] = (st["extra"]["feature_hand"], "feature")
+            grip_frames.setdefault(("feature_hand", "feature"), []).append(i)
+        hand_poses.append({"id": i, "hands": [
+            {"hand": name, "name": grip, "T_OH": (_inv(st["T_WO"]) @ T).ravel().tolist()}
+            for name, (T, grip) in actual_hands.items()]})
         T_WC, R_WD = device_pose(st["C"], st["P"], spec.camera_position, st["roll"])
         body = {"world": np.eye(4), "target": st["T_WO"], "occluder": st["occluder"],
-                **{name: T for name, (T, _) in st["hands"].items()}}
+                **{name: T for name, (T, _) in st["hands"].items()}, **st["extra"]}
         scene = prims + [p for ps in prims_by_hand.values() for p in ps]
         for pr in scene:
             if body.get(pr.body) is not None:
                 local = _inv(body[pr.body] @ pr.T_BP) @ np.append(st["C"], 1.0)
                 if pr.contains(local[:3]):
                     raise RuntimeError(f"frame {i}: the phone is inside a {pr.kind} ({pr.body})")
-        rgb, _, labels = render(scene, body, T_WC, K, (W, H), rays=rays_rgb)
+        rgb, _, labels = render(scene, body, T_WC, K, (W, H), rays=rays_rgb, lights=lights)
         _, z, _ = render(scene, body, T_WC, Kd, (w, h), shade=False, rays=rays_d)
         noise = np.random.default_rng([spec.seed, 7, i]).normal(0, 1.0, rgb.shape)   # sensor noise, ~1 level
         img = np.clip(rgb * 255 + noise, 0, 255).astype(np.uint8)
@@ -1088,39 +1303,53 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
             phases.append({"name": name, "t0": round(spec.t0 + (ids[0] - 0.5) * dt, 6),
                            "t1": round(spec.t0 + (ids[-1] + 0.5) * dt, 6)})
     scan = [i for i, (p, _) in enumerate(timeline) if p == "scan"]
-    pre_event = {"regrip": 0.4, "setdown": 0.2}.get(spec.scenario, 1.0)
-    window = [i for i in scan if timeline[i][1] <= pre_event + 1e-9] or scan
+    events = EVENTS.get(spec.scenario, [])
+    pre_event = min((a for _, a, _ in events), default=1.0)
+    window = [i for i in scan if not events or timeline[i][1] < pre_event]
+    if not window:
+        window = [i for i, (phase, _) in enumerate(timeline) if phase != "scan"]
     calib = sorted({window[round(k * (len(window) - 1) / 4)] for k in range(5)}) if window else []
-    events = {"regrip": [("regrip", 0.4, 0.6)],
-              "setdown": [("set_down", 0.2, 0.4), ("pick_up", 0.6, 0.8)],
-              "clutter": [("occluder_crossing", 0.35, 0.65)]}.get(spec.scenario, [])
     ev = []
     for name, a, b in events:
         ids = [i for i in scan if a <= timeline[i][1] <= b]
         if ids:
-            ev.append({"name": name, "frames": [ids[0], ids[-1]]})
+            # One alignment for the whole clip, never fitted again after a grip change.
+            ev.append({"name": name, "frames": [ids[0], ids[-1]], "calibration_frames": calib,
+                       "observability": "ambiguous" if spec.scenario in AMBIGUOUS else "connectable"})
     grips = []
     for g, ((name, grip), ids) in enumerate(sorted(grip_frames.items(), key=lambda kv: kv[1][0])):
         grips.append({"grip": g, "hand": name, "name": grip, "frames": [ids[0], ids[-1]],
-                      "T_OH": [float(x) for x in _grip_T(grip).ravel()]})
+                      "T_OH": [float(x) for x in _grip_T(grip, _half(spec)).ravel()]})
     meta = {
         "format": RAW_FORMAT, "version": 1, "generator": "scanforge synthetic.py (CPU procedural ray casting)",
-        "scenario": spec.scenario, "object": "box_9x6x12cm", "prompt": spec.prompt, "fps": spec.fps,
+        "scenario": spec.scenario, "object": f"keyed_{'cylinder' if spec.scenario in ('feature_covered', 'locally_symmetric') else 'box'}_{v}",
+        "prompt": spec.prompt, "fps": spec.fps,
         "rgb_size": [W, H], "depth_size": [w, h], "K": [float(x) for x in K.ravel()],
         "camera_position": spec.camera_position, "mirrored": spec.mirrored, "seed": seed, "phases": phases,
         "calibration_frames": calib, "eval_frames": [i for i in scan if i not in calib], "events": ev,
-        "up_O": [0.0, 0.0, 1.0], "connectable": True, "split": spec.split, "grips": grips,
-        "object_half_extents_m": list(BOX_HALF),
+        "up_O": [0.0, 0.0, 1.0], "connectable": spec.scenario not in AMBIGUOUS,
+        "observability": "ambiguous" if spec.scenario in AMBIGUOUS else "connectable",
+        "split": spec.split, "variant": spec.variant, "grips": grips,
+        "variant_factors": {"object": list(_half(spec)), "material": {"seed": spec.seed + 7 + 31 * v, "palette": v % 6},
+                            "distractor": {"seed": spec.seed + 31 * v + 8, "yaw": 35 + v % 40},
+                            "motion": {"azimuth_amplitude_deg": v % 11},
+                            "lighting": [{"direction": L.tolist(), "intensity": I} for L, I in lights]},
+        "object_half_extents_m": list(_half(spec)),
         "frames": [{k: v for k, v in f.items() if k not in ("phase", "_labels")} for f in frames],
     }
     (raw / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     (raw / "poses.json").write_text(json.dumps({"frames": poses_out}), encoding="utf-8")
-    write_ply(raw / "object.ply", *_box_mesh(BOX_HALF))
+    grip_ids = {(g["hand"], g["name"]): g["grip"] for g in grips}
+    for frame in hand_poses:
+        for hnd in frame["hands"]:
+            hnd["grip"] = grip_ids[(hnd["hand"], hnd.pop("name"))]
+    _json(raw / "hand_poses.json", {"frames": hand_poses})
+    write_ply(raw / "object.ply", *_target_mesh(spec))
     if grips:
         verts, faces, tags, offset = [], [], [], 0
         for g in grips:
             T_OH = np.asarray(g["T_OH"]).reshape(4, 4)
-            for pr in _hand_prims("hand", g["name"]):
+            for pr in _hand_prims("hand", g["name"], _half(spec)):
                 v, f = _prim_mesh(pr)
                 verts.append(v @ T_OH[:3, :3].T + T_OH[:3, 3])
                 faces.append(f + offset)
@@ -1164,6 +1393,8 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--front", action="store_true", help="front (TrueDepth) camera")
     m.add_argument("--mirrored", action="store_true")
     m.add_argument("--prompt")
+    m.add_argument("--split", choices=("dev", "eval"), default="dev")
+    m.add_argument("--variant", type=int, default=0)
     for q in (p, m):
         q.add_argument("--noise", choices=sorted(NOISE_PRESETS), default="iphone_lidar")
         q.add_argument("--drop-depth", type=int, default=0, metavar="N", help="drop the depth of every Nth frame")
@@ -1180,7 +1411,7 @@ def main(argv: list[str] | None = None) -> int:
                          rgb_size=tuple(a.size), depth_size=tuple(a.depth_size),
                          camera_position="front" if a.front else "back", mirrored=a.mirrored, prompt=a.prompt,
                          noise=a.noise, drop_depth_every=a.drop_depth, gap_s=a.gap, segment_seconds=a.segment_seconds,
-                         seed=a.seed, confidence=a.confidence)
+                         seed=a.seed, confidence=a.confidence, split=a.split, variant=a.variant)
         out = make_scene(a.out, spec)
     print(out / "recording")
     return 0
