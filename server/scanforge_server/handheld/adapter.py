@@ -564,6 +564,12 @@ def select_frames(frames, seed_id, cfg=settings):
         chosen, stride = fallback, fallback_stride
     if chosen is None:
         raise ToolError(f'recording too long for the tracking budget: {smallest} required frames exceed hard cap {cfg.hh_track_hard_cap}')
+    # A short recording already fits both budgets. Subsampling it merely to
+    # satisfy the maximum gap throws away usable motion overlap (and can drop
+    # predeclared evaluation/calibration observations). Keep its temporal support;
+    # long recordings retain the time/sharpness/ROI policy below.
+    if n <= min(cfg.hh_max_track_frames, cfg.hh_track_hard_cap, cfg.hh_max_pose_frames):
+        chosen, stride = set(range(n)), 1
     if len(mandatory_pose) > cfg.hh_max_pose_frames:
         raise ToolError(f'Seed and upright phase require {len(mandatory_pose)} pose frames, exceeding pose budget {cfg.hh_max_pose_frames}')
     pose = set(mandatory_pose)

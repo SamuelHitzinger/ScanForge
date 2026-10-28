@@ -21,9 +21,11 @@ from .. import adapter, labels, transitions
 from ..provenance import atomic_json, code_version, sha256
 from . import contract
 
-CONFIG = {'version': 'colmap-masked-1', 'erode_px': 2., 'max_num_features': 16384,
+CONFIG = {'version': 'colmap-masked-2', 'erode_px': 2., 'max_num_features': 16384,
           'max_images': 300, 'min_model_size': 3, 'init_min_num_inliers': 100,
           'min_frame_inliers': 15,
+          'duplicate_min_matches': 30, 'duplicate_min_fraction': .8,
+          'duplicate_median_px': .5, 'duplicate_p90_px': 1.,
           'num_threads': 8, 'gpu_index': '0', 'timeout_s': 1800,
           'transitions': transitions.CONFIG}
 
@@ -39,13 +41,18 @@ def configuration(overrides=None):
     cfg['transitions'] = transitions.configuration(overrides.get('transitions'))
     if not np.isfinite(cfg['erode_px']) or cfg['erode_px'] < 0:
         raise ValueError('erode_px must be finite and nonnegative')
-    for key in ('max_num_features', 'max_images', 'min_model_size', 'init_min_num_inliers', 'min_frame_inliers', 'num_threads'):
+    for key in ('max_num_features', 'max_images', 'min_model_size', 'init_min_num_inliers', 'min_frame_inliers', 'num_threads', 'duplicate_min_matches'):
         if isinstance(cfg[key], bool) or int(cfg[key]) != cfg[key] or cfg[key] < 1:
             raise ValueError(f'{key} must be a positive integer')
     if cfg['max_images'] > 300 or cfg['min_model_size'] < 2:
         raise ValueError('Masked COLMAP supports at most 300 images and models of at least 2 images')
     if not np.isfinite(cfg['timeout_s']) or cfg['timeout_s'] <= 0:
         raise ValueError('timeout_s must be positive and finite')
+    for key in ('duplicate_min_fraction', 'duplicate_median_px', 'duplicate_p90_px'):
+        if not np.isfinite(cfg[key]) or cfg[key] <= 0:
+            raise ValueError(f'{key} must be positive and finite')
+    if cfg['duplicate_min_fraction'] > 1 or cfg['duplicate_median_px'] > cfg['duplicate_p90_px']:
+        raise ValueError('Invalid duplicate-view fraction or displacement bounds')
     return cfg
 
 
@@ -130,6 +137,94 @@ def _seed_database(database, camera, ids):
             db.execute('INSERT INTO images(image_id,name,camera_id) VALUES(?,?,1)', (iid, contract.frame_name(fid)))
             db.execute('INSERT INTO frames(frame_id,rig_id) VALUES(?,1)', (iid,))
             db.execute('INSERT INTO frame_data(frame_id,data_id,sensor_id,sensor_type) VALUES(?,?,1,0)', (iid, iid))
+
+
+def mapping_frames(database, groups, *, config=None):
+    """Keep one observed representative of a near-identical view for mapping.
+
+    Use only already support-filtered, geometrically matched keypoints. A large
+    one-to-one overlap must have subpixel median and <=1px p90 displacement.
+    Suppression is direct, never transitive, and never crosses a rejected event.
+    This is NOT a pose constraint: deferred frames keep their identity evidence
+    and require independent 2D-3D registration later, never a copied pose.
+    Textureless or weakly matched views are untouched.
+    """
+    cfg = configuration(config)
+    membership = {fid: n for n, group in enumerate(groups) for fid in group}
+    with closing(sqlite3.connect(database)) as db:
+        names = dict(db.execute('SELECT image_id, name FROM images'))
+        features = {iid: np.frombuffer(blob or b'', np.float32).reshape(rows, cols)[:, :2]
+                    for iid, rows, cols, blob in db.execute('SELECT image_id, rows, cols, data FROM keypoints')}
+        ids = {iid: contract.parse_frame_name(name) for iid, name in names.items()}
+        links = {}
+        for pair, rows, cols, blob, model in db.execute(
+                'SELECT pair_id, rows, cols, data, config FROM two_view_geometries'):
+            if model not in (2, 3, 4, 5, 6) or rows < cfg['duplicate_min_matches'] or cols != 2:
+                continue
+            i, j = divmod(pair, transitions.PAIR_BASE)
+            a, b = ids.get(i), ids.get(j)
+            if a not in membership or b not in membership or membership[a] != membership[b]:
+                continue
+            if blob is None or len(blob) != rows * 8:
+                raise ValueError('Malformed COLMAP two-view inlier data')
+            matches = np.frombuffer(blob, np.uint32).reshape(-1, 2)
+            counts = [len(np.unique(matches[:, axis])) for axis in (0, 1)]
+            if min(counts) < cfg['duplicate_min_matches'] or counts != [rows, rows]:
+                continue
+            if rows < cfg['duplicate_min_fraction'] * min(len(features[i]), len(features[j])):
+                continue
+            displacement = np.linalg.norm(features[i][matches[:, 0]] - features[j][matches[:, 1]], axis=1)
+            if (np.median(displacement) <= cfg['duplicate_median_px'] and
+                    np.percentile(displacement, 90) <= cfg['duplicate_p90_px']):
+                links.setdefault(a, set()).add(b)
+                links.setdefault(b, set()).add(a)
+    counts = {ids[i]: len(k) for i, k in features.items()}
+    output, duplicate_of = [], {}
+    for group in groups:
+        kept = set()
+        for fid in sorted(group, key=lambda i: (-counts.get(i, 0), i)):
+            if fid in duplicate_of:
+                continue
+            kept.add(fid)
+            for other in sorted(links.get(fid, ())):
+                if other not in kept and other not in duplicate_of:
+                    duplicate_of[other] = fid
+        output.append(sorted(kept))
+    return output, duplicate_of
+
+
+def register_duplicates(command, database, model, text_model, group, duplicate_of, cfg):
+    """PnP-register deferred views against an existing model, never initialize one.
+
+    Limit the database cache to this model and its directly deferred views. A
+    missing representative cannot attach a new fragment; neither another model
+    nor a rejected transition group can be reached by this pass. Intrinsics and
+    structure stay fixed; COLMAP's normal absolute-pose inlier checks still apply.
+    """
+    from ...pipeline.colmap_model import read_model
+    reconstruction = read_model(text_model)
+    registered = {contract.parse_frame_name(im.name) for im in reconstruction.images.values()}
+    if not registered <= set(group):
+        raise ToolError('Mapper model crosses a rejected transition boundary')
+    deferred = {i for i in group if i not in registered and duplicate_of.get(i) in registered}
+    if not deferred or not reconstruction.points:
+        return text_model
+    names = text_model.with_name(text_model.name + '_registration.txt')
+    names.write_text('\n'.join(contract.frame_name(i) for i in sorted(registered | deferred)) + '\n', encoding='utf-8')
+    output = text_model.with_name(text_model.name + '_registered_bin')
+    output.mkdir()
+    command('image_registrator', '--database_path', database, '--input_path', model, '--output_path', output,
+            '--Mapper.image_list_path', names, '--Mapper.ba_refine_focal_length', 0,
+            '--Mapper.ba_refine_principal_point', 0, '--Mapper.ba_refine_extra_params', 0,
+            '--Mapper.ba_refine_sensor_from_rig', 0, '--Mapper.structure_less_registration_fallback', 0,
+            '--Mapper.num_threads', cfg['num_threads'], '--Mapper.random_seed', 0)
+    converted = text_model.with_name(text_model.name + '_registered')
+    converted.mkdir()
+    command('model_converter', '--input_path', output, '--output_path', converted, '--output_type', 'TXT')
+    recovered = read_model(converted)
+    if not {contract.parse_frame_name(im.name) for im in recovered.images.values()} <= registered | deferred:
+        raise ToolError('Duplicate registration escaped its component image list')
+    return converted
 
 
 def _write_points(path, points):
@@ -235,8 +330,9 @@ def run_colmap(job_dir, labels_dir, *, pass_number=1, config=None, report_path=N
     connections = transitions.read_connections(database)
     decisions = transitions.verify_events(events, table, connections, config=cfg['transitions'])
     groups = transitions.partition_frames(eligible, decisions)
+    mapping_groups, duplicate_of = mapping_frames(database, groups, config=cfg)
     models, mapper_failures = [], []
-    for group_id, group in enumerate(groups):
+    for group_id, group in enumerate(mapping_groups):
         if len(group) < 2:
             continue
         update(.5 + .4 * group_id / len(groups), 'Placing object frames')
@@ -262,6 +358,11 @@ def run_colmap(job_dir, labels_dir, *, pass_number=1, config=None, report_path=N
                 txt = work / f'model_{len(models)}'
                 txt.mkdir()
                 command('model_converter', '--input_path', model, '--output_path', txt, '--output_type', 'TXT')
+                try:
+                    txt = register_duplicates(command, database, model, txt, groups[group_id], duplicate_of, cfg)
+                except ToolError as exc:
+                    # Keep the original model if independent recovery abstains.
+                    mapper_failures.append({'group': group_id, 'stage': 'duplicate_registration', 'error': str(exc)})
                 models.append(txt)
     backend_cfg = {**cfg, 'pass_number': pass_number}
     result = contract.from_colmap(models, None, {'name': 'colmap_masked', 'version': version, 'config': backend_cfg},
@@ -269,6 +370,10 @@ def run_colmap(job_dir, labels_dir, *, pass_number=1, config=None, report_path=N
     reject_unsupported_poses(result, min_inliers=cfg['min_frame_inliers'])
     for f in result.frames:
         f.diagnostics['keypoints'] = stats.get(f.id, {'before': 0, 'after': 0})
+        if f.id in duplicate_of:
+            f.diagnostics['duplicate_of'] = duplicate_of[f.id]
+            if not f.valid:
+                f.diagnostics['excluded'] = 'near_duplicate_view_not_registered'
         if f.id not in eligible:
             f.diagnostics['excluded'] = 'not_pose_keyframe' if f.id not in {r['id'] for r in pose_frames} else 'identity_not_usable'
     transitions.attach_diagnostics(result, decisions, config=cfg['transitions'])
@@ -294,11 +399,15 @@ def run_colmap(job_dir, labels_dir, *, pass_number=1, config=None, report_path=N
         artifacts[c.geometry['file']] = point_path
     summary = {'keypoints': stats, 'eligible_frames': eligible, 'registered_frames': sum(f.valid for f in result.frames),
                'verified_connections': connections, 'transitions': decisions, 'groups': groups,
+               'mapping_groups': mapping_groups, 'duplicate_of': duplicate_of,
+               'registered_duplicates': [f.id for f in result.frames if f.valid and f.id in duplicate_of],
                'mapper_failures': mapper_failures, 'runtime_s': time.monotonic() - started}
     atomic_json(work / 'database_stats.json', summary)
     artifacts['database_stats.json'] = work / 'database_stats.json'
     # Retain actual verified pairs for auditing and future geometry diagnostics.
     artifacts['database.db'] = database
+    if (work / 'colmap.log').exists():
+        artifacts['colmap.log'] = work / 'colmap.log'
     result.validate()
     if fingerprint != {p.relative_to(job).as_posix(): sha256(p) for p in source_paths}:
         raise ToolError('Pose inputs changed during COLMAP; retry with a stable mask revision')
@@ -307,9 +416,12 @@ def run_colmap(job_dir, labels_dir, *, pass_number=1, config=None, report_path=N
     if not result.components or max(c.frames for c in result.components) < 2:
         raise ToolError("Couldn't place enough frames of the object. Keep textured parts visible across views and grip changes. "
                         f'Diagnostics: {path.parent / "database_stats.json"}')
-    missing = len(eligible) - sum(f.valid for f in result.frames)
+    missing = len(eligible) - len(duplicate_of) - sum(f.valid for f in result.frames if f.id not in duplicate_of)
     if missing and warnings is not None:
-        warnings.append(f'{missing} of {len(eligible)} object pose keyframes could not be registered.')
+        warnings.append(f'{missing} of {len(eligible)-len(duplicate_of)} distinct object pose keyframes could not be registered.')
+    if duplicate_of and warnings is not None:
+        recovered = sum(f.valid for f in result.frames if f.id in duplicate_of)
+        warnings.append(f'{len(duplicate_of)} near-duplicate views were deferred; {recovered} were independently registered against the reconstructed object.')
     if mapper_failures and warnings is not None:
         warnings.append(f'{len(mapper_failures)} COLMAP mapping group(s) failed; see database_stats.json for tool errors.')
     update(1., 'Object poses ready')

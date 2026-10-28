@@ -50,6 +50,81 @@ def test_support_filter_refuses_already_matched_database(tmp_path):
         cm.filter_keypoint_support(path, {0: np.ones((42, 42), np.uint8)})
 
 
+def test_short_recording_keeps_available_temporal_support():
+    from scanforge_server.config import Settings
+    from scanforge_server.handheld.adapter import select_frames
+    frames = [{'id': i, 't': i / 15, 'phase': 'upright' if 45 <= i < 67 else 'scan',
+               'sharpness': 1.} for i in range(225)]
+    selected, budget = select_frames(frames, 22, Settings())
+    assert [f['id'] for f in selected if f['use']['pose']] == list(range(225))
+    assert budget['track'] == 225
+
+
+def test_duplicate_views_require_direct_full_support_and_respect_groups(tmp_path):
+    path = tmp_path / 'db.db'
+    xy = np.column_stack([np.arange(40) + 20.5, np.full(40, 20.5)])
+    feature_db(path, np.column_stack([xy, np.ones(40), np.zeros(40)]))
+    with sqlite3.connect(path) as db:
+        for iid, offset in [(2, .2), (3, .4), (4, 8.), (5, .1)]:
+            k = np.column_stack([xy + [offset, 0], np.ones(40), np.zeros(40)]).astype(np.float32)
+            db.execute('INSERT INTO images VALUES(?, ?)', (iid, contract.frame_name(iid-1)))
+            db.execute('INSERT INTO keypoints VALUES(?,40,4,?)', (iid, k.tobytes()))
+        # A-B and B-C are duplicate views. A-C has no observed connection:
+        # suppressing B must not suppress C by a transitive chain.
+        for i, j in [(1, 2), (2, 3), (1, 4), (1, 5)]:
+            matches = np.column_stack([np.arange(40), np.arange(40)]).astype(np.uint32)
+            db.execute('INSERT INTO two_view_geometries VALUES(?,40,2,?,6)',
+                       (i*2147483647+j, matches.tobytes()))
+    groups, duplicate_of = cm.mapping_frames(path, [[0, 1, 2, 3], [4]])
+    assert groups == [[0, 2, 3], [4]]
+    assert duplicate_of == {1: 0}
+
+
+def test_selection_prefers_triangulated_support_to_duplicate_frame_count(tmp_path):
+    intr = dict(width=64, height=48, K=[50., 0., 31.5, 0., 50., 23.5, 0., 0., 1.], model='PINHOLE')
+    result = contract.PoseResult(contract.backend_block('colmap_masked', 'test', {}), 'model',
+                                 'similarity', intr, [contract.Component(0, 15, 40), contract.Component(1, 7, 571)],
+                                 [contract.FramePose(i, 0 if i < 15 else 1, True, np.eye(4)) for i in range(22)])
+    contract.write_revision(result, tmp_path / 'poses', input_fingerprint={}, model_revisions={}, code_version='test')
+    runner._select(tmp_path, result, 1)
+    assert contract.read_selected(tmp_path / 'poses')['component'] == 1
+
+
+def test_deferred_duplicates_use_independent_registration_inside_their_component(tmp_path):
+    import shutil
+    intr = dict(width=64, height=48, K=[50., 0., 31.5, 0., 50., 23.5, 0., 0., 1.], model='PINHOLE')
+    def fixture(ids, folder):
+        frames = []
+        for i in ids:
+            T = np.eye(4)
+            T[0, 3] = .02 * i
+            frames.append(contract.FramePose(i, 0, True, T))
+        result = contract.PoseResult(contract.backend_block('colmap_masked', 'test', {}), 'model',
+                                     'similarity', intr, [contract.Component(0, len(ids), 40)], frames)
+        xyz = np.column_stack([np.linspace(-.1, .1, 40), np.linspace(-.05, .05, 40), np.ones(40)])
+        points = contract.Points(xyz, [[(i, 50*(x+.02*i)+31.5, 50*y+23.5) for i in ids] for x, y, z in xyz])
+        return contract.to_colmap(result, 0, folder, points)
+    initial = fixture([0, 2], tmp_path / 'initial')
+    registered = fixture([0, 1, 2], tmp_path / 'registered_fixture')
+    def command(op, *args):
+        opts = dict(zip(args[::2], args[1::2]))
+        if op == 'image_registrator':
+            assert Path(opts['--Mapper.image_list_path']).read_text().splitlines() == [contract.frame_name(i) for i in [0, 1, 2]]
+            assert opts['--Mapper.structure_less_registration_fallback'] == 0
+            for name in ('focal_length', 'principal_point', 'extra_params', 'sensor_from_rig'):
+                assert opts['--Mapper.ba_refine_' + name] == 0
+        elif op == 'model_converter':
+            shutil.copytree(registered, opts['--output_path'], dirs_exist_ok=True)
+        else:
+            pytest.fail(f'Unexpected recovery operation: {op}')
+    output = cm.register_duplicates(command, tmp_path / 'database.db', initial, initial,
+                                    [0, 1, 2, 4], {1: 0, 3: 0, 4: 99}, cm.configuration())
+    result = contract.from_colmap([output], None, contract.backend_block('colmap_masked', 'test', {}),
+                                  frame_ids=list(range(5)), intrinsics=intr)
+    assert result.frame(1).valid and result.frame(1).T_CO[0, 3] == pytest.approx(.02)
+    assert not result.frame(3).valid and not result.frame(4).valid
+
+
 def test_detect_identity_gap_hand_and_support_changes():
     frames = [{'id': i, 't': i * .5} for i in range(8)]
     rows = [{'id': i, 'identity_status': 'tracking', 'tracklet_id': 0,

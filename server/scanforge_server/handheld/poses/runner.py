@@ -7,7 +7,7 @@ progress=None, warnings=None) -> PoseResult``
 config contains ``colmap_masked`` and/or ``bundlesdf`` backend option dictionaries.
 Mask PNGs must be working-resolution labels. report/events default to siblings of
 labels_dir; pass explicit originals for a pass-2 directory containing labels only.
-Pass 1 selects the largest component unless selection is manual. Pass 2 publishes
+Pass 1 prefers triangulated support, then frame count, unless selection is manual. Pass 2 publishes
 an immutable candidate without changing selection by default; geomcheck accepts
 it with contract.write_selected or leaves the pass-1 pointer untouched. ``both``
 returns/selects COLMAP and publishes BundleSDF independently if its probe succeeds.
@@ -64,8 +64,11 @@ def _select(job_dir, result, pass_number):
     candidates = [c for c in result.components if c.frames >= 2]
     if not candidates:
         raise ToolError("Couldn't place enough frames of the object to select a reconstruction.")
-    largest = min(candidates, key=lambda c: (-c.frames, c.id))
-    contract.write_selected(poses, result.backend['name'], result.revision, largest.id, pass_number=pass_number)
+    # Repeated stationary views can outnumber a useful moving component while
+    # contributing almost no structure. Points are already triangulated by the
+    # backend; frame count alone is not evidence of reconstruction coverage.
+    strongest = min(candidates, key=lambda c: (-c.points, -c.frames, c.id))
+    contract.write_selected(poses, result.backend['name'], result.revision, strongest.id, pass_number=pass_number)
 
 
 def run_poses(job_dir, labels_dir, *, pass_number=1, backend='colmap_masked', config=None,
