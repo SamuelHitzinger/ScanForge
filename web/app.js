@@ -116,7 +116,7 @@ async function renderHome() {
 function jobCard(j) {
   const pct = Math.round((j.progress || 0) * 100);
   const label = { done: "ready", failed: "failed", review: "check object", running: `${pct}%`, queued: "queued",
-                  uploading: "uploading", cancelled: "cancelled" }[j.status] || j.status;
+                  uploading: "uploading", cancelled: "cancelled", stored: "lab recording" }[j.status] || j.status;
   return `<a class="job" href="#/job/${j.id}">
     ${j.thumbnail ? `<img src="/api/jobs/${j.id}/output/thumbnail.jpg" alt="">` : `<div class="ph"></div>`}
     <div class="grow"><b>${esc(j.name)}</b><br>
@@ -291,6 +291,22 @@ async function uploadFile(jobId, file, onProgress) {
 const reviewPoints = {};
 let modelShownFor = null;
 
+// Sensor Lab recording (handheld Phase 0): stored + verified only, analysed on the PC.
+function labCard(job) {
+  // Every value is escaped: the recording's metadata comes from an uploaded file.
+  const r = job.lab, t = r.timing || {}, tags = r.tags || {};
+  const n = (v, d = 1) => (v == null || !Number.isFinite(Number(v)) ? "–" : Number(v).toFixed(d));
+  const shapes = (r.depth_shapes || []).map((s) => `${n(s[1], 0)}×${n(s[0], 0)}`).join(", ");
+  return `<div class="card stack">
+    <p><b>Sensor Lab recording</b> · ${esc(r.mode)} · ${esc(tags.target)}${tags.distance_cm != null ? ` · ${n(tags.distance_cm, 0)} cm` : ""}${tags.angle_deg != null ? ` · ${n(tags.angle_deg, 0)}°` : ""}</p>
+    <p class="small">${n(r.frames, 0)} frames (${n(r.rgb_frames, 0)} colour, ${n(r.depth_frames, 0)} depth) · ${n(r.duration_s)} s ·
+      colour ${n(t.rgb_fps, 0)} fps · depth ${n(t.depth_fps, 0)} fps · depth ${esc(shapes)} ·
+      colour–depth offset ${n(t.rgb_depth_offset_median_ms)} ms (max ${n(t.rgb_depth_offset_max_ms)}) · motion ${n(r.motion_hz, 0)} Hz</p>
+    <p class="small ${r.ok ? "" : "err"}">${r.ok ? "Recording checked: consistent." : "Recording has errors (see warnings)."}</p>
+    <p class="small muted">Analyse on the PC (server folder, ScanForge venv): <code>python -m scanforge_server.handheld.e0 %USERPROFILE%\ScanForgeServer\data\jobs\${esc(job.id)}</code></p>
+  </div>`;
+}
+
 async function renderJob(id) {
   stopPolling();
   let job;
@@ -304,7 +320,8 @@ async function renderJob(id) {
     <h1>${esc(job.name)}</h1>
     ${job.prompt ? `<p class="muted">Target: “${esc(job.prompt)}”</p>` : ""}
     <div id="main"></div>
-    ${job.status !== "done" ? `<div class="card"><div class="bar"><div style="width:${Math.round(job.progress * 100)}%"></div></div>
+    ${job.lab ? labCard(job) : ""}
+    ${job.status !== "done" && job.status !== "stored" ? `<div class="card"><div class="bar"><div style="width:${Math.round(job.progress * 100)}%"></div></div>
       <p class="small">${esc(job.stage_text || "")}${job.queue_busy ? " (waiting for another scan to finish)" : ""}</p>
       <ul class="stages">${job.stages.map((s, i) => `<li class="${i < doneUntil ? "done" : i === stageIdx ? "now" : "todo"}">${esc(s.label)}</li>`).join("")}</ul></div>` : ""}
     ${(job.warnings || []).map((w) => `<p class="warn">⚠︎ ${esc(w)}</p>`).join("")}

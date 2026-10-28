@@ -1,0 +1,170 @@
+import ARKit
+import AVFoundation
+import UIKit
+
+/// Sensor Lab (handheld Phase 0, docs/HANDHELD-PLAN.md §6): what this phone's depth cameras
+/// can deliver. Written into every recording and shown in the app.
+enum LabCapabilities {
+    static func report() -> [String: Any] {
+        var report: [String: Any] = [
+            "device": deviceInfo(),
+            "generated": ISO8601DateFormatter().string(from: Date()),
+        ]
+        var cameras: [[String: Any]] = []
+        for mode in [LabMode.rearLiDAR, .frontTrueDepth] {
+            guard let device = mode.captureDevice() else {
+                cameras.append(["mode": mode.rawValue, "available": false])
+                continue
+            }
+            cameras.append([
+                "mode": mode.rawValue,
+                "available": true,
+                "deviceType": device.deviceType.rawValue,
+                "minimumFocusDistance_mm": device.minimumFocusDistance,
+                "constituents": device.constituentDevices.map(\.deviceType.rawValue),
+                "depthFormats": LabFormat.avFormats(for: device).map(\.json),
+            ])
+        }
+        if let wide = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) {
+            cameras.append(["mode": "rear-wide (no depth)", "available": true,
+                            "minimumFocusDistance_mm": wide.minimumFocusDistance])
+        }
+        report["avfoundation"] = cameras
+        var arkit: [String: Any] = [
+            "worldTracking": ARWorldTrackingConfiguration.isSupported,
+            "sceneDepth": ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth),
+            "smoothedSceneDepth": ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth),
+            "videoFormats": LabFormat.arFormats().map(\.json),
+        ]
+        if let f = ARWorldTrackingConfiguration.recommendedVideoFormatFor4KResolution {
+            arkit["recommended4K"] = LabFormat.describe(arFormat: f)
+        }
+        report["arkit"] = arkit
+        return report
+    }
+
+    static func deviceInfo() -> [String: Any] {
+        var sys = utsname()
+        uname(&sys)
+        let model = withUnsafeBytes(of: &sys.machine) { raw in
+            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+        let info = Bundle.main.infoDictionary ?? [:]
+        return [
+            "model": model,
+            "system": "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
+            "appVersion": info["CFBundleShortVersionString"] as? String ?? "?",
+            "appBuild": info["CFBundleVersion"] as? String ?? "?",
+        ]
+    }
+
+    static func text(_ report: [String: Any]) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// Which camera + API a recording uses.
+enum LabMode: String, CaseIterable, Identifiable {
+    case rearLiDAR = "avf-lidar"
+    case arkitSceneDepth = "arkit-scenedepth"
+    case frontTrueDepth = "avf-truedepth"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .rearLiDAR: return "Rear LiDAR (AVFoundation)"
+        case .arkitSceneDepth: return "Rear LiDAR (ARKit sceneDepth)"
+        case .frontTrueDepth: return "Front TrueDepth (AVFoundation)"
+        }
+    }
+
+    var isFront: Bool { self == .frontTrueDepth }
+
+    func captureDevice() -> AVCaptureDevice? {
+        switch self {
+        case .rearLiDAR: return AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back)
+        case .frontTrueDepth: return AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front)
+        case .arkitSceneDepth: return nil
+        }
+    }
+}
+
+/// One selectable colour format plus the depth format that goes with it.
+struct LabFormat: Identifiable, Hashable {
+    let id: Int
+    let width: Int
+    let height: Int
+    let fps: Double
+    let depthWidth: Int
+    let depthHeight: Int
+    let depthPixelFormat: String
+    // AVFoundation
+    let avFormat: AVCaptureDevice.Format?
+    let avDepthFormat: AVCaptureDevice.Format?
+    // ARKit
+    let arFormat: ARConfiguration.VideoFormat?
+
+    var label: String {
+        let depth = depthWidth > 0 ? "depth \(depthWidth)×\(depthHeight) \(depthPixelFormat)" : "depth (ARKit)"
+        return "\(width)×\(height) @\(Int(fps)) · \(depth)"
+    }
+
+    var json: [String: Any] {
+        ["width": width, "height": height, "maxFps": fps, "depthWidth": depthWidth,
+         "depthHeight": depthHeight, "depthPixelFormat": depthPixelFormat]
+    }
+
+    static func == (a: LabFormat, b: LabFormat) -> Bool { a.id == b.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
+    /// Colour formats that support depth, each with its best depth format
+    /// (largest; Float32 depth preferred over Float16, depth preferred over disparity).
+    static func avFormats(for device: AVCaptureDevice) -> [LabFormat] {
+        var result: [LabFormat] = []
+        for (i, format) in device.formats.enumerated() {
+            let depths = format.supportedDepthDataFormats
+            guard !depths.isEmpty else { continue }
+            let best = depths.max { rank($0) < rank($1) }!
+            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let ddims = CMVideoFormatDescriptionGetDimensions(best.formatDescription)
+            let fps = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+            result.append(LabFormat(id: i, width: Int(dims.width), height: Int(dims.height), fps: fps,
+                                    depthWidth: Int(ddims.width), depthHeight: Int(ddims.height),
+                                    depthPixelFormat: fourCC(CMFormatDescriptionGetMediaSubType(best.formatDescription)),
+                                    avFormat: format, avDepthFormat: best, arFormat: nil))
+        }
+        return result
+    }
+
+    static func arFormats() -> [LabFormat] {
+        ARWorldTrackingConfiguration.supportedVideoFormats.enumerated().map { i, f in
+            LabFormat(id: i, width: Int(f.imageResolution.width), height: Int(f.imageResolution.height),
+                      fps: Double(f.framesPerSecond), depthWidth: 0, depthHeight: 0, depthPixelFormat: "",
+                      avFormat: nil, avDepthFormat: nil, arFormat: f)
+        }
+    }
+
+    static func describe(arFormat f: ARConfiguration.VideoFormat) -> [String: Any] {
+        ["width": Int(f.imageResolution.width), "height": Int(f.imageResolution.height),
+         "fps": f.framesPerSecond, "captureDevice": f.captureDeviceType.rawValue]
+    }
+
+    private static func rank(_ f: AVCaptureDevice.Format) -> Int {
+        let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+        let type = CMFormatDescriptionGetMediaSubType(f.formatDescription)
+        let typeScore: Int
+        switch type {
+        case kCVPixelFormatType_DepthFloat32: typeScore = 3
+        case kCVPixelFormatType_DepthFloat16: typeScore = 2
+        default: typeScore = 1
+        }
+        return Int(d.width) * Int(d.height) * 4 + typeScore
+    }
+
+    static func fourCC(_ code: FourCharCode) -> String {
+        let bytes = [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }
+        return String(bytes: bytes, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? "\(code)"
+    }
+}

@@ -124,6 +124,11 @@ class Worker:
         threading.Thread(target=self._loop, daemon=True, name="scanforge-worker").start()
 
     def enqueue(self, job_id: str) -> None:
+        try:
+            if self.store.get(job_id).get("input_type") == "lab":
+                return  # Sensor Lab recordings are stored and checked, never reconstructed
+        except KeyError:
+            return
         with self._lock:
             if job_id in self._queued or job_id == self.current:
                 return

@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .config import settings
+from .handheld import bundle as handheld_bundle
 from .jobs import STAGE_NAMES, STAGES, JobStore, Worker
 
 store = JobStore()
@@ -100,8 +101,8 @@ def list_jobs():
 @app.post("/api/jobs")
 def create_job(body: dict = Body(...)):
     kind = body.get("input_type", "photos")
-    if kind not in ("photos", "video", "native"):
-        raise HTTPException(400, "input_type must be photos, video or native")
+    if kind not in ("photos", "video", "native", "lab"):
+        raise HTTPException(400, "input_type must be photos, video, native or lab")
     job = store.create(str(body.get("name") or "Scan"), kind, str(body.get("prompt") or ""),
                        str(body.get("quality") or "high"), bool(body.get("auto_confirm", False)))
     return job
@@ -112,6 +113,11 @@ def get_job(job_id: str):
     job = _job_or_404(job_id)
     d = store.dir(job_id)
     extra = {"stages": [{"name": n, "label": label} for n, _, label in STAGES]}
+    if job.get("input_type") == "lab":
+        extra["stages"] = []
+        lab = d / "lab_report.json"
+        if lab.exists():
+            extra["lab"] = json.loads(lab.read_text(encoding="utf-8"))
     kf = d / "seg" / "keyframes.json"
     if kf.exists():
         extra["keyframes"] = json.loads(kf.read_text(encoding="utf-8"))
@@ -147,6 +153,9 @@ def retry_job(job_id: str):
     job = _job_or_404(job_id)
     if job["status"] in ("running", "queued"):
         raise HTTPException(409, "Already running")
+    if job.get("input_type") == "lab":
+        _store_lab(job_id)
+        return {"ok": True}
     stage = job.get("stage")
     if stage in STAGE_NAMES and stage != "review":
         store.reset_from(job_id, stage)
@@ -283,8 +292,40 @@ def start_job(job_id: str):
     files = _files(job)
     if not files or not all(f["complete"] for f in files.values()):
         raise HTTPException(409, "Upload not finished")
+    if job.get("input_type") == "lab":
+        _store_lab(job_id)
+        return {"ok": True}
     worker.enqueue(job_id)
     return {"ok": True}
+
+
+def _reject_lab(job: dict) -> None:
+    if job.get("input_type") == "lab":
+        raise HTTPException(409, "Sensor Lab recordings are not reconstructed")
+
+
+def _store_lab(job_id: str) -> None:
+    """Sensor Lab recording (handheld Phase 0): unpack and verify it, no reconstruction.
+    Analysis runs on demand: python -m scanforge_server.handheld.e0 <job folder>."""
+    d = store.dir(job_id)
+    bundle_dir = d / "bundle"
+    try:
+        zips = sorted(p for p in (d / "upload").rglob("*.zip"))
+        if zips:
+            root = handheld_bundle.extract_zip(zips[0], bundle_dir)
+            for z in zips:
+                z.unlink(missing_ok=True)  # the unpacked recording is the data from now on
+        else:
+            root = handheld_bundle.find_root(bundle_dir)
+        report = handheld_bundle.Bundle.load(root).verify()
+    except (handheld_bundle.BundleError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        store.update(job_id, {"status": "failed", "error": f"Couldn't read the recording: {e}", "progress": 0.0})
+        return
+    (d / "lab_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    text = (f"Stored: {report['frames']} frames, {report['depth_frames']} with depth, "
+            f"{report['duration_s'] or 0:.1f} s" + ("" if report["ok"] else " (with errors)"))
+    store.update(job_id, {"status": "stored", "stage": None, "progress": 1.0, "stage_text": text, "error": None,
+                          "warnings": report["errors"] + report["warnings"]})
 
 
 # ----------------------------------------------------------------------------- review
@@ -292,6 +333,7 @@ def start_job(job_id: str):
 @app.post("/api/jobs/{job_id}/review")
 def review(job_id: str, body: dict = Body(...)):
     job = _job_or_404(job_id)
+    _reject_lab(job)
     d = store.dir(job_id)
     action = body.get("action")
     if job["status"] in ("running", "queued"):
@@ -349,6 +391,7 @@ def review(job_id: str, body: dict = Body(...)):
 
 @app.post("/api/jobs/{job_id}/scale")
 def set_scale(job_id: str, body: dict = Body(...)):
+    _reject_lab(_job_or_404(job_id))
     """Manual scale from the viewer: a distance measured on the current model (in its output
     units) and the real length in millimetres. Or `sheet_line_mm`: the printed 100 mm line."""
     job = _job_or_404(job_id)

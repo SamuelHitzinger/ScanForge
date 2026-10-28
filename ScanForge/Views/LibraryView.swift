@@ -45,6 +45,15 @@ struct LibraryView: View {
                         Label("How to get the most accurate scans", systemImage: "lightbulb")
                     }
                 }
+                Section {
+                    NavigationLink {
+                        LabView()
+                    } label: {
+                        Label("Sensor Lab (handheld scan experiments)", systemImage: "flask")
+                    }
+                } footer: {
+                    Text("Records colour + depth with full metadata for testing handheld scanning on your PC.")
+                }
             }
             .navigationTitle("ScanForge")
             .navigationDestination(for: UUID.self) { id in

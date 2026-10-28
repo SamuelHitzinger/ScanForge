@@ -73,8 +73,11 @@ final class PCServerClient {
     }
 
     /// Returns the job id and the web URL where progress and the result can be viewed.
-    func send(zip: URL, name: String, prompt: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> (String, URL) {
-        let job = try await json("POST", "/api/jobs", body: ["name": name, "input_type": "native",
+    /// `inputType` "native" = Object Capture export (reconstructed), "lab" = Sensor Lab recording
+    /// (stored and verified on the PC, not reconstructed).
+    func send(zip: URL, name: String, prompt: String?, inputType: String = "native",
+              progress: @escaping @Sendable (Double) -> Void) async throws -> (String, URL) {
+        let job = try await json("POST", "/api/jobs", body: ["name": name, "input_type": inputType,
                                                               "prompt": prompt ?? "", "auto_confirm": false])
         guard let jobID = job["id"] as? String else { throw PCServerError.badResponse }
 

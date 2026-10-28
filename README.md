@@ -83,6 +83,7 @@ ScanForge/Capture            ObjectCaptureSession wrapper + UI
 ScanForge/Reconstruct        PhotogrammetrySession (USDZ + OBJ, .reduced)
 ScanForge/Export             STL/PLY writer (mm, verified), PC export zip, thumbnails
 ScanForge/Views              library, new scan, flow, detail/export, tips
+ScanForge/Lab                Sensor Lab: RGB-D recorder for the handheld-scan experiments
 docs/                        research-driven plan and its revisions
 ```
 
@@ -95,6 +96,10 @@ docs/                        research-driven plan and its revisions
   unsure and always lets you tap. Object Capture's own box is what actually defines the scan.
 
 ## Roadmap (deferred on purpose)
+Next stage: **handheld scanning** (turn the object in your hand), designed in
+[`docs/HANDHELD-PLAN.md`](docs/HANDHELD-PLAN.md). Phase 0 tools: Sensor Lab in the app
+(Library → Sensor Lab) and `server/scanforge_server/handheld` (see `server/README.md`).
+
 Custom masks fed into on-device reconstruction, Apple Foundation Models prompt parsing (iOS 26),
 open-vocabulary Core ML detector (e.g. EdgeSAM / YOLOE), mask review UI, GLB export,
 Gaussian-splat preview.

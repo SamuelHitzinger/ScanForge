@@ -40,3 +40,17 @@ blender -b --python benchmarks\make_synthetic_scene.py -- C:\tmp\synth ..\web\as
 python -m scanforge_server.cli run C:\tmp\synth\images --prompt "blue mug"
 python benchmarks\evaluate.py <job dir> C:\tmp\synth
 ```
+
+## Sensor Lab recordings (handheld scan, Phase 0)
+The iOS app's **Sensor Lab** (Library → Sensor Lab) records colour video + depth + calibration +
+motion ("scanforge-rgbd" format, documented in `scanforge_server/handheld/bundle.py`). "Send to my
+PC" uploads it as a `lab` job: the server unpacks and checks it (status *lab recording*), nothing is
+reconstructed. Compare the depth sensors (E0 in `docs/HANDHELD-PLAN.md`):
+```powershell
+# in server\ with the ScanForge venv, like the CLI above
+$jobs = "$env:USERPROFILE\ScanForgeServer\data\jobs"
+python -m scanforge_server.handheld.e0 $jobs\<job-id> [$jobs\<job-id> ...] --json e0.json
+```
+It prints one row per recording: valid depth, centre depth and jitter, temporal noise, flat-target
+plane fit (flatness, tilt, bias vs. the distance typed in the app) and colour sharpness.
+
