@@ -1,4 +1,7 @@
 import AVFoundation
+import CoreMedia
+import CoreVideo
+import Foundation
 import simd
 
 /// Experimental E0 path. Uses the shared writer/delivery/motion contract. Kept separate
@@ -13,8 +16,8 @@ final class SelfieCaptureSource: LabCaptureSource, AVCaptureDataOutputSynchroniz
     private var fps = 30.0
 
     override func start() {
-        observers.append(NotificationCenter.default.addObserver(forName: .AVCaptureSessionWasInterrupted, object: session, queue: nil) { [weak self] _ in self?.onInterrupted?() })
-        observers.append(NotificationCenter.default.addObserver(forName: .AVCaptureSessionRuntimeError, object: session, queue: nil) { [weak self] _ in self?.onError?("TrueDepth capture interrupted") })
+        observers.append(NotificationCenter.default.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] _ in self?.onInterrupted?() })
+        observers.append(NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] _ in self?.onError?("TrueDepth capture interrupted") })
         queue.async { [self] in
             do { try configure(); session.startRunning() }
             catch { onError?(error.localizedDescription) }
@@ -27,7 +30,7 @@ final class SelfieCaptureSource: LabCaptureSource, AVCaptureDataOutputSynchroniz
     private func configure() throws {
         guard let camera = AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front),
               let av = format.avFormat, let depthFormat = format.avDepthFormat,
-              let duration = HandheldConfig.avFrameDuration(for: av) else { throw LabError.unavailable("Front TrueDepth") }
+              let duration = HandheldConfig.avFrameDuration(for: av), duration.seconds > 0 else { throw LabError.unavailable("Front TrueDepth") }
         device = camera; fps = 1 / duration.seconds
         session.beginConfiguration()
         defer { session.commitConfiguration() }
@@ -46,6 +49,13 @@ final class SelfieCaptureSource: LabCaptureSource, AVCaptureDataOutputSynchroniz
         if camera.isFocusModeSupported(.continuousAutoFocus) { camera.focusMode = .continuousAutoFocus }
         if camera.isExposureModeSupported(.continuousAutoExposure) { camera.exposureMode = .continuousAutoExposure }
         if camera.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { camera.whiteBalanceMode = .continuousAutoWhiteBalance }
+        // Calibration/LUT metadata describes native, unrectified pixels, as on the rear path.
+        camera.videoZoomFactor = min(max(1, camera.minAvailableVideoZoomFactor), camera.maxAvailableVideoZoomFactor)
+        if camera.isGeometricDistortionCorrectionSupported { camera.isGeometricDistortionCorrectionEnabled = false }
+        if av.isVideoHDRSupported {
+            camera.automaticallyAdjustsVideoHDREnabled = false
+            camera.isVideoHDREnabled = false
+        }
         camera.unlockForConfiguration()
         for connection in [video.connection(with: .video), depth.connection(with: .depthData)].compactMap({ $0 }) {
             if connection.isVideoRotationAngleSupported(0) { connection.videoRotationAngle = 0 }
@@ -67,8 +77,10 @@ final class SelfieCaptureSource: LabCaptureSource, AVCaptureDataOutputSynchroniz
         queue.async { [self] in
             guard let device else { completion(["error": "no TrueDepth device"]); return }
             var locks = Self.applyLocks(device)
-            // Fixed-focus TrueDepth cameras have nothing to lock; don't claim a focus lock.
-            locks["fixed_focus"] = !device.isFocusModeSupported(.autoFocus) && !device.isFocusModeSupported(.continuousAutoFocus)
+            // A failed configuration lock must not be treated as fixed-focus success.
+            let fixedFocus = !device.isFocusModeSupported(.autoFocus) && !device.isFocusModeSupported(.continuousAutoFocus)
+            locks["fixed_focus"] = fixedFocus && locks["error"] == nil
+            if fixedFocus { locks["focus"] = false }
             completion(locks)
         }
     }

@@ -29,9 +29,11 @@ struct CoverageMap {
         let unseen = counts.indices.filter { counts[$0] < 3 }
         guard !unseen.isEmpty else { return "Directions sampled; inspect for missing surfaces" }
         // Choose the least-observed hemisphere instead of alternating individual bins.
+        // atan2(x, -z): the seed/front is columns 3–4; the opposite side wraps at 7/0.
         let groups = [("Show the top", Array(0..<8)), ("Show the bottom", Array(24..<32)),
-                      ("Turn it to the left", [8, 9, 16, 17]), ("Turn it to the right", [14, 15, 22, 23]),
-                      ("Show the opposite side", [10, 11, 12, 13, 18, 19, 20, 21])]
+                      ("Turn it to the left", [9, 10, 17, 18]), ("Turn it to the right", [13, 14, 21, 22]),
+                      ("Show the opposite side", [8, 15, 16, 23]),
+                      ("Show the starting side", [11, 12, 19, 20])]
         return groups.max { a, b in
             Double(a.1.filter { counts[$0] < 3 }.count) / Double(a.1.count)
                 < Double(b.1.filter { counts[$0] < 3 }.count) / Double(b.1.count)

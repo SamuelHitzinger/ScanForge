@@ -7,6 +7,7 @@ import Foundation
 /// Explicit EdgeTAM video memory, one object. No masks ever enter RGBDRecordingWriter.
 /// All model/memory mutations run on `queue`; snapshots use a short lock. Busy frames drop.
 final class LiveSegmenter {
+    enum State { case unavailable, loading, ready, tracking, lost, stopped }
     struct Mask {
         let values: [UInt8]
         let width: Int
@@ -18,6 +19,7 @@ final class LiveSegmenter {
         }
     }
     struct Snapshot {
+        var state: State = .unavailable
         var mask: Mask?
         var status = "EdgeTAM not installed — ROI feedback"
         var frames = 0
@@ -43,7 +45,7 @@ final class LiveSegmenter {
 
     init() {
         guard LiveModelStore.installed else { return }
-        setStatus("Loading EdgeTAM…")
+        setStatus("Loading EdgeTAM…", state: .loading)
         Task.detached { [weak self] in
             do {
                 let configuration = MLModelConfiguration()
@@ -56,25 +58,40 @@ final class LiveSegmenter {
                 self?.queue.async { [weak self] in
                     guard let self, self.active else { return }
                     self.models = readyModels
-                    self.setStatus("EdgeTAM ready — tap the object")
+                    self.setStatus("EdgeTAM ready — tap the object", state: .ready)
                     if let seed = self.pendingSeed { self.pendingSeed = nil; self.initialize(seed.0, frame: seed.1) }
                 }
             } catch {
                 // An OS update can invalidate a compiled cache. Allow explicit reinstallation.
-                try? FileManager.default.removeItem(at: LiveModelStore.root.appendingPathComponent("installed.json"))
-                self?.setStatus("EdgeTAM unavailable; reinstall from PC: \(error.localizedDescription)")
+                let message = error.localizedDescription
+                self?.queue.async { [weak self] in
+                    guard let self, self.active else { return }
+                    try? FileManager.default.removeItem(at: LiveModelStore.root.appendingPathComponent("installed.json"))
+                    self.pendingSeed = nil
+                    self.setStatus("EdgeTAM unavailable; reinstall from PC: \(message)", state: .unavailable)
+                }
             }
         }
     }
 
     func snapshot() -> Snapshot { lock.lock(); defer { lock.unlock() }; return result }
-    private func setStatus(_ text: String) { lock.lock(); result.status = text; lock.unlock() }
-    func stop() { queue.async { [self] in active = false; models = []; pendingSeed = nil; anchor = nil; recent = []; pointers = [] } }
+    private func setStatus(_ text: String, state: State) {
+        lock.lock(); result.status = text; result.state = state; lock.unlock()
+    }
+    func stop() {
+        queue.async { [self] in
+            active = false; models = []; pendingSeed = nil; anchor = nil; recent = []; pointers = []; temporal = nil
+            lock.lock(); result.mask = nil; result.state = .stopped; lock.unlock()
+        }
+    }
 
     func seed(at point: CGPoint, frame: LabSeedFrame) {
         queue.async { [self] in
             guard active else { return }
-            if models.count != 4 { pendingSeed = (point, frame); return }
+            if models.count != 4 {
+                if snapshot().state == .loading { pendingSeed = (point, frame) }
+                return
+            }
             initialize(point, frame: frame)
         }
     }
@@ -83,7 +100,7 @@ final class LiveSegmenter {
         guard gate.wait(timeout: .now()) == .success else {
             lock.lock(); result.dropped += 1; lock.unlock(); return
         }
-        // At most one retained camera buffer. The queue immediately renders to its own 1024² buffer.
+        // At most one retained camera buffer; inference runs entirely off the capture queue.
         queue.async { [self] in
             defer { gate.signal() }
             guard active, models.count == 4, anchor != nil, !lost else { return }
@@ -96,13 +113,13 @@ final class LiveSegmenter {
 
     private func initialize(_ point: CGPoint, frame: LabSeedFrame) {
         anchor = nil; recent = []; pointers = []; temporal = nil; lost = false
-        lock.lock(); result.mask = nil; lock.unlock()
+        lock.lock(); result.mask = nil; result.state = .ready; lock.unlock()
         do { try infer(frame.pixelBuffer, time: frame.time, point: point) }
         catch { lose("EdgeTAM seed failed: \(error.localizedDescription)") }
     }
     private func lose(_ message: String) {
         lost = true
-        lock.lock(); result.mask = nil; result.status = message + " — retake to re-lock"; lock.unlock()
+        lock.lock(); result.mask = nil; result.state = .lost; result.status = message + " — retake to re-lock"; lock.unlock()
         // Freeze the committed memory. Never propagate a rejected identity into the bank.
     }
 
@@ -161,6 +178,7 @@ final class LiveSegmenter {
         let end = HostClock.now()
         lock.lock()
         result.mask = Mask(values: values, width: 256, height: 256, time: time)
+        result.state = .tracking
         result.status = "EdgeTAM feedback only"
         result.frames += 1
         result.encoderMS = (encodedAt - start) * 1000
@@ -211,7 +229,10 @@ final class LiveSegmenter {
         return a
     }
     /// Output tensors may have padded strides; Core ML's logical linear subscript handles it.
-    private func scalar(_ a: MLMultiArray, _ index: Int) -> Float { a[index].floatValue }
+    private func scalar(_ a: MLMultiArray, _ index: Int) -> Float {
+        guard index >= 0, index < a.count else { return .nan }
+        return a[index].floatValue
+    }
     private func put(_ a: MLMultiArray, _ index: Int, _ value: Float) {
         a.dataPointer.assumingMemoryBound(to: UInt16.self)[index] = Float16(value).bitPattern
     }

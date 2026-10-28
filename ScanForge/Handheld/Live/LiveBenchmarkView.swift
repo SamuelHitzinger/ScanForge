@@ -1,6 +1,7 @@
 import AVFoundation
 import Observation
 import SwiftUI
+import UIKit
 
 /// A real 180-second capture + recording + segmentation + ICP run, not a replay or FPS
 /// estimate. Saves a normal Sensor Lab bundle plus benchmark.json and uploads as `lab`.
@@ -21,6 +22,8 @@ final class LiveBenchmarkModel {
     private var source: LabCaptureSource?
     private var pipeline: LiveGuidance?
     private var timer: Task<Void, Never>?
+    private var startTask: Task<Void, Never>?
+    private var recordingID: UUID?
     private var startTime = 0.0
     private var trackingStart: Double?
     private var lastLiveAt = 0.0
@@ -29,15 +32,17 @@ final class LiveBenchmarkModel {
     private var previousTime = 0.0
     private var batteryWasEnabled = false
     private var activeFolder: URL?
-    private let lab = LabStore()
+    private var lab: LabStore?
     private let duration = 180.0
 
+    init(lab: LabStore?) { self.lab = lab }
+
     func start() {
-        guard !running, !starting, !finishing else { return }
+        guard !running, !starting, !finishing, !uploading else { return }
         starting = true
-        Task { [weak self] in
+        startTask = Task { [weak self] in
             let allowed = await AVCaptureDevice.requestAccess(for: .video)
-            guard let self, self.starting else { return }
+            guard let self, !Task.isCancelled, self.starting else { return }
             self.starting = false
             guard allowed else { self.message = "Camera permission is required."; return }
             self.begin()
@@ -51,6 +56,10 @@ final class LiveBenchmarkModel {
         let estimate = HandheldConfig.sizeEstimate(for: format, arkit: false)
         let needed = Int64(Double(estimate.bytesPerSecond) * (duration + 30)) * 2 + 300_000_000
         guard HandheldFiles.freeBytes() >= needed else { message = "Free storage for a three-minute recording and its upload ZIP first."; return }
+        // View construction may repeat while @State retains the original model. Creating
+        // a throwaway LabStore there would run recovery against our active recording.
+        let lab = self.lab ?? LabStore()
+        self.lab = lab
         let folder = LabStore.root.appendingPathComponent("live-benchmark-" + UUID().uuidString, isDirectory: true)
         let manifest: [String: Any] = ["format": "scanforge-rgbd", "version": 1, "capture_mode": "lab", "mode": LabMode.rearLiDAR.rawValue,
                                       "clock_domain": "host_uptime_s", "created": ISO8601DateFormatter().string(from: Date()),
@@ -67,18 +76,25 @@ final class LiveBenchmarkModel {
             let pipeline = LiveGuidance()
             let feedback = HandheldFeedback(queue: source.queue)
             feedback.liveGuidance = pipeline; source.feedback = feedback
-            pipeline.onUpdate = { [weak self] snapshot in Task { @MainActor in
-                guard let self, self.running else { return }; self.guidance = snapshot
+            pipeline.onUpdate = { [weak self, weak pipeline] snapshot in Task { @MainActor in
+                guard let self, let pipeline, self.pipeline === pipeline, self.running else { return }; self.guidance = snapshot
             } }
-            source.onLive = { [weak self] live in Task { @MainActor in
-                guard let self, self.running else { return }
+            source.onLive = { [weak self, weak source] live in Task { @MainActor in
+                guard let self, let source, self.source === source, self.running else { return }
                 self.live = live; self.lastLiveAt = HostClock.now()
             } }
-            source.onError = { [weak self] message in Task { @MainActor in self?.stop(reason: message) } }
-            source.onInterrupted = { [weak self] in Task { @MainActor in self?.stop(reason: "interrupted") } }
-            source.onWriteFailure = { [weak self] message in Task { @MainActor in self?.stop(reason: message) } }
-            source.onTimeLimit = { [weak self] in Task { @MainActor in self?.stop(reason: "time_limit") } }
+            let stopSource: (String) -> Void = { [weak self, weak source] reason in
+                Task { @MainActor in
+                    guard let self, let source, self.source === source else { return }
+                    self.stop(reason: reason)
+                }
+            }
+            source.onError = stopSource
+            source.onInterrupted = { stopSource("interrupted") }
+            source.onWriteFailure = stopSource
+            source.onTimeLimit = { stopSource("time_limit") }
             self.source = source; self.pipeline = pipeline; self.activeFolder = folder; lab.activeFolder = folder
+            recordingID = writer.recordingID; live = LabLive(); guidance = LiveGuidance.Snapshot()
             savedFolder = nil; resultURL = nil; selected = false; trackingStart = nil; elapsed = 0
             samples = []; previousCounts = (0, 0, 0)
             startTime = HostClock.now(); previousTime = startTime; lastLiveAt = startTime
@@ -98,7 +114,7 @@ final class LiveBenchmarkModel {
         } catch { message = error.localizedDescription; lab.activeFolder = nil }
     }
     func select(_ point: CGPoint, frame: LabSeedFrame) {
-        guard running, !selected, let source else { return }
+        guard running, !selected, frame.recordingID == recordingID, let source else { return }
         selected = true
         source.focus(at: point)
         source.selectSeed(frame, point: point, prompt: "benchmark") { [weak self, weak source] in
@@ -107,7 +123,7 @@ final class LiveBenchmarkModel {
                 self.trackingStart = HostClock.now()
                 source.setRecordingDeadline(HostClock.now() + self.duration)
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard self.running else { return }
+                guard self.running, self.source === source else { return }
                 source.lockForCapture { locks in source.setManifestValue("benchmark_camera_locks", locks) }
             }
         }
@@ -140,8 +156,11 @@ final class LiveBenchmarkModel {
     }
     func stop(reason: String = "user") {
         starting = false
+        startTask?.cancel(); startTask = nil
         guard running, let source, let folder = activeFolder else { return }
         running = false; finishing = true; timer?.cancel(); pipeline?.stop()
+        recordingID = nil; live.seedFrame = nil
+        elapsed = trackingStart.map { max(0, HostClock.now() - $0) } ?? 0
         let ages = samples.compactMap { $0["mask_age_ms"] as? Double }.sorted()
         func percentile(_ p: Double) -> Double? { ages.isEmpty ? nil : ages[min(ages.count - 1, Int(Double(ages.count - 1) * p))] }
         var report: [String: Any] = ["format": "scanforge-live-benchmark", "version": 1,
@@ -169,7 +188,7 @@ final class LiveBenchmarkModel {
                     self.savedFolder = folder
                     self.message = failure ?? "Saved to Sensor Lab (\(reason))."
                 } catch { self.message = error.localizedDescription }
-                self.finishing = false; self.source = nil; self.pipeline = nil; self.lab.activeFolder = nil; self.lab.reload()
+                self.finishing = false; self.source = nil; self.pipeline = nil; self.lab?.activeFolder = nil; self.lab?.reload()
             }
         }
         source.stop()
@@ -192,8 +211,12 @@ final class LiveBenchmarkModel {
 }
 
 struct LiveBenchmarkView: View {
-    @State private var model = LiveBenchmarkModel()
+    @State private var model: LiveBenchmarkModel
     @Environment(\.scenePhase) private var scenePhase
+
+    init(store: LabStore? = nil) {
+        _model = State(initialValue: LiveBenchmarkModel(lab: store))
+    }
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
@@ -206,7 +229,7 @@ struct LiveBenchmarkView: View {
                     Button("Stop and save partial benchmark") { model.stop() }
                 } else if model.finishing { ProgressView("Saving benchmark…") }
                 else {
-                    Button(model.starting ? "Starting…" : "Start three-minute benchmark") { model.start() }.disabled(model.starting)
+                    Button(model.starting ? "Starting…" : "Start three-minute benchmark") { model.start() }.disabled(model.starting || model.uploading)
                     if let folder = model.savedFolder {
                         Text(folder.lastPathComponent).font(.caption)
                         ShareLink("Share benchmark JSON", item: folder.appendingPathComponent("benchmark.json"))

@@ -28,6 +28,11 @@ struct LabView: View {
                 } label: {
                     Label("Test protocol", systemImage: "checklist")
                 }
+                NavigationLink {
+                    LiveBenchmarkView(store: store)
+                } label: {
+                    Label("Sustained live benchmark", systemImage: "speedometer")
+                }
             }
             Section("Recordings") {
                 if store.recordings.isEmpty {
@@ -43,6 +48,7 @@ struct LabView: View {
             }
         }
         .navigationTitle("Sensor Lab")
+        .onAppear { store.reload() }
         .refreshable { store.reload() }
         .fullScreenCover(isPresented: $showRecorder, onDismiss: { store.reload() }) {
             LabRecordView(store: store)

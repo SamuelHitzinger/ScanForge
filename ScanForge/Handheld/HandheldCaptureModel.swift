@@ -264,8 +264,8 @@ final class HandheldCaptureModel {
         guard let feedback = live.feedback, selectedAt != nil else { return }
         var tracking = feedback.tracking
         var lostSeconds = feedback.lostSeconds
-        if livePipeline != nil, guidance.segmentation.frames > 0 {
-            tracking = guidance.segmentation.mask.map { HostClock.now() - $0.time < 0.35 } ?? false
+        if livePipeline != nil, guidance.segmentation.state == .tracking || guidance.segmentation.state == .lost {
+            tracking = guidance.segmentation.mask.map { HostClock.now() >= $0.time && HostClock.now() - $0.time < 0.35 } ?? false
             if tracking { liveLostAt = nil }
             else if liveLostAt == nil { liveLostAt = HostClock.now() }
             lostSeconds = liveLostAt.map { HostClock.now() - $0 } ?? 0

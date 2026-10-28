@@ -9,6 +9,7 @@ enum LiveModelError: LocalizedError {
 
 /// Installed as a complete four-model set. The marker is written only after every compile.
 enum LiveModelStore {
+    private static let installationGate = DispatchSemaphore(value: 1)
     static let names = ["EdgeTAMVideoImageEncoder", "EdgeTAMVideoInitializer",
                         "EdgeTAMVideoMemoryEncoder", "EdgeTAMVideoPropagator"]
     static var root: URL {
@@ -26,6 +27,11 @@ enum LiveModelStore {
 
     /// Caller uses Task.detached: extraction/hashing never executes on the UI/capture queue.
     static func install(config: PCServerConfig) async throws {
+        // Multiple screens may request installation. Never replace caches concurrently.
+        guard installationGate.wait(timeout: .now()) == .success else {
+            throw LiveModelError.invalid("An EdgeTAM installation is already in progress.")
+        }
+        defer { installationGate.signal() }
         guard !installed else { return }
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -83,6 +89,12 @@ enum LiveModelStore {
 /// no descriptors, encryption, Zip64, links, duplicate paths, or traversal; CRC verified.
 enum StoredModelZIP {
     struct File { let relative: String; let url: URL }
+    private struct Record {
+        let name: String
+        let size: Int
+        let crc: UInt32
+        let flags: Int
+    }
     private static let crcTable: [UInt32] = (0..<256).map { value in
         var c = UInt32(value)
         for _ in 0..<8 { c = c & 1 == 0 ? c >> 1 : (c >> 1) ^ 0xedb88320 }
@@ -94,6 +106,7 @@ enum StoredModelZIP {
         func u32(_ i: Int) -> UInt32 { UInt32(u16(i)) | UInt32(u16(i + 2)) << 16 }
         var offset = 0, total = 0
         var seen = Set<String>(), files: [File] = []
+        var records: [Int: Record] = [:]
         while offset + 4 <= data.count, u32(offset) == 0x04034b50 {
             guard offset + 30 <= data.count else { throw LiveModelError.invalid("Truncated model ZIP") }
             let flags = u16(offset + 6), method = u16(offset + 8)
@@ -115,11 +128,41 @@ enum StoredModelZIP {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(bytes).write(to: url)
             files.append(File(relative: String(name.dropFirst(package.count + 1)), url: url))
+            records[offset] = Record(name: name, size: size, crc: crc, flags: flags)
             total += size; offset = start + size
         }
         guard total == limit, !files.isEmpty, offset + 4 <= data.count, u32(offset) == 0x02014b50,
               files.contains(where: { $0.relative == "Manifest.json" }) else {
             throw LiveModelError.invalid("Incomplete model ZIP")
+        }
+        // Local headers alone do not identify links or prove that the ZIP was completed.
+        // Require a matching central record for every file and a complete single-disk EOCD.
+        let centralStart = offset
+        var centralOffsets = Set<Int>()
+        while offset + 4 <= data.count, u32(offset) == 0x02014b50 {
+            guard offset + 46 <= data.count else { throw LiveModelError.invalid("Truncated ZIP directory") }
+            let nameCount = u16(offset + 28), extraCount = u16(offset + 30), commentCount = u16(offset + 32)
+            let end = offset + 46 + nameCount + extraCount + commentCount
+            let localOffset = Int(u32(offset + 42))
+            let fileType = (u32(offset + 38) >> 16) & 0xf000
+            guard end <= data.count, u16(offset + 34) == 0,
+                  fileType == 0 || fileType == 0x8000,
+                  let record = records[localOffset], centralOffsets.insert(localOffset).inserted,
+                  u16(offset + 8) == record.flags, u16(offset + 10) == 0,
+                  u32(offset + 16) == record.crc,
+                  Int(u32(offset + 20)) == record.size, Int(u32(offset + 24)) == record.size,
+                  String(data: data[(offset + 46)..<(offset + 46 + nameCount)], encoding: .utf8) == record.name else {
+                throw LiveModelError.invalid("Unsupported or inconsistent ZIP directory")
+            }
+            offset = end
+        }
+        let centralSize = offset - centralStart
+        guard centralOffsets.count == records.count, offset + 22 <= data.count, u32(offset) == 0x06054b50,
+              u16(offset + 4) == 0, u16(offset + 6) == 0,
+              u16(offset + 8) == files.count, u16(offset + 10) == files.count,
+              Int(u32(offset + 12)) == centralSize, Int(u32(offset + 16)) == centralStart,
+              offset + 22 + u16(offset + 20) == data.count else {
+            throw LiveModelError.invalid("Incomplete model ZIP directory")
         }
         return files
     }

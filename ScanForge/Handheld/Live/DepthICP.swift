@@ -51,6 +51,7 @@ final class DepthICP {
         }
         if reference == nil {
             reference = current
+            lost = false; relockStreak = 0
             accumulate(current)
             snapshot.tracking = true; snapshot.status = "Approximate depth preview"
             snapshot.points = accumulated
@@ -86,7 +87,9 @@ final class DepthICP {
               mask != nil || roi != nil else { return nil }
         let w = size.0, h = size.1
         let fx = k[0] * Float(w) / Float(ref[0]), fy = k[4] * Float(h) / Float(ref[1])
-        let cx = k[2] * Float(w) / Float(ref[0]), cy = k[5] * Float(h) / Float(ref[1])
+        // K uses pixel centres; resizing must preserve the half-pixel offset.
+        let cx = (k[2] + 0.5) * Float(w) / Float(ref[0]) - 0.5
+        let cy = (k[5] + 0.5) * Float(h) / Float(ref[1]) - 0.5
         guard fx.isFinite, fy.isFinite, cx.isFinite, cy.isFinite, fx > 0, fy > 0 else { return nil }
         let step = max(2, Int(sqrt(Double(w * h) / 1200)))
         let gw = w / step, gh = h / step
