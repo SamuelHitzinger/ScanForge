@@ -206,8 +206,25 @@ def _handheld_extras(d: Path) -> dict:
     evidence = report.get("evidence") if isinstance(report.get("evidence"), dict) else read(d / "evidence" / "evidence.json")
     if isinstance(evidence, dict) and isinstance(evidence.get("counts"), dict):
         out["evidence"] = evidence["counts"]
+    files = [name for name in ("model.glb", "model_evidence.glb", "model_obj.zip", "model.stl",
+                               "model.ply", "report.json", "evidence.json") if (d / "output" / name).is_file()]
+    if files:
+        out["files"] = files
     review_dir = _review_assets(d, "review")
-    if review_dir.exists():
+    review_index = read(review_dir / "index.json")
+    if review_index is None and review_dir != d / "hh/review":
+        review_index = read(d / "hh/review/index.json")
+    if isinstance(review_index, list):
+        for frame in review_index:
+            if not isinstance(frame, dict) or type(frame.get("id")) is not int:
+                continue
+            name = Path(str(frame.get("image", ""))).name
+            if not _FRAME_FILE.match(name) or Path(name).suffix.lower() not in (".jpg", ".jpeg", ".png"):
+                continue
+            if not (review_dir / name).is_file():
+                continue
+            out["review"].append({**frame, "name": name, "frame": frame["id"]})
+    elif review_dir.exists():
         for p in sorted(review_dir.iterdir()):
             if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png"):
                 m = _FRAME_FILE.match(p.name)
@@ -218,6 +235,15 @@ def _handheld_extras(d: Path) -> dict:
     seg = read(hh_stages.review_report(d))
     if isinstance(seg, dict):
         out["seg"] = {k: v for k, v in seg.items() if k != "frames"}  # per-frame list stays on disk
+        # The review index need not duplicate identity metadata from the mask report.
+        frame_meta = {f.get("id"): f for f in seg.get("frames", []) if isinstance(f, dict)}
+        for frame in out["review"]:
+            for key in ("tracklet_id", "identity_status"):
+                if key in frame_meta.get(frame.get("frame"), {}):
+                    frame.setdefault(key, frame_meta[frame["frame"]][key])
+    geomcheck = read(d / "hh/geomcheck/report.json")
+    if isinstance(geomcheck, dict):
+        out["geomcheck"] = geomcheck
     return out
 
 

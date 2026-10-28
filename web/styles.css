@@ -62,3 +62,22 @@ model-viewer { width: 100%; height: 62vh; max-height: 560px; background: radial-
 .hint-list { margin: 6px 0 0 18px; padding: 0; color: var(--muted); font-size: 14px; }
 pre.log { white-space: pre-wrap; font-size: 11px; max-height: 260px; overflow: auto; background: #0b0d11; padding: 10px; border-radius: 10px; }
 .hotspot { width: 14px; height: 14px; border-radius: 50%; background: var(--warn); border: 2px solid white; }
+/* Handheld-only controls; the existing static and Sensor Lab layouts stay intact. */
+.hh-wrap { flex-wrap: wrap; }
+.hh-image { aspect-ratio: 4 / 3; cursor: crosshair; }
+.hh-image img { position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; visibility: hidden; }
+.hh-image.loaded img { visibility: visible; }
+.hh-frame p { margin: 5px 0 12px; overflow-wrap: anywhere; }
+.hh-review .hh-object { background: var(--ok); }
+.hh-review .hh-occluder { background: var(--warn); }
+.hh-review .hh-background { background: var(--bad); }
+.hh-review .hh-seed { background: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
+.hh-flags { overflow-wrap: anywhere; }
+.hh-flags ul { padding-left: 20px; max-height: 240px; overflow: auto; font-size: 12px; }
+.hh-scale { white-space: normal; font-size: 14px; }
+.hh-legend { display: flex; flex-wrap: wrap; gap: 12px; }
+.hh-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; }
+.hh-observed { background: #3ccf7a; } .hh-weak { background: #ffb547; } .hh-inferred { background: #ff5d5d; }
+.hh-review details { padding: 8px 0; }
+.hh-result [hidden] { display: none; }
+#hhComponent, #hhUp { max-width: 100%; padding: 12px; border: 1px solid #2c313c; border-radius: 12px; background: var(--card2); color: var(--text); font: inherit; }

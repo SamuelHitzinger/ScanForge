@@ -318,17 +318,20 @@ async function renderJob(id) {
   $view.innerHTML = `
     <div class="row"><a href="#/">‹ Scans</a><span class="grow"></span><span class="pill ${job.status}">${esc(job.status)}</span></div>
     <h1>${esc(job.name)}</h1>
+    ${job.input_type === "handheld" ? document.getElementById("handheld-heading").innerHTML : ""}
     ${job.prompt ? `<p class="muted">Target: “${esc(job.prompt)}”</p>` : ""}
     <div id="main"></div>
     ${job.lab ? labCard(job) : ""}
-    ${job.status !== "done" && job.status !== "stored" ? `<div class="card"><div class="bar"><div style="width:${Math.round(job.progress * 100)}%"></div></div>
+    ${(job.status !== "done" && job.status !== "stored") || job.input_type === "handheld" ? `<div class="card"><div class="bar"><div style="width:${Math.round(job.progress * 100)}%"></div></div>
       <p class="small">${esc(job.stage_text || "")}${job.queue_busy ? " (waiting for another scan to finish)" : ""}</p>
       <ul class="stages">${job.stages.map((s, i) => `<li class="${i < doneUntil ? "done" : i === stageIdx ? "now" : "todo"}">${esc(s.label)}</li>`).join("")}</ul></div>` : ""}
     ${(job.warnings || []).map((w) => `<p class="warn">⚠︎ ${esc(w)}</p>`).join("")}
     ${job.error ? `<div class="card stack"><p class="err">${esc(job.error)}</p>
-      ${job.keyframes?.keyframes?.length && ["allmasks", "dense", "mesh"].includes(job.stage)
+      ${job.input_type !== "handheld" && job.keyframes?.keyframes?.length && ["allmasks", "dense", "mesh"].includes(job.stage)
         ? `<button class="primary" id="reopen">Fix the object outline (tap it)</button><button id="retry">Try again unchanged</button>`
         : `<button class="primary" id="retry">Try again</button>`}</div>` : ""}
+    ${job.input_type === "handheld" && job.handheld?.mask_revision && ["failed", "cancelled"].includes(job.status)
+      ? `<button id="hhReopen">Review the object outline</button>` : ""}
     ${job.mask_thumbs?.length ? `<h2>Object outline in each photo</h2><div class="thumbs">${job.mask_thumbs.map((t) => `<img loading="lazy" src="/api/jobs/${id}/thumbs/${t}">`).join("")}</div>` : ""}
     <div class="row" style="margin-top:18px">
       ${["running", "queued"].includes(job.status) ? `<button id="cancel">Cancel</button>` : ""}
@@ -336,15 +339,268 @@ async function renderJob(id) {
       <span class="grow"></span><button id="logBtn">Log</button></div>
     <pre class="log" id="log" hidden></pre>`;
   const main = document.getElementById("main");
-  if (job.status === "review") renderReview(main, job);
-  if (job.status === "done") renderResult(main, job);
+  if (job.status === "review") (job.input_type === "handheld" ? renderHandheldReview : renderReview)(main, job);
+  if (job.status === "done") (job.input_type === "handheld" ? renderHandheldResult : renderResult)(main, job);
   const on = (idSel, fn) => { const el = document.getElementById(idSel); if (el) el.onclick = fn; };
   on("retry", async () => { await api(`/api/jobs/${id}/retry`, { method: "POST" }); renderJob(id); });
   on("reopen", async () => { await api(`/api/jobs/${id}/review`, { method: "POST", body: JSON.stringify({ action: "reopen" }) }); renderJob(id); });
+  on("hhReopen", () => handheldEdit(job, "review", { action: "reopen" }));
   on("cancel", async () => { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); renderJob(id); });
   on("del", async () => { if (confirm("Delete this scan?")) { await api(`/api/jobs/${id}`, { method: "DELETE" }); location.hash = "#/"; } });
   on("logBtn", async () => { const el = document.getElementById("log"); el.hidden = !el.hidden; if (!el.hidden) el.textContent = await api(`/api/jobs/${id}/log`); });
   if (["running", "queued"].includes(job.status)) pollTimer = setTimeout(() => renderJob(id), 2500);
+}
+
+// ------------------------------------------------------------------ handheld
+// Pixel coordinates use integer pixel centres. native_norm is (x + .5) / W,
+// (y + .5) / H in the original landscape image, before upright display rotation.
+function displayPixelToNativeNorm(x, y, width, height, rotateCW) {
+  switch (rotateCW) {
+    case 90: return [(y + 0.5) / width, 1 - (x + 0.5) / height];
+    case 180: return [1 - (x + 0.5) / width, 1 - (y + 0.5) / height];
+    case 270: return [1 - (y + 0.5) / width, (x + 0.5) / height];
+    default: return [(x + 0.5) / width, (y + 0.5) / height];
+  }
+}
+
+function nativeNormToDisplayNorm(u, v, rotateCW) {
+  switch (rotateCW) {
+    case 90: return [1 - v, u];
+    case 180: return [1 - u, 1 - v];
+    case 270: return [v, 1 - u];
+    default: return [u, v];
+  }
+}
+
+function reviewPointerToNativeNorm(clientX, clientY, rect, width, height, rotateCW) {
+  if (!(rect.width > 0 && rect.height > 0 && width > 0 && height > 0)) return null;
+  const u = (clientX - rect.left) / rect.width, v = (clientY - rect.top) / rect.height;
+  if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+  const dw = rotateCW % 180 ? height : width, dh = rotateCW % 180 ? width : height;
+  // A pointer fraction already measures from the pixel's left edge. Subtract
+  // .5 before the centre conversion, avoiding an extra half-pixel shift.
+  return displayPixelToNativeNorm(u * dw - 0.5, v * dh - 0.5, width, height, rotateCW);
+}
+
+const handheldEdits = new Set();
+async function handheldEdit(job, endpoint, body) {
+  if (handheldEdits.has(job.id)) return;
+  const expected_revision = endpoint === "review" ? job.handheld?.mask_revision : job.handheld?.pose_revision;
+  const error = document.getElementById("hhError");
+  if (!expected_revision) {
+    if (error) error.textContent = "No editable revision yet. Reload the scan when processing finishes.";
+    return;
+  }
+  handheldEdits.add(job.id);
+  try {
+    await api(`/api/jobs/${job.id}/${endpoint}`, { method: "POST", body: JSON.stringify({ ...body, expected_revision }) });
+    modelShownFor = null;
+    await renderJob(job.id);
+  } catch (e) {
+    if (e.status === 409) {
+      alert(`${e.message}. Reloading the current scan; please review it before editing again.`);
+      modelShownFor = null;
+      await renderJob(job.id);
+    } else if (error) error.textContent = e.message;
+  } finally { handheldEdits.delete(job.id); }
+}
+
+function renderHandheldReview(main, job) {
+  const hh = job.handheld || {}, gate = hh.review_gate || job.stage || "review";
+  const frames = (hh.review || []).filter((f) => Number.isInteger(f.id ?? f.frame));
+  const points = JSON.parse(JSON.stringify(hh.clicks || {}));
+  const changed = new Set();
+  const loaded = new Set();
+  let mode = "object", seed = null;
+  const flags = Array.isArray(hh.geomcheck?.frames) ? hh.geomcheck.frames : [];
+  const flagsById = new Map(flags.map((f) => [f.id ?? f.frame_id, f]));
+  const candidates = [...new Set(frames.map((f) => f.tracklet_id).filter((id) => id != null))];
+  main.innerHTML = `<div class="card stack hh-review">
+    <b>${gate === "review2" ? "Review changes from the geometry check" : "Is the outline following the right object?"}</b>
+    <p class="small muted">Tap the object, a hand or other occluder, or the background to correct the outline. Corrections reprocess the recording.</p>
+    <p class="small muted">Mask revision: ${esc(hh.mask_revision || "not available")}</p>
+    ${gate === "review2" ? `<details class="hh-flags" open><summary>Geometry check: ${esc(hh.geomcheck?.status || "review requested")}</summary>
+      ${hh.geomcheck?.reason ? `<p>${esc(hh.geomcheck.reason)}</p>` : ""}
+      ${flags.length ? `<ul>${flags.map((f) => `<li>Frame ${esc(f.id ?? f.frame_id)}: ${esc(geomcheckFrameText(f))}</li>`).join("")}</ul>` : `<p class="small">No per-frame flags were supplied.</p>`}</details>` : ""}
+    <div class="row hh-wrap"><div class="seg hh-wrap" aria-label="Click label">
+      <button class="sel" data-hh-mode="object" aria-pressed="true">＋ Object</button>
+      <button data-hh-mode="occluder" aria-pressed="false">Hand / occluder</button>
+      <button data-hh-mode="background" aria-pressed="false">Background</button>
+      <button data-hh-mode="seed" aria-pressed="false">New seed</button></div>
+      <button id="hhClear">Clear taps</button></div>
+    <p id="hhTapStatus" class="small" role="status">Select a label, then tap a frame.</p>
+    <div class="kfgrid">${frames.map((f, i) => `<div class="hh-frame">
+      <div class="kf hh-image" data-hh-frame="${i}" role="img" aria-label="Tap to label frame ${esc(f.id ?? f.frame)}">
+        <img src="/api/jobs/${job.id}/review/${encodeURIComponent(f.name || f.image?.split("/").pop())}?r=${encodeURIComponent(hh.mask_revision || job.updated)}"
+          alt="Frame ${esc(f.id ?? f.frame)}, ${esc(f.kind || "review")}" draggable="false">
+      </div><p class="small">Frame ${esc(f.id ?? f.frame)} · ${esc(f.kind || "review")}
+        ${f.tracklet_id != null ? ` · Tracklet ${esc(f.tracklet_id)}` : ""}
+        ${f.identity_status ? ` · ${esc(f.identity_status)}` : ""}
+        ${gate === "review2" && flagsById.has(f.id ?? f.frame) ? `<span class="warn"> · Geometry flag</span>` : ""}</p>
+    </div>`).join("")}</div>
+    ${frames.length ? "" : `<p class="warn">Review images are not available yet. Reload when processing finishes.</p>`}
+    <button id="hhConfirm" class="primary full" ${!hh.mask_revision || !frames.length ? "disabled" : ""}>Approve this mask revision</button>
+    <button id="hhPoints" class="full" disabled>Use my taps</button>
+    <button id="hhSeed" class="full" disabled>Use new seed</button>
+    <details><summary>Reject a candidate or exclude frames</summary><div class="stack">
+      <label class="field" for="hhTracklet">Candidate tracklet ID (shown under the frame)</label>
+      <input id="hhTracklet" type="text" list="hhCandidates" placeholder="Tracklet ID">
+      <datalist id="hhCandidates">${candidates.map((id) => `<option value="${esc(id)}"></option>`).join("")}</datalist>
+      <button id="hhReject">Reject candidate</button>
+      <div class="row"><div><label class="field" for="hhFrom">From frame</label><input id="hhFrom" type="number" min="0" step="1"></div>
+        <div><label class="field" for="hhTo">Through frame</label><input id="hhTo" type="number" min="0" step="1"></div></div>
+      <button id="hhExclude">Exclude interval</button></div></details>
+    <p id="hhError" class="err small" role="alert"></p>
+  </div>`;
+  const status = document.getElementById("hhTapStatus");
+  const drawDots = () => {
+    main.querySelectorAll("[data-hh-frame]").forEach((el) => {
+      const f = frames[Number(el.dataset.hhFrame)], id = f.id ?? f.frame;
+      el.querySelectorAll(".dot").forEach((d) => d.remove());
+      const dots = [...(points[id] || []), ...(seed?.frame_id === id ? [[seed.nx, seed.ny, "seed"]] : [])];
+      dots.forEach(([u, v, label]) => {
+        const [x, y] = nativeNormToDisplayNorm(u, v, f.rotate_cw || 0);
+        const dot = document.createElement("span"); dot.className = `dot hh-${label}`;
+        dot.style.left = `${x * 100}%`; dot.style.top = `${y * 100}%`; el.appendChild(dot);
+      });
+    });
+    document.getElementById("hhPoints").disabled = !changed.size || !hh.mask_revision;
+    document.getElementById("hhSeed").disabled = !seed || !hh.mask_revision;
+    // Pending edits must be applied, or cleared, before approving what was shown.
+    document.getElementById("hhConfirm").disabled = !!changed.size || !!seed || !hh.mask_revision || !frames.length || loaded.size !== frames.length;
+  };
+  main.querySelectorAll("[data-hh-mode]").forEach((button) => {
+    button.onclick = () => {
+      mode = button.dataset.hhMode;
+      main.querySelectorAll("[data-hh-mode]").forEach((b) => {
+        b.classList.toggle("sel", b === button); b.setAttribute("aria-pressed", String(b === button));
+      });
+      status.textContent = mode === "seed" ? "Tap the target in one frame, then choose Use new seed." : `Tap to label ${mode}.`;
+    };
+  });
+  main.querySelectorAll("[data-hh-frame]").forEach((el) => {
+    const f = frames[Number(el.dataset.hhFrame)], img = el.querySelector("img");
+    const rotation = [0, 90, 180, 270].includes(f.rotate_cw) ? f.rotate_cw : 0;
+    const layout = () => {
+      const w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || !h) return;
+      const sideways = rotation % 180 !== 0;
+      el.style.aspectRatio = sideways ? `${h} / ${w}` : `${w} / ${h}`;
+      img.style.width = `${sideways ? w / h * 100 : 100}%`;
+      img.style.height = `${sideways ? h / w * 100 : 100}%`;
+      img.style.transform = `translate(-50%, -50%) rotate(${rotation}deg)`;
+      el.classList.add("loaded");
+      loaded.add(f.id ?? f.frame); drawDots();
+    };
+    img.onload = layout;
+    img.onerror = () => { loaded.delete(f.id ?? f.frame); drawDots(); status.textContent = `Frame ${f.id ?? f.frame} could not load. Reload before approving.`; };
+    if (img.complete) layout();
+    el.onclick = (e) => {
+      const p = reviewPointerToNativeNorm(e.clientX, e.clientY, el.getBoundingClientRect(), img.naturalWidth, img.naturalHeight, rotation);
+      if (!p) return;
+      const id = f.id ?? f.frame;
+      if (mode === "seed") seed = { frame_id: id, nx: p[0], ny: p[1], space: "native_norm" };
+      else { (points[id] = points[id] || []).push([...p, mode]); changed.add(String(id)); }
+      status.textContent = `${mode === "seed" ? "New seed" : mode} on frame ${id}. Apply your change below.`;
+      drawDots();
+    };
+  });
+  document.getElementById("hhClear").onclick = () => {
+    for (const id of Object.keys(points)) { if (points[id].length) changed.add(id); points[id] = []; }
+    seed = null; drawDots(); status.textContent = "Taps cleared. Use my taps to remove saved corrections too.";
+  };
+  const review = (body) => handheldEdit(job, "review", { gate, ...body });
+  document.getElementById("hhConfirm").onclick = () => review({ action: "confirm" });
+  document.getElementById("hhPoints").onclick = () => review({ action: "points", space: "native_norm", points: Object.fromEntries([...changed].map((id) => [id, points[id]])) });
+  document.getElementById("hhSeed").onclick = () => { if (seed) review({ action: "seed", ...seed }); };
+  document.getElementById("hhReject").onclick = () => {
+    const raw = document.getElementById("hhTracklet").value.trim();
+    if (!raw) { document.getElementById("hhError").textContent = "Enter the candidate's tracklet ID."; return; }
+    const tracklet_id = candidates.find((id) => String(id) === raw) ?? (/^\d+$/.test(raw) ? Number(raw) : raw);
+    review({ action: "reject_candidate", tracklet_id });
+  };
+  document.getElementById("hhExclude").onclick = () => {
+    const first = document.getElementById("hhFrom").value, last = document.getElementById("hhTo").value;
+    const from_id = Number(first), to_id = Number(last);
+    if (!first || !last || !Number.isInteger(from_id) || !Number.isInteger(to_id) || from_id < 0 || from_id > to_id) {
+      document.getElementById("hhError").textContent = "Enter an ordered interval of recording frame IDs."; return;
+    }
+    review({ action: "exclude", from_id, to_id });
+  };
+  drawDots();
+}
+
+function geomcheckFrameText(frame) {
+  const changed = frame.changed_fraction ?? frame.change_fraction;
+  const parts = [];
+  if (Number.isFinite(changed)) parts.push(`Outline changed by ${(changed * 100).toFixed(1)}%`);
+  if (frame.reason) parts.push(String(frame.reason));
+  if (Array.isArray(frame.flags)) parts.push(...frame.flags.map((flag) => String(flag).replaceAll("_", " ")));
+  if (frame.large_change) parts.push("Large change — check the object outline");
+  return parts.join(" · ") || "Check this frame against the object outline";
+}
+
+function handheldScaleText(scale = {}) {
+  if (scale.scale_status !== "metric") return "Unscaled — sizes unknown";
+  if (scale.scale_source === "manual" || scale.validation_status === "manual_single_length") return "Manual scale from one length — not validated across the surface";
+  if (scale.validation_status === "calibrated") return "Metric (calibrated)";
+  return "Metric — surface accuracy not validated";
+}
+
+function renderHandheldResult(main, job) {
+  const rep = job.report || {}, hh = job.handheld || {}, scale = rep.scale || hh.scale || {};
+  const metric = scale.scale_status === "metric", base = `/api/jobs/${job.id}/output`;
+  const counts = rep.evidence?.counts || hh.evidence || {};
+  const components = rep.components || hh.components || [];
+  const files = hh.files || rep.files || [];
+  const evidenceAvailable = files.includes("model_evidence.glb");
+  const dimensions = rep.dimensions;
+  modelShownFor = job.id;
+  main.innerHTML = `<model-viewer id="mv" src="${base}/model.glb?t=${job.updated}" camera-controls touch-action="pan-y" shadow-intensity="1"
+    exposure="1.05" ${metric ? 'ar ar-modes="webxr scene-viewer quick-look" ar-scale="fixed"' : ""} auto-rotate interaction-prompt="none"
+    alt="3D model of ${esc(job.name)}"></model-viewer>
+    <div class="card stack hh-result">
+      <span class="pill hh-scale ${metric ? "done" : "review"}">${esc(handheldScaleText(scale))}</span>
+      ${scale.validation_status === "consistency_only" ? `<p class="small muted">Depth consistency checked; accuracy has not been calibrated.</p>` : ""}
+      ${scale.note ? `<p class="small muted">${esc(scale.note)}</p>` : ""}
+      ${metric && dimensions ? `<p><b>${(dimensions.length_mm != null ? [dimensions.length_mm, dimensions.width_mm, dimensions.height_mm] : [dimensions.width_mm, dimensions.depth_mm, dimensions.height_mm]).map((v) => Number.isFinite(v) ? v.toFixed(1) : "?").join(" × ")} mm</b></p>` : ""}
+      <div class="seg" aria-label="Surface display"><button id="hhNormal" class="sel" aria-pressed="true">Normal</button>
+        <button id="hhEvidence" aria-pressed="false" ${evidenceAvailable ? "" : "disabled"}>Evidence colours</button></div>
+      ${evidenceAvailable ? "" : `<p class="small muted">Evidence-coloured model is not available yet.</p>`}
+      <div class="hh-legend small" aria-label="Face evidence counts">
+        ${[["observed", "Observed"], ["weak", "Weak"], ["inferred", "Inferred"]].map(([key, label]) => `<span><i class="hh-${key}"></i>${label}: ${Number.isFinite(counts[key]) ? counts[key].toLocaleString() : "unknown"}</span>`).join("")}</div>
+      <p class="small muted">Observed: supported by several views. Weak: limited support. Inferred: no support or filled by an algorithm. Support is evidence, not a claim of measurement accuracy.</p>
+      <p>Missing surfaces: covered by fingers or never shown</p>
+      ${components.length > 1 ? `<label class="field" for="hhComponent">Registered component</label><div class="row hh-wrap">
+        <select id="hhComponent">${components.map((c) => `<option value="${esc(c.id)}" ${c.id === hh.component ? "selected" : ""}>Component ${esc(c.id)}${c.frames != null ? ` · ${esc(c.frames)} frames` : ""}</option>`).join("")}</select>
+        <button id="hhChooseComponent">Use component</button></div><p class="small muted">These parts could not be safely joined. Choose one to reconstruct.</p>` : ""}
+      <button id="measure">📏 Measure / set scale</button>
+      <div id="measureBox" hidden class="stack"><span class="small muted" id="mText">Tap two points on the model.</span>
+        <div class="row" id="realRow" hidden><input id="realMm" type="number" min="0" inputmode="decimal" placeholder="Real length in mm" aria-label="Real length in millimetres">
+          <button class="primary" id="applyScale">Apply</button></div></div>
+      <details><summary>Correct which way is up</summary><p class="small muted">Choose the direction in the displayed model that should point upward.</p>
+        <div class="row hh-wrap"><select id="hhUp" aria-label="Up direction">
+          <option value="0,1,0">+Y (up)</option><option value="0,-1,0">−Y (down)</option>
+          <option value="1,0,0">+X (right)</option><option value="-1,0,0">−X (left)</option>
+          <option value="0,0,1">+Z (front)</option><option value="0,0,-1">−Z (back)</option></select><button id="hhOrient">Set up direction</button></div></details>
+      <button id="hhReviewAgain">Review object outline</button>
+      <p id="hhError" class="err small" role="alert"></p>
+    </div><h2>Download</h2><div class="downloads">
+      ${[["model.glb", "GLB (textured)"], ["model_evidence.glb", "GLB (evidence)"], ["model_obj.zip", "OBJ + texture"],
+        ["model.stl", metric ? "STL (mm)" : "STL (unscaled)"], ["model.ply", "PLY + evidence"], ["report.json", "Report"], ["evidence.json", "Evidence sidecar"]]
+        .filter(([file]) => files.includes(file)).map(([file, label]) => `<a class="btn" href="${base}/${file}?download=1">${label}</a>`).join("")}</div>`;
+  const show = (evidence) => {
+    document.getElementById("mv").src = `${base}/${evidence ? "model_evidence.glb" : "model.glb"}?t=${job.updated}`;
+    for (const [id, selected] of [["hhNormal", !evidence], ["hhEvidence", evidence]]) {
+      const button = document.getElementById(id); button.classList.toggle("sel", selected); button.setAttribute("aria-pressed", String(selected));
+    }
+  };
+  document.getElementById("hhNormal").onclick = () => show(false);
+  document.getElementById("hhEvidence").onclick = () => { if (evidenceAvailable) show(true); };
+  if (components.length > 1) document.getElementById("hhChooseComponent").onclick = () => handheldEdit(job, "component", { component: Number(document.getElementById("hhComponent").value) });
+  document.getElementById("hhOrient").onclick = () => handheldEdit(job, "orient", { up: document.getElementById("hhUp").value.split(",").map(Number) });
+  document.getElementById("hhReviewAgain").onclick = () => handheldEdit(job, "review", { action: "reopen" });
+  setupMeasure(job, { ...rep, scaled: metric });
 }
 
 function renderReview(main, job) {
@@ -474,7 +730,8 @@ function setupMeasure(job, rep) {
         const real = parseFloat(document.getElementById("realMm").value);
         if (!(real > 0)) return;
         try {
-          await api(`/api/jobs/${job.id}/scale`, { method: "POST", body: JSON.stringify({ model_distance: dist, real_mm: real }) });
+          await api(`/api/jobs/${job.id}/scale`, { method: "POST", body: JSON.stringify({ model_distance: dist, real_mm: real,
+            ...(job.input_type === "handheld" ? { expected_revision: job.handheld?.pose_revision } : {}) }) });
         } catch (e) {
           // e.g. an older model being re-exported first: show why, then follow its progress
           alert(e.message);
