@@ -163,6 +163,40 @@ def rect(rows, cols, shape=(100, 120)):
     return mask
 
 
+@pytest.mark.parametrize('hand_detected', [False, True, 'bridging_background'])
+def test_seed_reference_discards_remote_sam_speckles_before_measuring_extent(hand_detected):
+    # Table-resting target: SAM's part misses the tap, while the whole-object head
+    # has a few remote pixels. Those pixels must not make the correct box too small.
+    obj, patch = rect((30, 65), (30, 75)), rect((40, 48), (35, 43))
+    speckled = obj.copy(); speckled[95, 55] = True
+    hand = rect((5, 15), (95, 105)) if hand_detected else np.zeros_like(obj)
+    if hand_detected == 'bridging_background':
+        # A false hand detection on the background can bridge the object to a
+        # remote speckle. Filter insignificant pieces before using that bridge.
+        hand = rect((66, 100), (58, 85))
+    box = (28, 28, 77, 67)
+    model = seed_model([(patch, .99), (speckled, .15)], {box: (obj, .98)}, [list(box)])
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[60, 50]], point_labels=[1],
+                              hand_mask=hand)
+    assert np.array_equal(mask, obj)
+
+
+def test_seed_reference_vetoes_table_depth_before_choosing_the_broadest_extent():
+    # Setdown: a low-quality broad head joins the target to the table; another
+    # head contains the whole object plus insignificant islands. The table head
+    # must not set a minimum extent that rejects the clean detector-box result.
+    obj, patch = rect((25, 60), (35, 75)), rect((35, 43), (40, 48))
+    table = rect((60, 90), (10, 110))
+    speckled = obj.copy(); speckled[75, 55] = True
+    box = (33, 23, 77, 62)
+    model = seed_model([(patch, .99), (obj | table, .03), (speckled, .16)],
+                       {box: (obj, .98)}, [list(box)])
+    depth = np.where(table, 1.2, .4).astype(np.float32)
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[60, 45]], point_labels=[1],
+                              hand_mask=np.zeros_like(obj), depth=depth, valid=depth > 0)
+    assert np.array_equal(mask, obj)
+
+
 def test_seed_prefers_the_tightest_valid_box_over_a_higher_scoring_group_box():
     target, distractor, patch = rect((30, 70), (20, 50)), rect((30, 70), (50, 90)), rect((45, 55), (30, 40))
     group, tight = (18, 28, 92, 72), (18, 28, 52, 72)

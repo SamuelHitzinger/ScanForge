@@ -122,7 +122,9 @@ class Models:
 
         Always condition on the tap and explicit negatives, including the detected hand's
         deepest interior; hand pixels are removed even if SAM ignores the negative prompt.
-        SAM's broadest point-only hypothesis containing the tap fixes the object's extent.
+        SAM's broadest plausible tap-connected point-only hypothesis fixes the object's
+        extent. Insignificant disconnected islands are removed before measuring it;
+        hypotheses with another significant region or implausible depth cannot set it.
         Detector boxes (prompt, then 'object') containing every tap are tried TIGHTEST
         first. The seed is the first box-conditioned mask that keeps every tap, reaches the
         proposal quality and area limits, is one significant connected region (pieces split
@@ -145,8 +147,30 @@ class Models:
         point, point_quality, alternatives = self.image_mask(image, points=xy, point_labels=signs,
                                                              return_alternatives=True)
         point = point & ~hand_mask
-        hypotheses = [m & ~hand_mask for m, _ in alternatives]
-        hypotheses = [m for m in hypotheses if m.any() and all(_at(m, positives))]
+        hypotheses = []
+        for candidate, _ in alternatives:
+            candidate = candidate & ~hand_mask
+            if not candidate.any() or not all(_at(candidate, positives)):
+                continue
+            # Prune insignificant islands BEFORE bridging through an occluder. A
+            # false hand detection on the table can otherwise attach those islands
+            # to the target and still inflate the reference's bounding box.
+            count, components = cv2.connectedComponents(candidate.astype(np.uint8), connectivity=8)
+            sizes = np.bincount(components[candidate], minlength=count)
+            keep = sizes >= cfg['min_visible_fraction'] * h * w
+            keep[0] = False
+            for x, y in positives:
+                keep[components[int(np.clip(round(y), 0, h-1)), int(np.clip(round(x), 0, w-1))]] = True
+            candidate &= keep[components]
+            candidate = _tap_region(candidate, positives, cfg['min_visible_fraction'] * h * w,
+                                    hand_mask, cfg['contact_band_px'] + 2)
+            if candidate is None:
+                continue
+            if depth is not None:
+                _, spread = depth_statistics(candidate, depth, valid, cfg)
+                if spread is not None and spread > cfg['depth_max_spread_m']:
+                    continue
+            hypotheses.append(candidate)
         extent = _bbox_sides(max(hypotheses, key=lambda m: m.sum())) if hypotheses else None
         boxes = []
         for text in dict.fromkeys([prompt, 'object']):
