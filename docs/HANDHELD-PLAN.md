@@ -700,4 +700,19 @@ dimensions and reports together.
     - **Clutter 21 %:** gallery admission stalls at box-IoU 0.88 vs 0.9, then the score
       drifts below τ_hi.
     - **Exit/re-entry 43 %:** the re-acquired viewpoint has no verified local matches.
+- **Retention fixes (2026-10-29), masks-only on 10 dev scenes, candidate 0:**
+  - **Gallery admission:** gets a geometry route when only the box head disagrees.
+    Required: two-way silhouette continuity, plausible depth and mutual F-RANSAC-verified
+    matches to a trusted exemplar.
+  - **Re-acquisition:** a confirmed view may enter the gallery.
+  - **Gallery cadence:** counts sequence frames.
+  - **Confirmation dip:** the same associated, locally verified candidate pauses instead
+    of resetting.
+  - **Not adopted (measured):** two-way ratio matching, 6 SIFT octave layers,
+    diversity-based eviction (it cost turntable 5.5 points). The gallery stays FIFO.
+  - **Results:** clutter 20.8 → 44.5 %, exit/re-entry 43.1 → 77.6 %. The other 8 scenes
+    are unchanged (89–98 %). Zero identity switches.
+  - **Remaining clutter loss is by design:** behind a foreground bar the object turns to
+    never-seen faces (nearest gallery view 14–88° away), with no verified local matches.
+    The policy refuses to confirm and asks for a review tap (`needs_review`).
 
