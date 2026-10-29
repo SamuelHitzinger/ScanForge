@@ -68,11 +68,19 @@ def detect_events(frame_table, report, events=(), *, config=None):
         fid = ev.get('frame_id', ev.get('id'))
         if interval is None and isinstance(fid, int):
             interval = [fid, fid]
-        if kind and interval is not None:
+        if kind:
+            if (not isinstance(interval, (list, tuple)) or len(interval) != 2
+                    or any(not isinstance(i, int) or isinstance(i, bool) for i in interval)
+                    or interval[0] > interval[1]):
+                raise ValueError('Transition needs an ordered integer frame_range or frame_id')
             add(kind, *interval, 'mask_events')
 
     previous, gap = None, []
     for row in rows:
+        # The source table contains undecoded frames without identity reports.
+        # Only sampled tracking failures are evidence of an identity gap.
+        if row.get('use', {}).get('track') is False:
+            continue
         state = states.get(row['id'], {})
         tracking = state.get('identity_status') == 'tracking'
         if not tracking:
@@ -109,9 +117,34 @@ def detect_events(frame_table, report, events=(), *, config=None):
     for ev in sorted(found, key=lambda e: (e['type'], e['frame_range'])):
         if merged and merged[-1]['type'] == ev['type'] and ev['frame_range'][0] <= merged[-1]['frame_range'][1]:
             merged[-1]['frame_range'][1] = max(ev['frame_range'][1], merged[-1]['frame_range'][1])
+            # An explicit transition interval must stay excluded even when it
+            # overlaps an inferred endpoint-to-endpoint change. Treat the merged
+            # interval conservatively as explicit, never erase its exclusion.
+            if ev['source'] == 'mask_events':
+                merged[-1]['source'] = 'mask_events'
         else:
             merged.append(ev)
     return sorted(merged, key=lambda e: (e['frame_range'], e['type']))
+
+
+def unverified_backend_events(frame_table, report, events=()):
+    """Fail-closed policy for adapters without a verified cross-event graph.
+
+    BundleSDF and recovery runners execute each partition independently. Neither
+    currently supplies an explicit cross-boundary tracking check, so EVERY shared
+    detector event is unverified. Inferred ranges bracket two observations: keep
+    those endpoints in separate gauges and exclude intervening transition frames.
+    Explicit event ranges describe the transition itself and are excluded whole.
+    """
+    decisions = []
+    for event in detect_events(frame_table, report, events):
+        a, b = event['frame_range']
+        explicit = event['source'] == 'mask_events'
+        decisions.append({**event, 'accepted': False, 'verified_connections': [],
+            'reason': 'backend_cross_boundary_tracking_not_verified',
+            'cut_after': b if explicit else a,
+            'exclude_range': [a, b] if explicit else [a + 1, b - 1] if b - a > 1 else None})
+    return decisions
 
 
 def read_connections(database):

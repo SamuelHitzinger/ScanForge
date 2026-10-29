@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from .config import settings
 from .handheld import stages as hh_stages
 from .handheld import provenance as hh_provenance
+from .handheld.poses import contract as pose_contract
+from .handheld.poses.runner import ComponentSelectionRequired
 from .pipeline import stages
 from .pipeline.tools import Cancelled, ToolError
 
@@ -268,6 +270,10 @@ class Worker:
                         self.store.reset_from(job_id, name)
                         hh_stages.clear_frame_overrides(self.store, job_id, name)
                 if marker.exists():
+                    if handheld and name == "poses" and pose_contract.read_selection_required(job_dir / "poses"):
+                        self.store.update(job_id, {"status": "review", "stage": "poses", "review_gate": "component",
+                            "stage_text": "Choose a reconstruction component", "progress": before})
+                        return
                     before += weight
                     continue
                 if name == "review" or (handheld and name == "review2"):
@@ -286,8 +292,19 @@ class Worker:
                 ctx.job = job
                 started = time.monotonic()
                 old_mask = hh_provenance.current_mask_revision(job_dir) if handheld else None
+                component_gate = False
                 try:
+                    if handheld and name == "poses":
+                        # A genuine pass-1 rerun consumes pass-1 masks even after
+                        # an earlier identity cycle selected corrected masks.
+                        revision = hh_provenance.pass1_mask_revision(job_dir)
+                        if revision:
+                            hh_provenance.atomic_json(job_dir / "hh/masks/current.json", {"revision": revision})
                     (fn or stage_func(job, name))(ctx)
+                except ComponentSelectionRequired:
+                    if not handheld or name != "poses":
+                        raise
+                    component_gate = True
                 finally:
                     # A failed reconstruction is a measured run too. Preserve
                     # timing and warnings without publishing a completion marker.
@@ -321,6 +338,10 @@ class Worker:
                         provenance.publish()
                 else:
                     marker.touch()
+                if component_gate:
+                    self.store.update(job_id, {"status": "review", "stage": "poses", "review_gate": "component",
+                        "stage_text": "Choose a reconstruction component", "progress": before})
+                    return
                 before += weight
             if cancel.is_set():
                 raise Cancelled()

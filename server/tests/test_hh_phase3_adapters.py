@@ -162,6 +162,36 @@ def test_feedforward_requires_documented_failure(tmp_path):
     assert require_recovery(tmp_path, force=True)['forced'] is True
 
 
+@pytest.mark.parametrize('failed_sample', [False, True])
+def test_feedforward_skips_unsampled_frames_but_splits_sampled_failures(tmp_path, failed_sample):
+    from scanforge_server.handheld.poses.feedforward import prepare_input
+    pose_job(tmp_path)
+    frames = [{'id': i, 't': i*.1, 'use': {'track': i != 1 or failed_sample, 'pose': i != 1}} for i in range(3)]
+    # Add a second usable view after the gap so recovery has a multi-frame component.
+    frames.append({'id': 3, 't': .3, 'use': {'track': True, 'pose': True}})
+    import shutil
+    for folder, suffix in [('images', 'jpg'), ('hh/labels', 'png')]:
+        shutil.copyfile(tmp_path / folder / f'f_000002.{suffix}', tmp_path / folder / f'f_000003.{suffix}')
+    atomic_json(tmp_path / 'hh/frames.json', {'frames': frames})
+    rows = [{'id': i, 'identity_status': 'tracking', 'tracklet_id': 0} for i in (0, 2, 3)]
+    if failed_sample:
+        rows.append({'id': 1, 'identity_status': 'lost'})
+    atomic_json(tmp_path / 'hh/seg/report.json', {'frames': rows})
+    manifest = prepare_input(tmp_path, tmp_path / 'recovery', backend='mapanything', force=True)
+    assert [c['frame_ids'] for c in manifest['components']] == ([[0], [2, 3]] if failed_sample else [[0, 2, 3]])
+
+
+def test_feedforward_shared_regrip_detector_splits_same_tracklet(tmp_path):
+    from scanforge_server.handheld.poses.feedforward import prepare_input
+    pose_job(tmp_path)
+    rows = [{'id': i, 'identity_status': 'tracking', 'tracklet_id': 0,
+        'label_counts': {'object': 80 if i == 0 else 30, 'occluder': 20 if i == 0 else 70}} for i in range(3)]
+    atomic_json(tmp_path / 'hh/seg/report.json', {'frames': rows})
+    manifest = prepare_input(tmp_path, tmp_path / 'recovery', backend='mapanything', force=True)
+    assert [c['frame_ids'] for c in manifest['components']] == [[0], [1, 2]]
+    assert manifest['transitions'][0]['accepted'] is False
+
+
 def test_feedforward_records_verified_failure_and_layout(tmp_path):
     from scanforge_server.handheld.poses.feedforward import record_failure, require_recovery, prepare_input
     pose_job(tmp_path)
@@ -189,6 +219,91 @@ def test_feedforward_mapanything_output_is_provisional_metric(tmp_path):
     assert result.scale_status == 'metric'
     assert result.components[0].scale['uncertainty'] is None
     assert result.frames[0].diagnostics['export_calibration'] == 'required'
+
+
+def recovery_execution(root, monkeypatch, *, textured=True, stationary=False):
+    """Only isolated neural inference is replaced; geometry uses real images/SIFT."""
+    from types import SimpleNamespace
+    from scanforge_server.handheld.poses import feedforward as ff
+    original = pose_job(root)
+    camera = {'width': 256, 'height': 256, 'K': [200, 0, 127.5, 0, 200, 127.5, 0, 0, 1], 'model': 'PINHOLE', 'rectified': True}
+    atomic_json(root / 'hh/camera.json', camera)
+    rgb = np.random.default_rng(42).integers(0, 256, (256, 256, 3), dtype=np.uint8) if textured else np.full((256, 256, 3), 127, np.uint8)
+    poses = []
+    for fid in range(3):
+        shift = 0 if stationary else fid * 12
+        Image.fromarray(np.roll(rgb, shift, axis=1)).save(root / f'images/f_{fid:06d}.jpg', quality=100)
+        mask = np.zeros((256, 256), np.uint8)
+        mask[16:240, 16:240] = 1
+        Image.fromarray(mask).save(root / f'hh/labels/f_{fid:06d}.png')
+        T = np.eye(4)
+        T[0, 3] = shift / 100  # fx=200, plane z=2 -> 12 px / .12 units.
+        poses.append(np.linalg.inv(T).tolist())
+    camera.pop('rectified')
+    output = {'frame_ids': [0, 1, 2], 'camera_to_world': poses, 'intrinsics': camera, 'units': 'm'}
+    monkeypatch.setattr(ff, 'probe_environment', lambda *a: {'ok': True, 'environment': {'image_id': 'test-neural-runtime'}})
+    def execute(backend, cfg, args, *, work, **kw):
+        atomic_json(work / 'output.json', output)
+        return SimpleNamespace(stdout='neural inference fixture', stderr='')
+    monkeypatch.setattr(ff, '_execute', execute)
+    return ff, original
+
+
+def test_feedforward_publishes_triangulated_geometry_in_component_gauge(tmp_path, monkeypatch):
+    from scanforge_server.handheld import dense
+    from scanforge_server.handheld.poses.contract import read_selected, read_revision, revision_path, colmap_points
+    ff, original = recovery_execution(tmp_path, monkeypatch)
+    result = ff.run_feedforward(tmp_path, force=True)
+    assert result is not None
+    component = result.component(0)
+    assert component.geometry is not None
+    assert component.points >= 8
+    base = revision_path(tmp_path / 'poses', 'mapanything', result.revision).parent
+    cloud = trimesh.load(base / component.geometry['file'], process=False)
+    np.testing.assert_allclose(np.asarray(cloud.vertices)[:, 2], 2., atol=.03)
+    tracked = colmap_points(base / 'colmap/0')
+    for frame in result.component_frames(0):
+        points_C = tracked.xyz @ frame.R.T + frame.t
+        assert np.all(points_C[:, 2] > 0)
+    assert component.diagnostics['geometry_validation']['status'] == 'validated'
+    assert read_selected(tmp_path / 'poses')['revision'] == original.revision
+    write_selected(tmp_path / 'poses', 'mapanything', result.revision, 0)
+    published = read_revision(tmp_path / 'poses', 'mapanything', result.revision)
+    maps = {fid: np.array(Image.open(tmp_path / f'hh/labels/f_{fid:06d}.png')) for fid in range(3)}
+    points = dense._sparse_points(tmp_path, read_selected(tmp_path / 'poses'), published, 0, maps)
+    assert len(points.xyz) >= 8
+
+
+@pytest.mark.parametrize('textured,stationary', [(False, False), (True, True)])
+def test_feedforward_blocks_pose_only_candidate_without_observable_geometry(tmp_path, monkeypatch, textured, stationary):
+    ff, original = recovery_execution(tmp_path, monkeypatch, textured=textured, stationary=stationary)
+    result = ff.run_feedforward(tmp_path, force=True)
+    assert result is None
+    assert not (tmp_path / 'poses/mapanything/current.json').exists()
+    report = json.loads(next((tmp_path / 'alternatives/feedforward').glob('*/report.json')).read_text())
+    assert 'triangulated geometry' in report['status']
+    assert 'cannot be selected' in report['status']
+
+
+@pytest.mark.parametrize('dependency', ['shared_source', 'backend_script'])
+def test_feedforward_revision_changes_with_implementation_dependencies(tmp_path, monkeypatch, dependency):
+    from scanforge_server.handheld import provenance
+    import shutil
+    ff, _ = recovery_execution(tmp_path, monkeypatch)
+    scripts = tmp_path / 'scripts'
+    shutil.copytree(ff.SCRIPTS, scripts)
+    monkeypatch.setattr(ff, 'SCRIPTS', scripts)
+    monkeypatch.setattr(provenance, 'code_version', lambda: 'source-before')
+    first = ff.run_feedforward(tmp_path, force=True)
+    assert first is not None
+    if dependency == 'shared_source':
+        monkeypatch.setattr(provenance, 'code_version', lambda: 'source-after')
+    else:
+        with (scripts / 'Dockerfile').open('a') as f:
+            f.write('\n# build implementation changed\n')
+    second = ff.run_feedforward(tmp_path, force=True)
+    assert second is not None
+    assert first.revision != second.revision
 
 
 def test_object_crop_excludes_occluder_and_preserves_pixel_coordinates():

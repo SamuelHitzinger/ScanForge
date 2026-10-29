@@ -19,7 +19,7 @@ from scanforge_server.handheld.segment_video import run_masks
 slow = pytest.mark.skipif(os.environ.get('SCANFORGE_SLOW') != '1', reason='slow')
 
 
-def fake_job(root, count=7):
+def fake_job(root, count=7, *, textured=False):
     root.mkdir(parents=True, exist_ok=True)
     for directory in ('hh/track', 'images', 'hh/depth'):
         (root / directory).mkdir(parents=True, exist_ok=True)
@@ -27,12 +27,16 @@ def fake_job(root, count=7):
     for fid in range(count):
         image = np.zeros((80, 100, 3), np.uint8)
         image[20:60, 30:70] = [180, 70, 30]
+        if textured:
+            # Successful re-acquisition needs real, spatially spread SIFT support.
+            image = np.zeros((320, 400, 3), np.uint8)
+            image[80:240, 120:280] = np.random.default_rng(12).integers(0, 256, (160, 160, 3), dtype=np.uint8)
         image[0, 0] = fid
         Image.fromarray(image).save(root / f'hh/track/f_{fid:06d}.jpg')
         Image.fromarray(image).resize((200, 160)).save(root / f'images/f_{fid:06d}.jpg')
         frames.append({'id': fid, 't': fid * .1, 'use': {'track': True, 'pose': True}, 'gravity_dev': [0, -1, 0]})
     atomic_json(root / 'hh/frames.json', {'frames': frames})
-    atomic_json(root / 'hh/spaces.json', {'native_size': [100, 80], 'identity': True})
+    atomic_json(root / 'hh/spaces.json', {'native_size': [image.shape[1], image.shape[0]], 'identity': True})
     return {'identity': config_with({'no_hand_band_px': 1.}), 'seed': {'frame_id': 0, 'x': .5, 'y': .5},
             'corrections': {}, 'staging': 'hh/mask_work', 'model_revisions': MODEL_REVISIONS}
 
@@ -45,7 +49,8 @@ class FakeModels:
 
     def mask(self, image):
         m = np.zeros(image.shape[:2], bool)
-        m[20:60, 30:70] = True
+        h, w = m.shape
+        m[h//4:3*h//4, 3*w//10:7*w//10] = True
         return m
 
     def patch(self, image, mask):
@@ -86,7 +91,7 @@ class FakeModels:
 
 
 def test_session_failure_discards_interval_and_restarts_only_after_confirmation(tmp_path):
-    req = fake_job(tmp_path)
+    req = fake_job(tmp_path, textured=True)
     models = FakeModels(fail_frame=1)
     report = run_masks(tmp_path, req, models, proposal_observer=lambda fid, masks: .75)
     assert models.commits == [0, 4]
@@ -146,7 +151,7 @@ def test_nontracking_gate_and_report_validation():
 
 
 def test_exclusion_never_reaches_committed_memory(tmp_path):
-    req = fake_job(tmp_path, 6)
+    req = fake_job(tmp_path, 6, textured=True)
     req['corrections'] = {'excluded_intervals': [{'from_id': 1, 'to_id': 2}]}
     models = FakeModels()
     report = run_masks(tmp_path, req, models)

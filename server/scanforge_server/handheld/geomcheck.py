@@ -17,7 +17,7 @@ import tempfile
 import cv2
 import numpy as np
 
-from .labels import BACKGROUND, OBJECT, OCCLUDER, UNCERTAIN
+from .labels import BACKGROUND, OBJECT, OCCLUDER, UNCERTAIN, resize_nearest
 from .provenance import atomic_json, current_mask_revision, mask_directory, tracked
 
 
@@ -343,10 +343,9 @@ def evaluate_fold(samples, geometry, fold, cfg):
 
 def _correct_full(original, prior, candidate):
     """Lift removals to working pixels without turning another label into OBJECT."""
-    resized = cv2.resize(candidate, (original.shape[1], original.shape[0]), interpolation=cv2.INTER_NEAREST)
+    resized = resize_nearest(candidate, (original.shape[1], original.shape[0]))
     result = original.copy()
-    changed = cv2.resize((prior != candidate).astype(np.uint8),
-                          (original.shape[1], original.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
+    changed = resize_nearest(prior != candidate, (original.shape[1], original.shape[0]))
     remove = (original == OBJECT) & (resized != OBJECT) & changed
     result[remove] = resized[remove]
     return result
@@ -403,7 +402,8 @@ def _pose_floors(first, second, selection):
             'selected_component': component}
 
 
-@tracked(inputs=['hh/frames.json', 'hh/camera.json', 'hh/depth', 'stages/poses.json'],
+@tracked(inputs=['hh/frames.json', 'hh/camera.json', 'hh/depth', 'hh/track', 'hh/spaces.json',
+                 'hh/mask_request.json', 'stages/poses.json'],
          outputs=['hh/geomcheck/report.json', 'hh/geomcheck/cycle.json'], config=_stage_config,
          model_revisions={'geomcheck': 'weighted-tsdf-v1'})
 def st_identity(ctx):
@@ -506,11 +506,16 @@ def st_identity(ctx):
             for row in seg_report.get('frames', []):
                 path = staging / 'labels' / f"f_{row['id']:06d}.png"
                 if path.exists():
-                    row['label_counts'] = label_counts(cv2.imread(str(path), cv2.IMREAD_GRAYSCALE))
+                    row['working_label_counts'] = label_counts(cv2.imread(str(path), cv2.IMREAD_GRAYSCALE))
+                track = staging / 'labels_track' / path.name
+                if track.exists() or path.exists():
+                    row['label_counts'] = label_counts(cv2.imread(str(track if track.exists() else path), cv2.IMREAD_GRAYSCALE))
             atomic_json(staging / 'report.json', seg_report)
             with (staging / 'events.jsonl').open('a', encoding='utf-8') as stream:
                 for event in report['events']:
                     stream.write(json.dumps(event) + '\n')
+            from .masks import regenerate_review_assets
+            regenerate_review_assets(root, staging, report['frames'])
             from .provenance import publish_masks, code_version, sha256, revision_id
             fingerprint = ctx.provenance.fingerprint if hasattr(ctx, 'provenance') else {
                 'inputs': {p.relative_to(root).as_posix(): sha256(p)

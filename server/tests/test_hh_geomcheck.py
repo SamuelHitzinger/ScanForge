@@ -224,6 +224,9 @@ def make_job(tmp_path, frames, geometry):
                  K=s.K, dt_ms=0., t_unc_ms=0.)
         rows.append({'id': s.id, 'identity_status': 'tracking', 'tracklet_id': 0,
                      'target_like': False, 'grip_segment': s.grip})
+        image = root / 'hh/track' / f'f_{s.id:06d}.jpg'
+        image.parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(image), np.zeros((*s.labels.shape, 3), np.uint8))
     atomic_json(source / 'report.json', {'frames': rows})
     (source / 'events.jsonl').write_text('')
     mask = publish_masks(root, source, dict(inputs={}, config={}, model_revisions={}, code_version='test'))
@@ -231,6 +234,7 @@ def make_job(tmp_path, frames, geometry):
     intr = {'width': frames[0].depth.shape[1], 'height': frames[0].depth.shape[0],
             'K': frames[0].K.ravel().tolist(), 'model': 'PINHOLE'}
     atomic_json(root / 'hh/camera.json', intr)
+    atomic_json(root / 'hh/spaces.json', {'identity': True, 'native_size': [intr['width'], intr['height']]})
     pc = o3d.geometry.PointCloud(); pc.points = o3d.utility.Vector3dVector(geometry)
     if len(geometry):
         o3d.io.write_point_cloud(str(root / 'geometry.ply'), pc)
@@ -259,6 +263,19 @@ def test_lifting_corrections_does_not_remove_resampling_boundary():
     prior = np.array([[BACKGROUND, OBJECT]], np.uint8)
     candidate = prior.copy()
     np.testing.assert_array_equal(gc._correct_full(original, prior, candidate), original)
+
+
+@pytest.mark.parametrize('candidate, expected', [
+    ([OBJECT, OCCLUDER], [OBJECT] * 7 + [OCCLUDER] * 8),
+    ([OCCLUDER, OBJECT], [OCCLUDER] * 7 + [OBJECT] * 8),
+])
+def test_correction_lifting_uses_pixel_centres_at_fractional_ratio(candidate, expected):
+    original = np.full((1, 15), OBJECT, np.uint8)
+    prior = np.array([[OBJECT, OBJECT]], np.uint8)
+    candidate = np.array([candidate], np.uint8)
+    # Centre 7 maps to source floor((7 + .5) * 2 / 15) == 1.
+    expected = np.array([expected], np.uint8)
+    np.testing.assert_array_equal(gc._correct_full(original, prior, candidate), expected)
 
 
 def stage_fixture(tmp_path):
@@ -316,6 +333,46 @@ def test_stage_accepts_or_rolls_back_with_fixed_E(tmp_path, monkeypatch, worse, 
         assert pointer['pass'] == 2 and pointer['manual'] is True
         assert gc._entry(tmp_path) == (original_selection, mask)
     assert StageProvenance(ctx, 'identity', gc.st_identity).valid()
+
+
+def test_pass2_publication_regenerates_review_pixels_and_adds_flagged_frames(tmp_path, monkeypatch):
+    from scanforge_server.handheld.poses import runner, contract
+    from scanforge_server.handheld.provenance import publish_masks, mask_directory
+    from PIL import Image
+    ctx, first, mask, frames = stage_fixture(tmp_path)
+    # A legitimate pass-1 review sample omits frame 7, which pass 2 newly flags.
+    source = tmp_path / 'source'
+    (source / 'review').mkdir()
+    (source / 'thumbs').mkdir()
+    Image.new('RGB', (64, 48), 'green').save(source / 'review/f_000000.jpg')
+    Image.new('RGB', (64, 48), 'green').save(source / 'thumbs/f_000007.jpg')
+    gc.atomic_json(source / 'review/index.json', [{'id': 0, 'image': 'f_000000.jpg', 'kind': 'seed'}])
+    legacy = tmp_path / 'hh/review/index.json'
+    gc.atomic_json(legacy, [{'pass': 1}])
+    legacy_bytes = legacy.read_bytes()
+    publish_masks(tmp_path, source, dict(inputs={}, config={}, model_revisions={}, code_version='test'))
+    monkeypatch.setattr(gc, 'load_config', lambda: dict(gc.DEFAULTS, block_size=3, guard_s=.01,
+                       voxel_m=.004, erode_px=1, epsilon=.0001, pose_sigma_default_units=0,
+                       large_change_fraction=.005))
+    def rerun(root, labels_dir, **kwargs):
+        second = copy.deepcopy(first)
+        contract.write_revision(second, root / 'poses', input_fingerprint='pass2', model_revisions={},
+                                code_version='test', artifacts={'points.ply': root / 'geometry.ply'})
+        return second
+    monkeypatch.setattr(runner, 'run_poses', rerun)
+    report = gc.st_identity(ctx)
+    assert report['accepted'] and report['status'] == 'needs_review'
+    candidate = mask_directory(tmp_path)
+    index = json.loads((candidate / 'review/index.json').read_text())
+    assert {row['id'] for row in index} >= {0, 7}
+    for folder in ('review', 'thumbs'):
+        pixels = np.array(Image.open(candidate / folder / 'f_000007.jpg').convert('RGB'))
+        # Project colour convention: OCCLUDER red, OBJECT green on black RGB.
+        centre = pixels[23, 32].astype(int)
+        assert centre[0] > centre[1] + 30, (folder, centre)
+    original = tmp_path / 'hh/masks' / report['pass1']['masks']
+    assert not (original / 'review/f_000007.jpg').exists()
+    assert legacy.read_bytes() == legacy_bytes
 
 
 def test_rerun_exception_restores_both_pointers(tmp_path, monkeypatch):

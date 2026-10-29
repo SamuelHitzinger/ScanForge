@@ -206,6 +206,29 @@ def make_job(root, *, two_components=False, dense_plane=False):
     return result, path
 
 
+@pytest.mark.parametrize('dependency', ['shared_source', 'backend_script'])
+def test_join_revision_changes_with_implementation_dependencies(tmp_path, monkeypatch, dependency):
+    import copy
+    from scanforge_server.handheld import provenance
+    from scanforge_server.handheld.poses import join, foundationpose
+    import shutil
+    result, _ = make_job(tmp_path)
+    source = join._source(tmp_path, result)
+    artifacts = join._artifacts(tmp_path, result)
+    scripts = tmp_path / 'scripts'
+    shutil.copytree(foundationpose.SCRIPTS, scripts)
+    monkeypatch.setattr(foundationpose, 'SCRIPTS', scripts)
+    monkeypatch.setattr(provenance, 'code_version', lambda: 'source-before')
+    first = join._publish(tmp_path, copy.deepcopy(result), [source], {}, artifacts)
+    if dependency == 'shared_source':
+        monkeypatch.setattr(provenance, 'code_version', lambda: 'source-after')
+    else:
+        with (scripts / 'Dockerfile').open('a') as f:
+            f.write('\n# build implementation changed\n')
+    second = join._publish(tmp_path, copy.deepcopy(result), [source], {}, artifacts)
+    assert first.revision != second.revision
+
+
 def test_accepted_join_published_immutably_and_selection_unchanged(tmp_path):
     from scanforge_server.handheld.poses.join import join_components
     from scanforge_server.handheld.poses.contract import PoseResult, revision_path

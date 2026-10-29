@@ -145,7 +145,7 @@ def test_review_actions_and_stale_reload():
     return {ok:!conflict,status:conflict ? 409 : 200,text:async()=>JSON.stringify(conflict ? {detail:'Stale revision'} : {ok:true})};
   };
   renderJob = async (id) => { reloads.push(id); };
-  const job = {id:'scan',stage:'review2',handheld:{mask_revision:'shown-mask',pose_revision:'shown-pose',review_gate:'review2',
+  const job = {id:'scan',stage:'review2',handheld:{mask_revision:'shown-mask',pose_revision:'shown-pose',result_revision:'shown-result',review_gate:'review2',
     review:[{id:4,name:'f_000004.jpg',rotate_cw:90,kind:'reacquire',tracklet_id:2}],
     geomcheck:{status:'needs_review',frames:[{id:4,large_change:true,changed_fraction:.31}]},clicks:{'4':[[.3,.6,'occluder']]}}};
   const main = {innerHTML:'',querySelectorAll(){return [];}};
@@ -167,7 +167,7 @@ def test_review_actions_and_stale_reload():
   assert.deepEqual(requests.at(-1)[1],{action:'exclude',gate:'review2',from_id:1,to_id:8,expected_revision:'shown-mask'});
   for (const [endpoint,body] of [['component',{component:1}],['orient',{up:[0,0,1]}],['review',{action:'seed',frame_id:4,nx:.2,ny:.7,space:'native_norm'}]]) {
     await handheldEdit(job,endpoint,body);
-    assert.equal(requests.at(-1)[1].expected_revision,endpoint === 'review' ? 'shown-mask' : 'shown-pose');
+    assert.equal(requests.at(-1)[1].expected_revision,endpoint === 'review' ? 'shown-mask' : 'shown-result');
   }
   conflict=true;
   const previous=reloads.length;
@@ -178,7 +178,7 @@ def test_review_actions_and_stale_reload():
 """)
 
 
-def test_handheld_manual_scale_uses_shown_pose_revision():
+def test_handheld_manual_scale_uses_shown_result_revision():
     run_js("""
 (async () => {
   let request;
@@ -189,12 +189,38 @@ def test_handheld_manual_scale_uses_shown_pose_revision():
   mv.appendChild=()=>{};
   let x=0;
   mv.positionAndNormalFromPoint=()=>({position:{x:x++,y:0,z:0},normal:{x:0,y:1,z:0}});
-  setupMeasure({id:'scan',input_type:'handheld',handheld:{pose_revision:'shown-pose'}},{scaled:false});
+  setupMeasure({id:'scan',input_type:'handheld',handheld:{pose_revision:'shown-pose',result_revision:'shown-result'}},{scaled:false});
   document.getElementById('measure').onclick();
   mv.click({clientX:10,clientY:20}); mv.click({clientX:20,clientY:20});
   document.getElementById('realMm').value='50';
   await document.getElementById('applyScale').onclick();
-  assert.deepEqual(request,{model_distance:1,real_mm:50,expected_revision:'shown-pose'});
+  assert.deepEqual(request,{model_distance:1,real_mm:50,expected_revision:'shown-result'});
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_component_review_picker_submits_pending_pose_revision():
+    run_js("""
+(async () => {
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push([url, JSON.parse(options.body)]);
+    return {ok:true,status:200,text:async()=>'{}'};
+  };
+  renderJob = async () => {};
+  const main = {innerHTML:'',querySelectorAll(){return [];}};
+  const job = {id:'scan',status:'review',stage:'poses',handheld:{review_gate:'component',
+    mask_revision:'mask',result_revision:null,selection_required:{revision:'candidate-pose',
+      reason:'Choose a component after the split.',components:[{id:7,frames:2},{id:8,frames:2}]}}};
+  renderHandheldReview(main,job);
+  assert.ok(main.innerHTML.includes('id="hhComponent"'));
+  assert.ok(main.innerHTML.includes('Component 7'));
+  assert.ok(main.innerHTML.includes('Component 8'));
+  assert.ok(main.innerHTML.includes('Choose a component after the split.'));
+  assert.ok(!main.innerHTML.includes('id="hhConfirm"'));
+  document.getElementById('hhComponent').value='8';
+  await document.getElementById('hhChooseComponent').onclick();
+  assert.deepEqual(requests, [['/api/jobs/scan/component',{component:8,expected_revision:'candidate-pose'}]]);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)
 

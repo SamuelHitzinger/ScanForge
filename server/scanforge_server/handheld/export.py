@@ -21,25 +21,21 @@ from .evidence import (COLOURS, LABEL_NAMES, _check_cancel, decode_labels, geome
                        load_measured, mesh_path)
 from .poses.contract import resolve_selected, read_selected
 from .provenance import atomic_json, sha256, tracked
+from .scale import resolve_scale
 
 
 def _scale(ctx):
-    info = dict(ctx.read_json("scale.json", {}) or {})
+    info = resolve_scale(ctx.job_dir, ctx.job)
     manual = ctx.job.get("manual_scale")
     if (manual is None and info.get("scale_source") == "manual"
             and info.get("scale_status") == "metric"
             and info.get("validation_status") == "manual_single_length"):
         manual = info.copy()
     if manual is not None:
-        value = float(manual.get("meters_per_unit", 0))
-        if not np.isfinite(value) or value <= 0:
-            raise ValueError("Manual scale must be finite and positive")
-        info.update(manual)
-        info.update(scale_source="manual", scale_status="metric", validation_status="manual_single_length",
-                    meters_per_unit=value)
-        caution = "Manual scale from one measured length does not validate the whole surface."
-        note = manual.get("note") or ""
-        info["note"] = note if caution in note else " ".join(filter(None, [note, caution]))
+        # Use the same effective scale as evidence. Automatic calibration, fit,
+        # uncertainty and residuals do not describe this manual measurement.
+        info = resolve_scale(ctx.job_dir, {**ctx.job, "manual_scale": manual})
+        value = info["meters_per_unit"]
     else:
         info.setdefault("scale_source", "none")
         info.setdefault("scale_status", "unscaled")

@@ -12,6 +12,134 @@ from scanforge_server.handheld import labels, transitions
 from scanforge_server.handheld.poses import colmap_masked as cm, runner, contract
 
 
+def selection_revision(root, mask_revision, groups, *, version):
+    camera = dict(width=64, height=48, K=[50., 0, 31.5, 0, 50., 23.5, 0, 0, 1.], model='PINHOLE')
+    result = contract.PoseResult(contract.backend_block('colmap_masked', 'test', {}), 'model', 'similarity', camera,
+        [contract.Component(cid, len(ids)) for cid, ids in groups.items()],
+        [contract.FramePose(fid, cid, True, np.eye(4)) for cid, ids in groups.items() for fid in ids])
+    contract.write_revision(result, root / 'poses',
+        input_fingerprint={f'hh/masks/{mask_revision}/report.json': version},
+        model_revisions={}, code_version=version)
+    return result
+
+
+def test_manual_selection_remaps_to_corrected_mask_pose_revision(tmp_path):
+    old = selection_revision(tmp_path, 'a'*16, {0: [0, 1, 2], 1: [3, 4]}, version='old')
+    contract.write_selected(tmp_path / 'poses', 'colmap_masked', old.revision, 0, manual=True)
+    corrected = selection_revision(tmp_path, 'b'*16, {7: [0, 1, 2], 0: [3, 4]}, version='new')
+    runner._select(tmp_path, corrected, 1)
+    selected = contract.read_selected(tmp_path / 'poses')
+    assert selected['revision'] == corrected.revision
+    assert selected['component'] == 7 and selected['manual']
+    remap = json.loads((tmp_path / 'poses/selection_remap.json').read_text())
+    assert remap['from']['revision'] == old.revision
+    assert remap['to']['revision'] == corrected.revision
+    assert remap['overlap_frames'] == [0, 1, 2]
+
+
+def test_manual_selection_requests_review_when_corrected_component_splits(tmp_path):
+    old = selection_revision(tmp_path, 'a'*16, {0: [0, 1, 2, 3]}, version='old')
+    contract.write_selected(tmp_path / 'poses', 'colmap_masked', old.revision, 0, manual=True)
+    corrected = selection_revision(tmp_path, 'b'*16, {0: [0, 1], 1: [2, 3]}, version='new')
+    with pytest.raises(runner.ToolError, match='select.*component'):
+        runner._select(tmp_path, corrected, 1)
+    assert not (tmp_path / 'poses/selected.json').exists()
+    pending = contract.read_selection_required(tmp_path / 'poses')
+    assert pending['revision'] == corrected.revision
+    # Both direct selection and the reusable runner remain gated on retries.
+    with pytest.raises(runner.ToolError, match='select.*component'):
+        runner._select(tmp_path, corrected, 1)
+    with pytest.raises(runner.ToolError, match='select.*component'):
+        runner.run_poses(tmp_path, tmp_path / 'labels')
+    assert not (tmp_path / 'poses/selected.json').exists()
+
+
+def test_manual_selection_keeps_revision_while_mask_inputs_still_apply(tmp_path):
+    old = selection_revision(tmp_path, 'a'*16, {0: [0, 1, 2]}, version='old')
+    contract.write_selected(tmp_path / 'poses', 'colmap_masked', old.revision, 0, manual=True)
+    recomputed = selection_revision(tmp_path, 'a'*16, {1: [0, 1, 2]}, version='new')
+    runner._select(tmp_path, recomputed, 1)
+    assert contract.read_selected(tmp_path / 'poses')['revision'] == old.revision
+
+
+def test_transition_detector_ignores_unsampled_source_frames():
+    table = {'frames': [{'id': i, 't': i * .6, 'use': {'track': i % 2 == 0}} for i in range(5)]}
+    report = {'frames': [{'id': i, 'identity_status': 'tracking', 'tracklet_id': 0} for i in (0, 2, 4)]}
+    assert transitions.detect_events(table, report) == []
+    report['frames'][1]['identity_status'] = 'lost'
+    assert any(e['type'] == 'exit' for e in transitions.detect_events(table, report))
+
+
+def test_manual_selection_does_not_preserve_stale_masks_even_for_same_pose_revision(tmp_path):
+    old = selection_revision(tmp_path, 'a'*16, {0: [0, 1, 2]}, version='old')
+    contract.write_selected(tmp_path / 'poses', 'colmap_masked', old.revision, 0, manual=True)
+    from scanforge_server.handheld.provenance import atomic_json
+    atomic_json(tmp_path / 'hh/masks/current.json', {'revision': 'b'*16})
+    with pytest.raises(runner.ToolError, match='select.*component'):
+        runner._select(tmp_path, old, 1)
+    assert not (tmp_path / 'poses/selected.json').exists()
+
+
+def test_manual_joined_selection_remaps_using_its_local_mask_source(tmp_path):
+    camera = dict(width=64, height=48, K=[50., 0, 31.5, 0, 50., 23.5, 0, 0, 1.], model='PINHOLE')
+    old = contract.PoseResult(contract.backend_block('joined', 'test', {}), 'model', 'similarity', camera,
+        [contract.Component(0, 3)], [contract.FramePose(fid, 0, True, np.eye(4)) for fid in range(3)])
+    contract.write_revision(old, tmp_path / 'poses', input_fingerprint=[{'job': str(tmp_path), 'mask_revision': 'a'*16}],
+                            model_revisions={}, code_version='old')
+    contract.write_selected(tmp_path / 'poses', 'joined', old.revision, 0, manual=True)
+    new = selection_revision(tmp_path, 'b'*16, {5: [0, 1, 2]}, version='new')
+    runner._select(tmp_path, new, 1)
+    assert contract.read_selected(tmp_path / 'poses')['revision'] == new.revision
+    assert contract.read_selected(tmp_path / 'poses')['component'] == 5
+
+
+@pytest.mark.parametrize('backend', ['bundlesdf', 'both'])
+@pytest.mark.parametrize('script', ['runner.py', 'Dockerfile', 'fix.patch', 'nested/helper.sh'])
+def test_pose_resume_invalidated_by_backend_implementation(tmp_path, monkeypatch, backend, script):
+    from scanforge_server.handheld.poses import bundlesdf
+    from scanforge_server.handheld.provenance import StageProvenance
+    scripts = tmp_path / 'backend'
+    target = scripts / script
+    target.parent.mkdir(parents=True)
+    target.write_text('implementation v1')
+    monkeypatch.setattr(bundlesdf, 'SCRIPTS', scripts)
+    image = ['sha256:image1']
+    monkeypatch.setattr(bundlesdf, 'probe_environment', lambda cfg: {
+        'ok': True, 'environment': {'image_id': image[0]}})
+    monkeypatch.setattr(cm, 'colmap_version', lambda: 'test-colmap')
+    root = tmp_path / 'job'
+    result = selection_revision(root, 'a'*16, {0: [0, 1, 2]}, version='old')
+    contract.write_selected(root / 'poses', 'colmap_masked', result.revision, 0)
+    ctx = SimpleNamespace(job_dir=root, job={'pose_backend': backend})
+    record = StageProvenance(ctx, 'poses', runner.st_poses)
+    record.declare(outputs=[contract.revision_path(root / 'poses', 'colmap_masked', result.revision).parent.relative_to(root)])
+    record.publish()
+    assert StageProvenance(ctx, 'poses', runner.st_poses).valid()
+    (scripts / 'probe.json').write_text('{"status":"new observation"}')
+    assert StageProvenance(ctx, 'poses', runner.st_poses).valid()
+    target.write_text('implementation v2')
+    assert not StageProvenance(ctx, 'poses', runner.st_poses).valid()
+    target.write_text('implementation v1')
+    assert StageProvenance(ctx, 'poses', runner.st_poses).valid()
+    image[0] = 'sha256:image2'
+    assert not StageProvenance(ctx, 'poses', runner.st_poses).valid()
+
+
+@pytest.mark.parametrize('span', [[2, 1], ['1', '2'], [1], None])
+def test_shared_transition_policy_rejects_malformed_explicit_events(span):
+    table = [{'id': i, 't': i*.1} for i in range(4)]
+    report = {'frames': [{'id': i, 'identity_status': 'tracking'} for i in range(4)]}
+    with pytest.raises(ValueError, match='frame_range'):
+        transitions.unverified_backend_events(table, report, [{'type': 'regrip', 'frame_range': span}])
+
+
+def test_shared_transition_merge_keeps_explicit_interval_excluded():
+    table = [{'id': i, 't': i*.1} for i in range(4)]
+    report = {'frames': [{'id': i, 'identity_status': 'tracking', 'occluder_fraction': .1 if i == 0 else .5} for i in range(4)]}
+    decisions = transitions.unverified_backend_events(table, report, [{'type': 'regrip', 'frame_range': [1, 1]}])
+    assert any(e['exclude_range'] and e['exclude_range'][0] <= 1 <= e['exclude_range'][1] for e in decisions)
+
+
 def feature_db(path, keypoints):
     with sqlite3.connect(path) as db:
         db.executescript('''CREATE TABLE images(image_id INTEGER PRIMARY KEY, name TEXT);
@@ -441,3 +569,41 @@ def test_real_colmap_synthetic(tmp_path, scenario):
     if 'transitions' in report:
         print('TRANSITIONS=' + json.dumps(report['transitions']['summary']))
     assert (contract.revision_path(job / 'poses', 'colmap_masked', result.revision).parent / 'database_stats.json').exists()
+
+
+def test_pending_candidate_from_other_stage_inputs_is_never_reused(tmp_path, monkeypatch):
+    """Worker stopped after the selection gate was written but before pose provenance
+    committed; then the back-end/config changed. The stale candidate must not be certified."""
+    old = selection_revision(tmp_path, 'a'*16, {0: [0, 1, 2, 3]}, version='old')
+    contract.write_selected(tmp_path / 'poses', 'colmap_masked', old.revision, 0, manual=True)
+    split = selection_revision(tmp_path, 'b'*16, {0: [0, 1], 1: [2, 3]}, version='new')
+    with pytest.raises(runner.ToolError, match='select.*component'):
+        runner._select(tmp_path, split, 1, 'key-old')
+    assert contract.read_selection_required(tmp_path / 'poses')['revision'] == split.revision
+    # Same inputs: the pending gate is reused without recomputation.
+    monkeypatch.setattr(runner, '_run_colmap', lambda *a, **k: pytest.fail('recomputed with unchanged inputs'))
+    with pytest.raises(runner.ToolError, match='select.*component'):
+        runner.run_poses(tmp_path, tmp_path / 'labels', stage_key='key-old')
+    # Changed inputs: restore the replaced manual choice, recompute, remap or ask again.
+    recomputed = selection_revision(tmp_path, 'b'*16, {5: [0, 1, 2, 3]}, version='newer')
+    calls = []
+    monkeypatch.setattr(runner, '_run_colmap', lambda *a, **k: calls.append(1) or recomputed)
+    runner.run_poses(tmp_path, tmp_path / 'labels', stage_key='key-new')
+    assert calls == [1]
+    assert contract.read_selection_required(tmp_path / 'poses') is None
+    selected = contract.read_selected(tmp_path / 'poses')
+    assert selected['revision'] == recomputed.revision and selected['component'] == 5 and selected['manual']
+
+
+def test_pending_candidate_without_restorable_choice_asks_again(tmp_path, monkeypatch):
+    split = selection_revision(tmp_path, 'b'*16, {0: [0, 1], 1: [2, 3]}, version='new')
+    (tmp_path / 'poses' / 'selection_required.json').write_text(json.dumps({
+        'backend': 'colmap_masked', 'revision': split.revision, 'pass': 1, 'reason': 'choose',
+        'previous_selection': None, 'stage_key': 'key-old'}))
+    recomputed = selection_revision(tmp_path, 'c'*16, {0: [0, 1], 1: [2, 3]}, version='newer')
+    monkeypatch.setattr(runner, '_run_colmap', lambda *a, **k: recomputed)
+    with pytest.raises(runner.ToolError, match='select.*component'):
+        runner.run_poses(tmp_path, tmp_path / 'labels', stage_key='key-new')
+    pending = contract.read_selection_required(tmp_path / 'poses')
+    assert pending['revision'] == recomputed.revision          # never an automatic selection
+    assert not (tmp_path / 'poses/selected.json').exists()

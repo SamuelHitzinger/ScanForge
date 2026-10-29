@@ -76,7 +76,7 @@ def _client(app_mod, revisions=True):
                 body = kwargs.get("json")
                 if body is not None:
                     h = c.get(url.rsplit("/", 1)[0]).json().get("handheld", {})
-                    key = "mask_revision" if url.endswith("/review") else "pose_revision"
+                    key = "mask_revision" if url.endswith("/review") else "result_revision"
                     kwargs["json"] = {"expected_revision": h.get(key), **body}
             return post(url, **kwargs)
         c.post = revision_post
@@ -681,7 +681,8 @@ def test_get_job_handheld_block(app_mod):
     assert got["stages"] == [{"name": n, "label": label} for n, _, label in EXPECTED_STAGES]
     assert got["handheld"] == {"frames": None, "selected": None, "components": [], "component": None,
                                "backend": None, "pass": None, "scale": None, "evidence": None, "review": [],
-                               "clicks": {}, "seg": None, "mask_revision": None, "pose_revision": None, "review_gate": None}
+                               "clicks": {}, "seg": None, "mask_revision": None, "pose_revision": None,
+                               "result_revision": None, "selection_required": None, "review_gate": None}
 
     job = _finished_job(app_mod)
     d = app_mod.store.dir(job["id"])
@@ -839,6 +840,191 @@ def test_review2_gate_confirms_without_regenerating(app_mod, hh, monkeypatch):
     assert calls == RUN_ORDER
 
 
+def test_review2_confirmation_resumes_after_real_pass2_mask_publication(app_mod, hh, monkeypatch):
+    from scanforge_server.handheld import provenance as p
+    from scanforge_server.handheld.poses import runner, contract as pc
+    pose_inputs = runner._inputs
+    calls = []
+    _fake_modules(monkeypatch, hh, calls)
+
+    @p.tracked(inputs=pose_inputs, config={}, model_revisions={})
+    def poses(ctx):
+        calls.append("poses")
+        result = pc.PoseResult(pc.backend_block("colmap_masked", "test", {}), "m", "metric",
+                    {"width": 8, "height": 8, "K": [8, 0, 4, 0, 8, 4, 0, 0, 1], "model": "PINHOLE"},
+                    [pc.Component(0)], [pc.FramePose(0, 0, True, np.eye(4))])
+        result.recount()
+        pc.write_revision(result, ctx.job_dir / "poses", input_fingerprint=p.current_mask_revision(ctx.job_dir),
+                          model_revisions={}, code_version="test")
+        pc.write_selected(ctx.job_dir / "poses", "colmap_masked", result.revision, 0)
+
+    def identity(ctx):
+        calls.append("identity")
+        selection = pc.read_selected(ctx.job_dir / "poses")
+        mask = p.current_mask_revision(ctx.job_dir)
+        ctx.write_json("candidate/report.json", {"status": "needs_review", "pass_number": 2})
+        candidate = ctx.provenance.publish_masks(ctx.job_dir / "candidate")
+        second = pc.read_revision(ctx.job_dir / "poses", selection["backend"], selection["revision"])
+        pc.write_revision(second, ctx.job_dir / "poses", input_fingerprint="pass2",
+                          model_revisions={}, code_version="test")
+        pc.write_selected(ctx.job_dir / "poses", selection["backend"], second.revision, 0, pass_number=2)
+        ctx.write_json("hh/geomcheck/cycle.json", {"selection": selection, "mask": mask,
+                       "candidate_selection": pc.read_selected(ctx.job_dir / "poses"), "candidate_mask": candidate})
+        ctx.write_json("hh/geomcheck/report.json", {"status": "needs_review", "accepted": True})
+
+    monkeypatch.setattr(sys.modules[f"{PKG}.poses.runner"], "st_poses", poses)
+    monkeypatch.setattr(sys.modules[f"{PKG}.geomcheck"], "st_identity", identity)
+    c = _client(app_mod)
+    job = app_mod.store.create("hh", "handheld", auto_confirm=True)
+    app_mod.worker.enqueue(job["id"])
+    assert _wait(app_mod, job["id"])["stage"] == "review2"
+    root = app_mod.store.dir(job["id"])
+    cycle = json.loads((root / "hh/geomcheck/cycle.json").read_text())
+    assert p.current_mask_revision(root) == cycle["candidate_mask"] != cycle["mask"]
+    assert c.post(f"/api/jobs/{job['id']}/review", json={"action": "confirm", "gate": "review2"}).status_code == 200
+    assert _wait(app_mod, job["id"])["status"] == "done"
+    assert calls == RUN_ORDER
+
+    # A new pass-1 revision from user edits must still invalidate poses.
+    calls.clear()
+    ctx = types.SimpleNamespace(job_dir=root, job=app_mod.store.get(job["id"]))
+    ctx.job_dir.joinpath("new_masks").mkdir()
+    p.atomic_json(root / "new_masks/report.json", {"status": "ok", "edit": 1})
+    record = p.StageProvenance(ctx, "masks", sys.modules[f"{PKG}.masks"].st_masks)
+    edited = record.publish_masks(root / "new_masks")
+    record.publish()
+    assert not p.StageProvenance(ctx, "poses", poses).valid()
+    app_mod.worker.enqueue(job["id"])
+    assert _wait(app_mod, job["id"])["stage"] == "review2"
+    assert calls == ["poses", "identity"]
+    assert json.loads((root / "hh/geomcheck/cycle.json").read_text())["mask"] == edited
+
+
+@pytest.mark.parametrize("edit_masks", [False, True])
+def test_ambiguous_component_remap_pauses_with_editable_candidate(app_mod, hh, monkeypatch, edit_masks):
+    from scanforge_server.handheld import provenance as p
+    from scanforge_server.handheld.poses import runner, contract as pc
+    calls = []
+    _fake_modules(monkeypatch, hh, calls, skip=("poses",))
+    monkeypatch.setattr(runner.colmap_masked, "colmap_version", lambda: "test")
+    c = _client(app_mod, revisions=False)
+    job = app_mod.store.create("split", "handheld", auto_confirm=True)
+    root = app_mod.store.dir(job["id"])
+    base = f"/api/jobs/{job['id']}"
+    p.atomic_json(root / "hh/frames.json", {"frames": [{"id": i} for i in range(4)]})
+    camera = {"width": 8, "height": 8, "K": [8, 0, 4, 0, 8, 4, 0, 0, 1], "model": "PINHOLE"}
+    old = pc.PoseResult(pc.backend_block("colmap_masked", "test", {}), "model", "similarity", camera,
+        [pc.Component(0, 4)], [pc.FramePose(i, 0, True, np.eye(4)) for i in range(4)])
+    pc.write_revision(old, root / "poses", input_fingerprint={"hh/masks/aaaaaaaaaaaaaaaa/report.json": "old"},
+                      model_revisions={}, code_version="test")
+    pc.write_selected(root / "poses", "colmap_masked", old.revision, 0, manual=True)
+
+    def reconstruct(job_dir, labels_dir, **kwargs):
+        calls.append("poses")
+        mask = p.current_mask_revision(job_dir)
+        result = pc.PoseResult(pc.backend_block("colmap_masked", "test", {}), "model", "similarity", camera,
+            [pc.Component(7, 2), pc.Component(8, 2)],
+            [pc.FramePose(i, 7 if i < 2 else 8, True, np.eye(4)) for i in range(4)])
+        pc.write_revision(result, job_dir / "poses",
+            input_fingerprint={f"hh/masks/{mask}/report.json": p.sha256(labels_dir.parent / "report.json")},
+            model_revisions={}, code_version="test")
+        return result
+
+    monkeypatch.setattr(runner, "_run_colmap", reconstruct)
+    app_mod.worker.enqueue(job["id"])
+    paused = _wait(app_mod, job["id"])
+    assert (paused["status"], paused["stage"]) == ("review", "poses")
+    shown = c.get(base).json()["handheld"]
+    assert shown["review_gate"] == "component"
+    pending = shown["selection_required"]
+    assert pending["revision"] != old.revision and pending["reason"]
+    assert {v["id"] for v in pending["components"]} == {7, 8}
+    assert shown["components"] == pending["components"]
+    assert shown["result_revision"] is None
+    assert not (root / "poses/selected.json").exists()
+    assert (root / "stages/poses.done").exists()
+    assert calls == ["ingest", "masks", "poses"]
+
+    # Repeated retries never rerun the backend or silently auto-select a fragment.
+    for _ in range(2):
+        assert c.post(base + "/retry").status_code == 200
+        assert _wait(app_mod, job["id"])["status"] == "review"
+        assert c.get(base).json()["handheld"]["selection_required"] == pending
+        assert not (root / "poses/selected.json").exists()
+        assert calls == ["ingest", "masks", "poses"]
+
+    if edit_masks:
+        # Invalidating a candidate must preserve the original manual intent:
+        # the next equal split asks again rather than choosing automatically.
+        previous_candidate = pending["revision"]
+        assert c.post(base + "/review", json={"action": "points", "gate": "review",
+            "expected_revision": shown["mask_revision"], "points": {"0": [[.2, .3, "object"]]}}).status_code == 200
+        assert _wait(app_mod, job["id"])["status"] == "review"
+        pending = c.get(base).json()["handheld"]["selection_required"]
+        assert pending["revision"] != previous_candidate
+        assert c.post(base + "/component", json={"component": 8, "expected_revision": previous_candidate}).status_code == 409
+        assert not (root / "poses/selected.json").exists()
+        assert calls == ["ingest", "masks", "poses", "masks", "poses"]
+
+    snapshot = {f.relative_to(root): f.read_bytes() for f in root.rglob("*") if f.is_file()}
+    assert c.post(base + "/component", json={"component": 8, "expected_revision": old.revision}).status_code == 409
+    assert {f.relative_to(root): f.read_bytes() for f in root.rglob("*") if f.is_file()} == snapshot
+    app_mod.store.update(job["id"], {"status": "running"})
+    assert c.post(base + "/component", json={"component": 8, "expected_revision": pending["revision"]}).status_code == 409
+    app_mod.store.update(job["id"], {"status": "review"})
+    assert c.post(base + "/component", json={"component": 99, "expected_revision": pending["revision"]}).status_code == 400
+    assert c.post(base + "/component", json={"component": 8, "expected_revision": pending["revision"]}).status_code == 200
+    assert _wait(app_mod, job["id"])["status"] == "done"
+    selected = pc.read_selected(root / "poses")
+    assert selected["revision"] == pending["revision"] and selected["component"] == 8 and selected["manual"]
+    assert c.get(base).json()["handheld"]["selection_required"] is None
+    assert calls == (RUN_ORDER[:3] + ["masks", "poses"] + RUN_ORDER[3:] if edit_masks else RUN_ORDER)
+
+
+@pytest.mark.parametrize("change", ["component", "units", "transform", "pose", "mesh"])
+@pytest.mark.parametrize("endpoint,body", [("component", {"component": 1}),
+    ("orient", {"up": [0, 0, 1]}), ("scale", {"model_distance": .1, "real_mm": 10})])
+def test_result_revision_rejects_stale_display_atomically(app_mod, monkeypatch, change, endpoint, body):
+    c = _client(app_mod, revisions=False)
+    queued = []
+    monkeypatch.setattr(app_mod.worker, "enqueue", queued.append)
+    job = _finished_job(app_mod)
+    root = app_mod.store.dir(job["id"])
+    base = f"/api/jobs/{job['id']}"
+    if change == "mesh":
+        (root / "output/model.ply").write_bytes(b"first exported surface")
+        report = json.loads((root / "output/report.json").read_text())
+        report["file_hashes"] = {"model.ply": hashlib.sha256(b"first exported surface").hexdigest()}
+        (root / "output/report.json").write_text(json.dumps(report))
+    shown = c.get(base).json()["handheld"]
+    token = shown["result_revision"]
+    assert token and token != shown["pose_revision"]
+    if change in ("component", "pose"):
+        from scanforge_server.handheld.poses import contract as pc
+        sel = pc.read_selected(root / "poses")
+        if change == "component":
+            pc.write_selected(root / "poses", sel["backend"], sel["revision"], 1, pass_number=2, manual=True)
+        else:
+            result = pc.read_revision(root / "poses", sel["backend"], sel["revision"])
+            pc.write_revision(result, root / "poses", input_fingerprint="new pose", model_revisions={}, code_version="test")
+            pc.write_selected(root / "poses", sel["backend"], result.revision, 0)
+    else:
+        report = json.loads((root / "output/report.json").read_text())
+        if change == "units":
+            report["output_units_per_model_unit"] = .5
+        elif change == "mesh":
+            (root / "output/model.ply").write_bytes(b"different exported surface")
+            report["file_hashes"]["model.ply"] = hashlib.sha256(b"different exported surface").hexdigest()
+        else:
+            report["transform_model_to_output"][0][3] = 10
+        (root / "output/report.json").write_text(json.dumps(report))
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    response = c.post(base + "/" + endpoint, json={**body, "expected_revision": token})
+    assert response.status_code == 409
+    assert {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+    assert not queued
+
+
 @pytest.mark.parametrize("change", ["input", "config", "model", "code", "missing", "output"])
 def test_worker_reruns_stale_stage_and_downstream(app_mod, hh, monkeypatch, change):
     from scanforge_server.handheld import provenance as p
@@ -940,7 +1126,7 @@ def test_concurrent_edits_serialize_through_enqueue(app_mod, hh, monkeypatch):
     c = _client(app_mod, revisions=False)
     job = _finished_job(app_mod)
     d = app_mod.store.dir(job["id"])
-    pose_revision = json.loads((d / "poses/selected.json").read_text())["revision"]
+    result_revision = c.get(f"/api/jobs/{job['id']}").json()["handheld"]["result_revision"]
     entered, release = threading.Event(), threading.Event()
     invalidate = hh.invalidate
     def block_invalidation(*args):
@@ -955,7 +1141,7 @@ def test_concurrent_edits_serialize_through_enqueue(app_mod, hh, monkeypatch):
         first = pool.submit(c.post, base + "/review", json={"action": "exclude", "from_id": 1,
                            "to_id": 3, "expected_revision": "aaaaaaaaaaaaaaaa"})
         assert entered.wait(5)
-        second = pool.submit(c.post, base + "/component", json={"component": 1, "expected_revision": pose_revision})
+        second = pool.submit(c.post, base + "/component", json={"component": 1, "expected_revision": result_revision})
         release.set()
         assert first.result(timeout=5).status_code == 200
         assert second.result(timeout=5).status_code == 409

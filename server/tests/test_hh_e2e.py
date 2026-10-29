@@ -168,7 +168,7 @@ def test_cpu_worker_route_upload_resume_exports_and_edits(api, scene, monkeypatc
     assert wait(app, jid)['status'] == 'done'
     assert stamps == {p.name: p.stat().st_mtime_ns for p in (root / 'stages').glob('*.done')}
     h = client.get(f'/api/jobs/{jid}').json()['handheld']
-    response = client.post(f'/api/jobs/{jid}/scale', json={'expected_revision': h['pose_revision'],
+    response = client.post(f'/api/jobs/{jid}/scale', json={'expected_revision': h['result_revision'],
                            'model_distance': 1, 'real_mm': 100})
     assert response.status_code == 200, response.text
     assert wait(app, jid)['status'] == 'done'

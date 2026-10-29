@@ -969,6 +969,24 @@ def read_selected(poses_dir: Path) -> dict:
     return _selection(_read_json(Path(poses_dir) / "selected.json"))
 
 
+def read_selection_required(poses_dir: Path) -> dict | None:
+    """Resolve the pinned candidate awaiting an explicit component choice.
+
+    Components come from the verified immutable revision, never a cached list or
+    the backend's mutable current pointer. Invalid pending state fails closed.
+    """
+    path = Path(poses_dir) / "selection_required.json"
+    if not path.exists():
+        return None
+    data = _read_json(path)
+    pointer = _selection({**data, "component": 0})
+    if not pointer["revision"] or not isinstance(data.get("reason"), str):
+        raise PoseContractError("pending component selection requires a revision and reason")
+    result = read_revision(poses_dir, pointer["backend"], pointer["revision"])
+    return {key: pointer[key] for key in ("backend", "revision", "pass")} | {
+        "reason": data["reason"], "components": result.to_dict()["components"]}
+
+
 def _resolve_selection(poses_dir: Path, selected: dict) -> PoseResult:
     result = read_revision(poses_dir, selected["backend"], selected["revision"])
     if not result.component_frames(selected["component"]):

@@ -24,6 +24,30 @@ def test_hole_fill_preserves_observed_surface():
     np.testing.assert_array_equal(closed.triangles[:len(mesh.faces)], mesh.triangles)
 
 
+def test_texture_seams_are_welded_for_hole_detection():
+    from scanforge_server.handheld.completion import GeometricCompleter, validate_completion
+    box = open_box()
+    split = trimesh.Trimesh(box.triangles.reshape(-1, 3), np.arange(30).reshape(-1, 3), process=False)
+    closed = GeometricCompleter().complete(split)
+    check = validate_completion(split, closed, np.zeros(10, np.uint8))
+    assert check['added_faces'] == 2  # only the real square opening
+    np.testing.assert_array_equal(closed.faces[:10], split.faces)
+    np.testing.assert_array_equal(closed.vertices[:30], split.vertices)
+    welded = closed.copy()
+    welded.merge_vertices()
+    assert welded.is_watertight and welded.is_winding_consistent
+    assert welded.volume == pytest.approx(1.)
+    assert np.all(closed.area_faces[10:] > 0)
+
+
+def test_completion_rejects_reverse_triangle_zero_volume_shell():
+    from scanforge_server.handheld.completion import validate_completion
+    mesh = trimesh.Trimesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]], process=False)
+    shell = trimesh.Trimesh(mesh.vertices, [[0, 1, 2], [2, 1, 0]], process=False)
+    with pytest.raises(ValueError, match='volume|duplicate|degenerate'):
+        validate_completion(mesh, shell, np.array([0]))
+
+
 def test_completion_moving_observed_surface_is_rejected():
     from scanforge_server.handheld.completion import GeometricCompleter, validate_completion
     mesh = open_box()

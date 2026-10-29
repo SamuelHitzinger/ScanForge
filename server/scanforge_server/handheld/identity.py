@@ -28,6 +28,7 @@ IDENTITY_CONFIG = {
     'gallery_size': 12, 'gallery_novelty': .025, 'negative_bank_size': 24,
     'pending_patch_similarity': .9, 'pending_colour_similarity': .75,
     'pending_max_gap_s': .4,
+    'pending_max_displacement_ratio': .5,
     'sift_ratio': .75, 'sift_min_inliers': 8, 'sift_ransac_px': 1.5,
     'sift_ransac_confidence': .995, 'sift_ransac_iterations': 3000,
     'sift_min_hull_fraction': .06, 'sift_min_grid_cells': 4, 'sift_grid': 3,
@@ -75,6 +76,7 @@ class Observation:
     image_size: tuple[int, int] = (1, 1)
     pixel_xy: np.ndarray | None = None
     timing_uncertainty_s: float = 0.
+    mask_bbox: tuple[float, float, float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -145,7 +147,8 @@ def extract_observation(frame_id, t, rgb, mask, patch=None, *, depth=None, valid
             spread = float(np.percentile(samples, 75) - np.percentile(samples, 25))
     return Observation(int(frame_id), float(t), float(mask.mean()), patch, hist,
                        (xy - lo) / span, desc, z, spread, float(quality),
-                       None, (w, h), xy, float(timing_uncertainty_s))
+                       None, (w, h), xy, float(timing_uncertainty_s),
+                       (*lo, *(lo + span)) if len(xx) else None)
 
 
 def local_similarity(a, b, config=None):
@@ -180,6 +183,31 @@ def local_similarity(a, b, config=None):
     if count < cfg['sift_min_inliers'] or not spread:
         return {**insufficient, 'inliers': count}
     return {'score': float(count / len(good)), 'inliers': count, 'status': 'verified'}
+
+
+def _pending_association(a, b, cfg):
+    """Proposal keys are frame-local; require motion continuity AND mutual geometry.
+
+    Repeated texture on a distant candidate must not extend another candidate's
+    confirmation. Missing geometry is unknown and cannot extend confirmation.
+    """
+    if not 0 < a.t - b.t <= cfg['pending_max_gap_s']:
+        return False
+    boxes = []
+    for obs in (a, b):
+        if obs.mask_bbox is not None:
+            box = np.asarray(obs.mask_bbox, float).reshape(2, 2)
+        elif obs.pixel_xy is not None and len(obs.pixel_xy):
+            box = np.array([obs.pixel_xy.min(0), obs.pixel_xy.max(0)])
+        else:
+            return False
+        boxes.append(box / np.asarray(obs.image_size))
+    size = np.minimum(boxes[0][1] - boxes[0][0], boxes[1][1] - boxes[1][0])
+    if np.any(size <= 0) or np.any(np.abs(boxes[0].mean(0) - boxes[1].mean(0)) > cfg['pending_max_displacement_ratio'] * size):
+        return False
+    return (cosine(a.patch, b.patch) or 0) >= cfg['pending_patch_similarity'] and (
+        colour_similarity(a.colour, b.colour) or 0) >= cfg['pending_colour_similarity'] and all(
+        local_similarity(x, y, cfg)['status'] == 'verified' for x, y in ((a, b), (b, a)))
 
 
 class IdentityTracker:
@@ -291,15 +319,17 @@ class IdentityTracker:
                 self.ambiguous = True
             if accepted and not was_tracking:
                 obs = chosen.observation
-                same = (self.pending is not None and 0 < obs.t - self.pending.t <= self.config['pending_max_gap_s']
-                        and (cosine(obs.patch, self.pending.patch) or 0) >= self.config['pending_patch_similarity']
-                        and (colour_similarity(obs.colour, self.pending.colour) or 0) >= self.config['pending_colour_similarity'])
-                self.pending_count = self.pending_count + 1 if same else 1
-                self.pending = _owned(obs)
-                accepted = self.pending_count >= self.config['confirm_frames']
+                local_verified = scores['modalities']['local']['positive'] is not None
+                if local_verified:
+                    same = self.pending is not None and _pending_association(obs, self.pending, self.config)
+                    self.pending_count = self.pending_count + 1 if same else 1
+                    self.pending = _owned(obs)
+                    accepted = self.pending_count >= self.config['confirm_frames']
+                    scores['reason'] = 'accepted' if accepted else 'confirmation_pending'
+                else:
+                    self.pending, self.pending_count, accepted = None, 0, False
+                    scores['reason'] = 'insufficient_local_evidence'
                 self.status = 'tracking' if accepted else 'reacquire_pending'
-                if not accepted:
-                    scores['reason'] = 'confirmation_pending'
                 if accepted:
                     self.tracklet_id = f't{frame_id}'
                     self.ambiguous = False

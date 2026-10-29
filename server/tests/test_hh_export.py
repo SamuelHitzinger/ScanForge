@@ -150,7 +150,7 @@ def test_mismatched_source_hash_rejected_before_replacing_output(tmp_path):
 def test_invalid_manual_scale_cannot_publish(tmp_path, value):
     ctx = export_fixture(tmp_path)
     ctx.job["manual_scale"] = {"meters_per_unit": value}
-    with pytest.raises(ValueError, match="scale"):
+    with pytest.raises(ValueError, match="scale|meters_per_unit"):
         run_export(ctx)
 
 
@@ -162,6 +162,21 @@ def test_applied_manual_scale_in_scale_json_is_retained(tmp_path):
     assert rep["scale"]["scale_status"] == "metric"
     assert rep["dimensions"]["height_mm"] == pytest.approx(100)
     assert "one" in rep["scale"]["note"].lower()
+
+
+def test_manual_export_clears_automatic_calibration_and_fit(tmp_path):
+    ctx = export_fixture(tmp_path)
+    ctx.write_json("scale.json", {"scale_source": "metric_depth", "scale_status": "metric",
+                   "validation_status": "calibrated", "meters_per_unit": .1,
+                   "component": 0, "pose_revision": "original", "object_frame": "object-0",
+                   "calibration": {"device": "automatic"}, "fit": {"factor": .1},
+                   "uncertainty": .001, "consistency": {"status": "evaluated", "residual": .002}})
+    ctx.job["manual_scale"] = {"meters_per_unit": .5}
+    rep = run_export(ctx)
+    assert rep["scale"]["meters_per_unit"] == .5
+    assert rep["scale"]["consistency"]["status"] == "not_evaluated"
+    assert not {"calibration", "fit", "uncertainty"} & rep["scale"].keys()
+    assert rep["scale"]["object_frame"] == "object-0"
 
 
 def test_textured_obj_survives_export_with_same_face_order(tmp_path):

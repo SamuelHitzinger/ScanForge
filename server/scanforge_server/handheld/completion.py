@@ -30,6 +30,39 @@ class Completer(ABC):
         """Return measured triangles followed by hypothetical triangles."""
 
 
+def _geometric_topology(mesh):
+    """Weld exact seam duplicates without changing the measured face correspondence.
+
+    Keep a separate representative map for caps; the returned/exported mesh retains
+    all measured indices, UV seams and triangle order. Near but distinct positions
+    are never merged to conceal a real gap.
+    """
+    vertices = np.asarray(mesh.vertices)
+    if not len(vertices) or not len(mesh.faces) or not np.isfinite(vertices).all():
+        raise ValueError('Completion requires finite nonempty geometry')
+    unique, representatives, inverse = np.unique(vertices, axis=0, return_index=True, return_inverse=True)
+    faces = inverse[np.asarray(mesh.faces)]
+    topology = trimesh.Trimesh(unique, faces, process=False)
+    extent = float(np.max(topology.extents))
+    if extent <= 0 or np.any(topology.area_faces <= 1e-14 * extent**2):
+        raise ValueError('Completion contains degenerate geometric triangles')
+    if len(np.unique(np.sort(faces, axis=1), axis=0)) != len(faces):
+        raise ValueError('Completion contains duplicate geometric triangles')
+    return topology, representatives
+
+
+def _validate_geometric_closure(mesh):
+    topology, _ = _geometric_topology(mesh)
+    if not topology.is_watertight or not topology.is_winding_consistent:
+        raise ValueError('Closed completion must be geometrically watertight and consistently wound')
+    # Check each shell: opposite/flat shells cannot cancel or borrow volume from
+    # another component to pass. A doubled planar patch is never a solid.
+    for shell in topology.split(only_watertight=False):
+        if shell.volume <= 1e-12 * float(np.max(shell.extents))**3:
+            raise ValueError('Closed completion must enclose a real positive volume')
+    return topology
+
+
 class GeometricCompleter(Completer):
     """Cap simple convex planar boundary loops. No Poisson remeshing of observations.
 
@@ -44,12 +77,14 @@ class GeometricCompleter(Completer):
 
     def complete(self, measured):
         mesh = measured.copy()
-        edges = np.asarray(mesh.edges)
+        topology, representatives = _geometric_topology(mesh)
+        edges = np.asarray(topology.edges)
         _, inverse, counts = np.unique(np.sort(edges, axis=1), axis=0, return_inverse=True, return_counts=True)
-        if np.any(counts > 2) or not mesh.is_winding_consistent:
+        if np.any(counts > 2) or not topology.is_winding_consistent:
             raise ValueError('Completion requires a consistently wound manifold measured mesh')
         boundary = edges[counts[inverse] == 1]
         if not len(boundary):
+            _validate_geometric_closure(mesh)
             return mesh
         # Reverse the measured boundary winding for the added patch.
         following = {int(b): int(a) for a, b in boundary}
@@ -69,7 +104,7 @@ class GeometricCompleter(Completer):
                     break
             if len(loop) < 3 or len(loop) > self.max_boundary_edges:
                 raise ValueError('Boundary size outside geometric completion limits')
-            p = mesh.vertices[loop]
+            p = topology.vertices[loop]
             _, _, basis = np.linalg.svd(p - p.mean(0), full_matrices=True)
             if np.max(np.abs((p - p.mean(0)) @ basis[-1])) > self.planarity_tolerance * extent:
                 raise ValueError('Nonplanar hole requires a separately evaluated completion method')
@@ -87,10 +122,10 @@ class GeometricCompleter(Completer):
             area = abs(np.sum(uv[:, 0] * np.roll(uv[:, 1], -1) - uv[:, 1] * np.roll(uv[:, 0], -1))) / 2
             if not np.isclose(area, ConvexHull(uv).volume, rtol=1e-6, atol=1e-12 * extent**2):
                 raise ValueError('Boundary is self-intersecting')
-            added.extend([loop[0], loop[i], loop[i + 1]] for i in range(1, len(loop) - 1))
+            added.extend(representatives[[loop[0], loop[i], loop[i + 1]]]
+                         for i in range(1, len(loop) - 1))
         mesh.faces = np.vstack([mesh.faces, np.asarray(added)])
-        if not mesh.is_watertight or not mesh.is_winding_consistent:
-            raise ValueError('Completion did not produce a closed manifold')
+        _validate_geometric_closure(mesh)
         return mesh
 
 
@@ -116,8 +151,7 @@ def validate_completion(measured, candidate, labels, *, epsilon=1e-6):
     measured_bound = float(displacement.max(initial=0))
     if measured_bound > epsilon:
         raise ValueError(f'Completion degrades observed/measured faces: Hausdorff bound {measured_bound} > {epsilon}')
-    if not candidate.is_watertight or not candidate.is_winding_consistent:
-        raise ValueError('Closed completion must be watertight and consistently wound')
+    _validate_geometric_closure(candidate)
     return {'observed_hausdorff_upper_bound': observed_bound, 'measured_hausdorff_upper_bound': measured_bound,
             'epsilon': epsilon, 'method': 'matched-triangle continuous Hausdorff upper bound',
             'observed_faces': int((values == 0).sum()), 'added_faces': len(candidate.faces) - n}

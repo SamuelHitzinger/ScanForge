@@ -36,19 +36,70 @@ def test_missing_depth_is_neutral_and_depth_can_only_veto():
     assert row['scores']['depth_veto'] is True
 
 
+def textured_observation(frame, *, offset=0.):
+    from dataclasses import replace
+    rng = np.random.default_rng(7)
+    xyz = rng.uniform([-.8, -.6, 2.], [.8, .6, 4.], (50, 3))
+    xyz += [frame * .01, 0, 0]
+    xy = xyz[:, :2] / xyz[:, 2:] * 500 + [250 + offset, 250]
+    return replace(observation(frame), xy=(xy - xy.min(0)) / np.ptp(xy, axis=0),
+                   pixel_xy=xy, image_size=(1000, 500),
+                   descriptors=rng.normal(size=(50, 128)).astype(np.float32))
+
+
 def test_reacquisition_requires_margin_and_consecutive_confirmation():
     tr = tracker()
+    tr.anchor(textured_observation(0))
     tr.step([], frame_id=1)
     row = tr.step([Candidate('a', observation(2)), Candidate('b', observation(2))], frame_id=2)
     assert row['identity_status'] == 'uncertain'
     assert row['scores']['runner_up_margin'] == 0
     for fid in range(3, 3 + IDENTITY_CONFIG['confirm_frames']):
-        row = tr.step([Candidate('a', observation(fid))], frame_id=fid)
+        row = tr.step([Candidate('a', textured_observation(fid))], frame_id=fid)
         if fid < 2 + IDENTITY_CONFIG['confirm_frames']:
             assert row['identity_status'] == 'reacquire_pending'
-            assert tr.memory_ids == (0,)
+            assert tr.memory_ids == (0, 0)
     assert row['identity_status'] == 'tracking'
     assert row['tracklet_id'] != 't0'
+
+
+def test_reacquisition_without_local_evidence_never_confirms_alternating_candidates():
+    tr = tracker()
+    tr.step([], frame_id=1)
+    for fid, key in enumerate(('left', 'right', 'left'), 2):
+        row = tr.step([Candidate(key, observation(fid))], frame_id=fid)
+        assert row['identity_status'] != 'tracking'
+        assert row['scores']['reason'] == 'insufficient_local_evidence'
+        assert tr.pending_count == 0
+    assert tr.memory_ids == (0,)
+
+
+def test_reacquisition_requires_spatial_association_even_with_matching_texture():
+    tr = IdentityTracker()
+    tr.anchor(textured_observation(0))
+    tr.step([], frame_id=1)
+    for fid, offset in enumerate((0., 600., 0.), 2):
+        obs = textured_observation(fid, offset=offset)
+        assert local_similarity(obs, tr.seeds[0])['status'] == 'verified'
+        row = tr.step([Candidate('reused-proposal-key', obs)], frame_id=fid)
+        assert row['identity_status'] == 'reacquire_pending'
+        assert tr.pending_count == 1
+
+
+def test_reacquisition_insufficient_pair_correspondences_reset_confirmation():
+    from dataclasses import replace
+    tr = IdentityTracker()
+    tr.anchor(textured_observation(0))
+    # Both candidates match an immutable seed, but not one another.
+    other = replace(textured_observation(0), descriptors=np.random.default_rng(88).normal(size=(50, 128)).astype(np.float32))
+    tr.anchor(other)
+    tr.step([], frame_id=1)
+    for fid in range(2, 5):
+        obs = textured_observation(fid)
+        if fid == 3:
+            obs = replace(obs, descriptors=other.descriptors)
+        assert tr.step([Candidate('a', obs)], frame_id=fid)['identity_status'] == 'reacquire_pending'
+        assert tr.pending_count == 1
 
 
 def test_ambiguous_disappearance_requires_review():

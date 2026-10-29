@@ -136,6 +136,19 @@ def _config(job, name):
     return result
 
 
+def pass1_mask_revision(job_dir: Path) -> str | None:
+    """The masks stage's immutable publication, independent of pass-2 selection.
+
+    A new masks-stage record (including one produced by review edits) changes this
+    dependency. Identity may select a candidate without changing the pass-1 input.
+    """
+    record = _read(Path(job_dir) / "stages/masks.json")
+    outputs = record.get("outputs", {}) if isinstance(record, dict) else {}
+    revisions = {p.split("/")[2] for p in outputs
+                 if re.match(r"^hh/masks/[0-9a-f]{16}/", p)}
+    return next(iter(revisions)) if len(revisions) == 1 else None
+
+
 class StageProvenance:
     def __init__(self, ctx, name: str, fn=None):
         self.ctx, self.name, self.root = ctx, name, Path(ctx.job_dir)
@@ -148,6 +161,17 @@ class StageProvenance:
             v = default if v is None else v
             return v(ctx) if callable(v) else v
         self.inputs = list(value("inputs", DEFAULT_INPUTS.get(name, [])))
+        if name == "poses":
+            revision = pass1_mask_revision(self.root)
+            if revision:
+                # The runner's input callback uses the current pointer. Pin its
+                # mask paths to the actual pass-1 producer instead; the worker
+                # selects that same publication before recomputing this stage.
+                self.inputs = [re.sub(r"^hh/masks/[0-9a-f]{16}(?=/|$)", f"hh/masks/{revision}",
+                                      str(p).replace("\\", "/"))
+                               for p in self.inputs if str(p).replace("\\", "/") != "hh/masks/current.json"]
+                if "stages/masks.json" not in self.inputs:
+                    self.inputs.append("stages/masks.json")
         self.outputs = list(value("outputs", []))
         self.optional_outputs = DEFAULT_OUTPUTS.get(name, []) if not spec else []
         self.dynamic_inputs, self.dynamic_outputs = [], []
@@ -179,10 +203,16 @@ class StageProvenance:
             if self.name == "poses" and any(p.startswith("poses/") for p in old["outputs"]):
                 from .poses import contract
                 try:
-                    selection = contract.read_selected(self.root / "poses")
-                    contract.resolve_selected(self.root / "poses")
-                    if not selection["revision"]:
-                        return False
+                    pending = contract.read_selection_required(self.root / "poses")
+                    if pending:
+                        path = contract.revision_path(self.root / "poses", pending["backend"], pending["revision"])
+                        if path.relative_to(self.root).as_posix() not in old["outputs"]:
+                            return False
+                    else:
+                        selection = contract.read_selected(self.root / "poses")
+                        contract.resolve_selected(self.root / "poses")
+                        if not selection["revision"]:
+                            return False
                 except contract.PoseContractError:
                     return False
             outputs = _paths(self.root, self.outputs + declarations["dynamic_outputs"], required=True)

@@ -22,9 +22,10 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .. import adapter, labels
+from .. import adapter, labels, provenance, transitions as transition_policy
+from ..identity import extract_observation
 from ..provenance import atomic_json, mask_directory, sha256
-from .contract import Component, FramePose, PoseResult, backend_block, write_revision
+from .contract import Component, FramePose, Points, PoseResult, backend_block, config_hash, write_revision
 
 BACKENDS = ('mapanything', 'vggt', 'mast3r_slam')
 VERSIONS = {'mapanything': '3d10cf7a3016fc0f9bb13a071ee66c47b10be0d9',
@@ -133,16 +134,11 @@ def prepare_input(job_dir, destination, *, backend, force=False):
     frames = adapter.load_frame_table(root)['frames']
     masks = mask_directory(root)
     label_dir, status_path = (masks / 'labels', masks / 'report.json') if masks else (root / 'hh/labels', root / 'hh/seg/report.json')
-    statuses = {int(f['id']): f for f in _read(status_path)['frames']}
+    report = _read(status_path)
+    statuses = {int(f['id']): f for f in report['frames']}
     event_path = (masks if masks else root / 'hh/seg') / 'events.jsonl'
     events = [json.loads(line) for line in event_path.read_text().splitlines() if line.strip()] if event_path.exists() else []
-    transitions = []
-    for event in events:
-        if event.get('type') in ('regrip', 'setdown', 'exit', 'occlusion'):
-            span = event.get('frame_range', [event.get('frame_id'), event.get('frame_id')])
-            if len(span) != 2 or any(not isinstance(i, int) for i in span) or span[1] < span[0]:
-                raise ValueError('Recovery transition requires a valid frame range')
-            transitions.append(span)
+    transitions = transition_policy.unverified_backend_events(frames, report, events)
     dest.mkdir(parents=True)
     for folder in ('images', 'masks', 'depth'):
         (dest / folder).mkdir()
@@ -154,6 +150,9 @@ def prepare_input(job_dir, destination, *, backend, force=False):
         fingerprints[event_path.relative_to(root).as_posix()] = sha256(event_path)
     for frame in sorted(frames, key=lambda f: f['id']):
         fid = int(frame['id'])
+        if frame.get('use', {}).get('track') is False:
+            excluded[str(fid)] = 'not tracking sample'
+            continue
         status = statuses.get(fid, {})
         usable = getattr(labels, 'reconstruction_usable', lambda f: f.get('identity_status') == 'tracking')
         if not usable(status) or status.get('excluded'):
@@ -162,7 +161,7 @@ def prepare_input(job_dir, destination, *, backend, force=False):
             continue
         if not frame.get('use', {}).get('pose'):
             continue
-        if any(lo <= fid <= hi for lo, hi in transitions):
+        if any(e['exclude_range'] and e['exclude_range'][0] <= fid <= e['exclude_range'][1] for e in transitions):
             excluded[str(fid)] = 'unverified transition'
             previous = None
             continue
@@ -180,7 +179,7 @@ def prepare_input(job_dir, destination, *, backend, force=False):
         crop = valid_rectangle(valid)
         tracklet, t = status.get('tracklet_id'), float(frame.get('t', fid))
         if (previous is None or tracklet != previous_tracklet or t - previous_t > .5
-                or any(previous < lo <= fid for lo, hi in transitions)):
+                or any(previous <= e['cut_after'] < fid for e in transitions)):
             components.append({'id': len(components), 'frame_ids': [], 'tracklet_id': tracklet})
         components[-1]['frame_ids'].append(fid)
         shutil.copyfile(rgb, dest / 'images' / rgb.name)
@@ -210,6 +209,7 @@ def prepare_input(job_dir, destination, *, backend, force=False):
     manifest = {'backend': backend, 'intrinsics': camera, 'components': components, 'frames': records,
                 'frame_ids': [f['id'] for f in frames], 'excluded': excluded, 'gate': gate,
                 'input_fingerprint': fingerprints, 'automatic_selection': False,
+                'transitions': transitions,
                 'mask_policy': 'largest all-surface-valid rectangle; original RGB retained; crop changes intrinsics only',
                 'note': 'Unverified transitions and tracklets are separate components; no joins inferred.'}
     atomic_json(dest / 'manifest.json', manifest)
@@ -297,6 +297,104 @@ def convert_output(manifest, output, *, config=None):
     return result
 
 
+def _triangulated_geometry(result, source, destination):
+    """Validate masked correspondences against recovered poses in EACH component gauge.
+
+    Geometry is measured from the original calibrated images, not invented from
+    pose translations or depth in an unrelated gauge. Full SIFT support stays in
+    surface-valid interiors. Mutual ratio matches must have positive depth, >=1
+    degree parallax and <=2 px reprojection error in both views. Unobservable
+    candidates are never published for selection.
+    """
+    import trimesh
+    source, destination = Path(source), Path(destination)
+    artifacts = {}
+    for component in result.components:
+        frames = result.component_frames(component.id)
+        if not frames:
+            continue
+        # Bound CPU work while covering the whole recovered component.
+        indices = np.unique(np.linspace(0, len(frames) - 1, min(60, len(frames))).round().astype(int))
+        frames = [frames[i] for i in indices]
+        features = {}
+        for f in frames:
+            rgb = np.asarray(Image.open(source / f'images/f_{f.id:06d}.jpg').convert('RGB'))
+            mask = np.asarray(Image.open(source / f'masks/f_{f.id:06d}.png')) > 0
+            features[f.id] = extract_observation(f.id, 0., rgb, mask)
+        xyz, tracks, errors = [], [], []
+        matcher = cv2.BFMatcher()
+        for index, a in enumerate(frames):
+            # Nearby views retain local-feature overlap; wider neighbours add baseline.
+            for b in frames[index + 1:index + 4]:
+                oa, ob = features[a.id], features[b.id]
+                if oa.descriptors is None or ob.descriptors is None or min(len(oa.xy), len(ob.xy)) < 8:
+                    continue
+                def ratio_matches(x, y):
+                    return {m.queryIdx: m.trainIdx for pair in matcher.knnMatch(x, y, k=2)
+                            if len(pair) == 2 for m, n in [pair] if m.distance < .75 * n.distance}
+                forward = ratio_matches(oa.descriptors, ob.descriptors)
+                reverse = ratio_matches(ob.descriptors, oa.descriptors)
+                pairs = [(i, j) for i, j in forward.items() if reverse.get(j) == i]
+                if len(pairs) < 8:
+                    continue
+                ia, ib = np.asarray(pairs).T
+                pa, pb = oa.pixel_xy[ia], ob.pixel_xy[ib]
+                homogeneous = cv2.triangulatePoints(result.K @ a.T_CO[:3], result.K @ b.T_CO[:3], pa.T, pb.T).T
+                finite = np.isfinite(homogeneous).all(1) & (np.abs(homogeneous[:, 3]) > 1e-12)
+                points = np.zeros((len(pairs), 3))
+                points[finite] = homogeneous[finite, :3] / homogeneous[finite, 3:]
+                good = finite.copy()
+                reprojection = []
+                for f, pixels in ((a, pa), (b, pb)):
+                    pc = points @ f.R.T + f.t
+                    uv = pc @ result.K.T
+                    positive = pc[:, 2] > 1e-9
+                    uv = uv[:, :2] / np.where(positive, pc[:, 2], 1.)[:, None]
+                    error = np.linalg.norm(uv - pixels, axis=1)
+                    good &= positive & np.isfinite(error) & (error <= 2.)
+                    reprojection.append(error)
+                ca, cb = -a.R.T @ a.t, -b.R.T @ b.t
+                va, vb = points - ca, points - cb
+                denom = np.linalg.norm(va, axis=1) * np.linalg.norm(vb, axis=1)
+                cos_angle = np.sum(va * vb, axis=1) / np.maximum(denom, 1e-12)
+                good &= (denom > 1e-12) & (cos_angle <= np.cos(np.deg2rad(1.)))
+                if good.sum() < 8:
+                    continue
+                # A cluster/repeated edge is not spatially spread object geometry.
+                if any(cv2.contourArea(cv2.convexHull(np.asarray(obs.xy[ix][good], np.float32))) < .06
+                       for obs, ix in ((oa, ia), (ob, ib))):
+                    continue
+                for i in np.flatnonzero(good):
+                    xyz.append(points[i])
+                    tracks.append([(a.id, float(pa[i, 0]), float(pa[i, 1])), (b.id, float(pb[i, 0]), float(pb[i, 1]))])
+                    errors.append(float((reprojection[0][i] + reprojection[1][i]) / 2))
+        if len(xyz) < 8:
+            raise ValueError(f'Recovery component {component.id}: insufficient validated triangulated geometry; candidate cannot be selected. Show textured object surfaces with overlapping views and a translation baseline.')
+        points = Points(np.asarray(xyz), tracks, error=np.asarray(errors))
+        file = f'geometry/{component.id}.ply'
+        path = destination / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        trimesh.PointCloud(points.xyz).export(path)
+        component.geometry = {'file': file, 'units': result.component_units(component.id)}
+        component.points = len(xyz)
+        component.diagnostics['geometry_validation'] = {'status': 'validated', 'source': 'masked_mutual_SIFT_triangulation',
+            'points': len(xyz), 'min_parallax_deg': 1., 'max_reprojection_px': 2., 'full_descriptor_support': 'surface_valid'}
+        model = destination / f'colmap/{component.id}'
+        result.to_colmap(component.id, model, points)
+        artifacts[file] = path
+        artifacts.update({p.relative_to(destination).as_posix(): p for p in model.iterdir() if p.is_file()})
+    if not artifacts:
+        raise ValueError('Recovery has no validated triangulated geometry; candidate cannot be selected.')
+    result.validate()
+    return artifacts
+
+
+def _code_hash():
+    return config_hash({'server': provenance.code_version(),
+        'scripts': {p.relative_to(SCRIPTS).as_posix(): sha256(p) for p in sorted(SCRIPTS.rglob('*')) if p.is_file()
+                    and (p.suffix in ('.py', '.patch', '.ps1', '.sh') or p.name in ('Dockerfile', '.dockerignore'))}})
+
+
 def run_feedforward(job_dir, backend='mapanything', cfg=None, *, force=False):
     root, cfg = Path(job_dir).resolve(), dict(cfg or {})
     gate = require_recovery(root, force=force)
@@ -318,9 +416,13 @@ def run_feedforward(job_dir, backend='mapanything', cfg=None, *, force=False):
                 raise ValueError('Recovery inputs changed during inference')
         output = _read(work / 'output.json')
         result = convert_output(manifest, output, config={**cfg, 'gate': gate})
+        geometry = _triangulated_geometry(result, work / 'input', work / 'geometry_work')
+        for name, digest in manifest['input_fingerprint'].items():
+            if sha256(root / name) != digest:
+                raise ValueError('Recovery inputs changed during geometry validation')
         path = write_revision(result, root / 'poses', input_fingerprint=manifest['input_fingerprint'],
                     model_revisions={backend: VERSIONS[backend], 'checkpoint': output.get('checkpoint', 'external-bridge')},
-                    code_version=sha256(Path(__file__)), artifacts={'recovery_input.json': work / 'input/manifest.json',
+                    code_version=_code_hash(), artifacts={**geometry, 'recovery_input.json': work / 'input/manifest.json',
                     'native_output.json': work / 'output.json', 'environment.json': work / 'environment.json', 'run.log': work / 'run.log'})
         atomic_json(work / 'report.json', {'status': 'recovery candidate published', 'selected': False,
                     'poses': path.relative_to(root).as_posix(), 'revision': result.revision, 'gate': gate,

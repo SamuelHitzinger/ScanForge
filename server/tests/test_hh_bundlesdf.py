@@ -60,6 +60,74 @@ def test_layout_mm_masks_camera_and_identity_splits(tmp_path):
     assert "hh/masks/0123456789abcdef/labels/f_000000.png" in manifest["input_fingerprint"]
 
 
+def continuous_sample(root, *, failed_sample=False):
+    frames = [dict(id=i, t=i*.1, depth={}, use={'track': i != 1 or failed_sample, 'pose': i != 1}) for i in range(4)]
+    (root / 'hh/frames.json').write_text(json.dumps({'frames': frames}))
+    rows = [dict(id=i, identity_status='tracking', tracklet_id=0) for i in (0, 2, 3)]
+    if failed_sample:
+        rows.append(dict(id=1, identity_status='lost'))
+    (root / 'hh/masks/0123456789abcdef/report.json').write_text(json.dumps({'frames': rows}))
+
+
+@pytest.mark.parametrize('failed_sample', [False, True])
+def test_sampling_does_not_split_but_sampled_identity_failure_does(tmp_path, failed_sample):
+    root = job(tmp_path)
+    continuous_sample(root, failed_sample=failed_sample)
+    manifest = backend().prepare_input(root, root / 'hh/work')
+    assert [c['frame_ids'] for c in manifest['components']] == ([[0], [2, 3]] if failed_sample else [[0, 2, 3]])
+
+
+def test_label_count_regrip_splits_before_bundlesdf_execution(tmp_path):
+    root = job(tmp_path)
+    continuous_sample(root)
+    path = root / 'hh/masks/0123456789abcdef/report.json'
+    report = json.loads(path.read_text())
+    for row in report['frames']:
+        row['label_counts'] = {'object': 80 if row['id'] == 0 else 30, 'occluder': 20 if row['id'] == 0 else 70}
+    path.write_text(json.dumps(report))
+    manifest = backend().prepare_input(root, root / 'hh/work')
+    assert [c['frame_ids'] for c in manifest['components']] == [[0], [2, 3]]
+    assert manifest['transitions'][0]['type'] == 'regrip'
+    assert manifest['transitions'][0]['accepted'] is False
+
+
+def test_reduced_inference_camera_publishes_common_camera_accepted_by_dense(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scanforge_server.handheld import dense
+    from scanforge_server.handheld.poses import contract
+    root = job(tmp_path)
+    continuous_sample(root)
+    path = root / 'hh/camera.json'
+    common = json.loads(path.read_text())
+    common['rectified'] = True
+    path.write_text(json.dumps(common))
+    b = backend()
+    manifest = b.prepare_input(root, root / 'hh/work', {'max_side': 2})
+    out = root / 'hh/native'
+    out.mkdir()
+    (out / 'mesh.obj').write_text('v 0 0 1\nv .01 0 1\nv 0 .01 1\nf 1 2 3\n')
+    poses = []
+    for fid in (0, 2, 3):
+        T = np.eye(4)
+        T[0, 3] = fid * .01
+        poses.append({'id': fid, 'valid': True, 'T_CO': T.reshape(-1).tolist()})
+    (out / 'result.json').write_text(json.dumps({'upstream_commit': b.UPSTREAM_COMMIT, 'units': 'm',
+        'components': [{'id': 0, 'geometry': 'mesh.obj', 'frames': poses}]}))
+    result = b.convert_output(manifest, out, {})
+    assert result.intrinsics == {k: common[k] for k in ('width', 'height', 'K', 'model')}
+    assert result.component(0).diagnostics['inference_intrinsics']['width'] == 2
+    b.publish_result(root, manifest, out, result)
+    contract.write_selected(root / 'poses', 'bundlesdf', result.revision, 0)
+    class CameraAccepted(Exception):
+        pass
+    def reached_geometry(*a):
+        raise CameraAccepted
+    monkeypatch.setattr(dense, '_sparse_points', reached_geometry)
+    ctx = SimpleNamespace(job_dir=root, job={}, cancel=None)
+    with pytest.raises(CameraAccepted):
+        dense.st_dense(ctx)
+
+
 def test_depth_resampling_uses_K_and_nearest_not_interpolation(tmp_path):
     b = backend()
     root = job(tmp_path)
@@ -129,6 +197,36 @@ def test_output_units_geometry_revision_and_reprojection(tmp_path):
     published = read_revision(root / "poses", "bundlesdf")
     assert published.revision == result.revision
     assert published.component(0).revision == result.revision
+
+
+@pytest.mark.parametrize('dependency', ['shared_source', 'backend_script'])
+def test_bundlesdf_revision_changes_with_implementation_dependencies(tmp_path, monkeypatch, dependency):
+    import shutil
+    from scanforge_server.handheld import provenance
+    b = backend()
+    root = job(tmp_path)
+    manifest = b.prepare_input(root, root / 'hh/input')
+    out = root / 'hh/native'
+    out.mkdir()
+    (out / 'mesh.obj').write_text('v 0 0 1\nv .01 0 1\nv 0 .01 1\nf 1 2 3\n')
+    (out / 'result.json').write_text(json.dumps({'upstream_commit': b.UPSTREAM_COMMIT, 'units': 'm',
+        'components': [{'id': 0, 'geometry': 'mesh.obj', 'frames': [
+            {'id': fid, 'valid': True, 'T_CO': np.eye(4).reshape(-1).tolist()} for fid in (0, 1)]}]}))
+    scripts = tmp_path / 'scripts'
+    shutil.copytree(b.SCRIPTS, scripts)
+    monkeypatch.setattr(b, 'SCRIPTS', scripts)
+    monkeypatch.setattr(provenance, 'code_version', lambda: 'source-before')
+    first = b.convert_output(manifest, out, {})
+    b.publish_result(root, manifest, out, first)
+    if dependency == 'shared_source':
+        monkeypatch.setattr(provenance, 'code_version', lambda: 'source-after')
+    else:
+        # A nested helper is implementation too, not just the top-level runner.
+        (scripts / 'helpers').mkdir()
+        (scripts / 'helpers/geometry.py').write_text('NEW_IMPLEMENTATION = True\n')
+    second = b.convert_output(manifest, out, {})
+    b.publish_result(root, manifest, out, second)
+    assert first.revision != second.revision
 
 
 def test_probe_missing_runtime_is_clean(monkeypatch):

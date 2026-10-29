@@ -105,6 +105,18 @@ def invalidate(store, job_id: str, edit: str) -> str:
 
 def clear_frame_overrides(store, job_id: str, stage: str) -> None:
     """A newly computed pose frame invalidates manual measurements, including on resume."""
+    if STAGE_NAMES.index(stage) <= STAGE_NAMES.index("poses"):
+        # A changed producer invalidates its pending candidate as well. Restore
+        # the original manual intent so a new run must remap it or ask again.
+        from .poses import contract
+        poses = store.dir(job_id) / "poses"
+        pending = read_json(poses / "selection_required.json")
+        if isinstance(pending, dict):
+            previous = pending["previous_selection"]
+            contract.write_selected(poses, previous["backend"], previous["revision"], previous["component"],
+                                    pass_number=previous["pass"], manual=True)
+            (poses / "selection_required.json").unlink()
+            store.update(job_id, {"review_gate": None})
     if STAGE_NAMES.index(stage) <= STAGE_NAMES.index("identity"):
         def drop(job):
             dropped = [k for k in FRAME_OVERRIDES if job.pop(k, None) is not None]

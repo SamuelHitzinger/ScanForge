@@ -149,7 +149,7 @@ def rotate_cw(frame, camera_position='back'):
                                                                            np.cos(np.arctan2(g[1], g[0]) + np.deg2rad(d) - np.pi / 2))))
 
 
-def write_review_image(job_dir, image, label_map, frame, spaces, kind, camera_position='back'):
+def write_review_image(job_dir, image, label_map, frame, spaces, kind, camera_position='back', *, output_dir=None):
     """Review image is in native coordinates; the UI only needs to undo rotate_cw.
 
     Pull from rectified tracking data through the forward native map. No inverse LUT
@@ -168,12 +168,50 @@ def write_review_image(job_dir, image, label_map, frame, spaces, kind, camera_po
     q[~np.isfinite(q)] = -100
     painted = labels.overlay(rgb, label_map)
     native_rgb = cv2.remap(painted, q[..., 0], q[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
-    rel = f"hh/review/f_{frame['id']:06d}.jpg"
-    path = job_dir / rel
+    directory = Path(output_dir) if output_dir is not None else job_dir / 'hh/review'
+    path = directory / f"f_{frame['id']:06d}.jpg"
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(native_rgb).save(path, quality=88)
     return {'id': frame['id'], 'image': path.name, 'rotate_cw': rotate_cw(frame, camera_position),
             'kind': kind, 'space': 'native_norm'}
+
+
+def regenerate_review_assets(job_dir, staging, geometry_frames):
+    """Build candidate-only assets from corrected labels, including new geometry flags.
+
+    Never write hh/review or hh/seg: those are pass-1 stage outputs. Map the
+    native review pixels through the same forward map as write_review_image.
+    """
+    root, staging = Path(job_dir), Path(staging)
+    spaces = read_json(root / 'hh/spaces.json')
+    table = {f['id']: f for f in read_json(root / 'hh/frames.json')['frames']}
+    index = {f['id']: f for f in read_json(staging / 'review/index.json', [])}
+    for frame in geometry_frames:
+        if frame.get('large_change') or frame.get('flags') or frame.get('changed_fraction', 0) > 0:
+            index.setdefault(frame['id'], {'id': frame['id'], 'kind': 'geometry'})
+    camera = read_json(root / 'hh/mask_request.json', {}).get('camera_position', 'back')
+    for folder in ('review', 'thumbs'):
+        (staging / folder).mkdir(exist_ok=True)
+    result = []
+    for row in read_json(staging / 'report.json')['frames']:
+        fid = row['id']
+        name = f'f_{fid:06d}'
+        path = staging / 'labels_track' / (name + '.png')
+        if not path.exists():
+            path = staging / 'labels' / (name + '.png')
+        lab = labels.load(path)
+        with Image.open(root / 'hh/track' / (name + '.jpg')) as image:
+            rgb = np.array(image.convert('RGB'))
+        Image.fromarray(labels.overlay(rgb, lab, max_side=256)).save(staging / 'thumbs' / (name + '.jpg'), quality=82)
+        if fid not in index:
+            continue
+        entry = write_review_image(root, rgb, lab, table[fid], spaces, index[fid].get('kind', 'geometry'),
+                                   camera, output_dir=staging / 'review')
+        result.append({**index[fid], **entry})
+    missing = set(index) - {f['id'] for f in result}
+    if missing:
+        raise ValueError(f'No corrected review labels for flagged frames: {sorted(missing)}')
+    atomic_json(staging / 'review/index.json', sorted(result, key=lambda f: f['id']))
 
 
 def validate_report(report):

@@ -385,7 +385,8 @@ function reviewPointerToNativeNorm(clientX, clientY, rect, width, height, rotate
 const handheldEdits = new Set();
 async function handheldEdit(job, endpoint, body) {
   if (handheldEdits.has(job.id)) return;
-  const expected_revision = endpoint === "review" ? job.handheld?.mask_revision : job.handheld?.pose_revision;
+  const expected_revision = endpoint === "review" ? job.handheld?.mask_revision :
+    endpoint === "component" && job.handheld?.selection_required ? job.handheld.selection_required.revision : job.handheld?.result_revision;
   const error = document.getElementById("hhError");
   if (!expected_revision) {
     if (error) error.textContent = "No editable revision yet. Reload the scan when processing finishes.";
@@ -407,6 +408,19 @@ async function handheldEdit(job, endpoint, body) {
 
 function renderHandheldReview(main, job) {
   const hh = job.handheld || {}, gate = hh.review_gate || job.stage || "review";
+  if (gate === "component" && hh.selection_required) {
+    const pending = hh.selection_required;
+    main.innerHTML = `<div class="card stack hh-review"><h2>Choose a reconstruction component</h2>
+      <p>${esc(pending.reason)}</p><label class="field" for="hhComponent">Registered component</label>
+      <div class="row hh-wrap"><select id="hhComponent">${pending.components.map((c) =>
+        `<option value="${esc(c.id)}">Component ${esc(c.id)} · ${esc(c.frames)} frames</option>`).join("")}</select>
+        <button id="hhChooseComponent">Use component</button></div>
+      <p class="small muted">These parts could not be safely joined. Choose one to reconstruct.</p>
+      <p id="hhError" class="err small" role="alert"></p></div>`;
+    document.getElementById("hhChooseComponent").onclick = () => handheldEdit(job, "component", {
+      component: Number(document.getElementById("hhComponent").value) });
+    return;
+  }
   const frames = (hh.review || []).filter((f) => Number.isInteger(f.id ?? f.frame));
   const points = JSON.parse(JSON.stringify(hh.clicks || {}));
   const changed = new Set();
@@ -731,7 +745,7 @@ function setupMeasure(job, rep) {
         if (!(real > 0)) return;
         try {
           await api(`/api/jobs/${job.id}/scale`, { method: "POST", body: JSON.stringify({ model_distance: dist, real_mm: real,
-            ...(job.input_type === "handheld" ? { expected_revision: job.handheld?.pose_revision } : {}) }) });
+            ...(job.input_type === "handheld" ? { expected_revision: job.handheld?.result_revision } : {}) }) });
         } catch (e) {
           // e.g. an older model being re-exported first: show why, then follow its progress
           alert(e.message);

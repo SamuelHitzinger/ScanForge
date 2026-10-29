@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .. import labels
+from .. import labels, provenance, transitions as transition_policy
 from ..provenance import atomic_json, mask_directory, sha256, tracked
 from .contract import (Component, FramePose, PoseResult, backend_block,
                        change_gauge, config_hash, orthonormalize,
@@ -93,6 +93,7 @@ def prepare_input(job_dir: Path, destination: Path, cfg: dict | None = None) -> 
         raise ValueError("BundleSDF requires a current immutable mask revision")
     camera = _read(root / "hh/camera.json")
     camera = {k: camera[k] for k in ("width", "height", "K", "model")}
+    working_camera = dict(camera)
     PoseResult(backend_block("bundlesdf", UPSTREAM_COMMIT, {}), "m", "metric", camera).validate()
     original_shape = (camera["height"], camera["width"])
     max_side = int(cfg.get("max_side", 640))
@@ -110,17 +111,10 @@ def prepare_input(job_dir: Path, destination: Path, cfg: dict | None = None) -> 
     statuses = {int(f["id"]): f for f in report["frames"]}
     events_path = masks / "events.jsonl"
     events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()] if events_path.exists() else []
-    transitions = [e for e in events if e.get("type") in ("regrip", "setdown", "exit", "occlusion")]
-    normalized = []
-    for event in transitions:
-        span = event.get("frame_range")
-        if span is None and "frame_id" in event:
-            span = [event["frame_id"], event["frame_id"]]
-        if not isinstance(span, list) or len(span) != 2 or span[0] > span[1]:
-            raise ValueError("transition event needs an ordered frame_range or frame_id")
-        normalized.append({"type": event["type"], "frame_range": span})
-    transitions = normalized
-    boundaries = {int(e["frame_range"][0]) for e in transitions}
+    # No explicit cross-boundary BundleSDF tracking check is implemented: shared
+    # detector events always get separate backend invocations/object gauges.
+    transitions = transition_policy.unverified_backend_events(frames, report, events)
+    boundaries = {e['cut_after'] for e in transitions}
     fingerprints = {}
     def record(path):
         path = _inside(root, path)
@@ -134,12 +128,15 @@ def prepare_input(job_dir: Path, destination: Path, cfg: dict | None = None) -> 
     previous, previous_t, previous_tracklet = None, None, None
     for f in sorted(frames, key=lambda f: f["id"]):
         fid = int(f["id"])
+        if f.get('use', {}).get('track') is False:
+            excluded[str(fid)] = 'not_tracking_sample'
+            continue
         status = statuses.get(fid, {})
         depth = root / f"hh/depth/f_{fid:06d}.npz"
         reason = None
         if not _usable(status):
             reason = "identity_not_tracking"
-        elif any(e["frame_range"][0] <= fid <= e["frame_range"][1] for e in transitions):
+        elif any(e['exclude_range'] and e['exclude_range'][0] <= fid <= e['exclude_range'][1] for e in transitions):
             reason = "unverified_transition"
         elif not f.get("use", {}).get("pose", False):
             reason = "not_pose_keyframe"
@@ -171,7 +168,7 @@ def prepare_input(job_dir: Path, destination: Path, cfg: dict | None = None) -> 
         tracklet = status.get("tracklet_id")
         split = (previous is None or tracklet != previous_tracklet
                  or t - previous_t > float(cfg.get("max_gap_s", .5))
-                 or any(previous < b <= fid for b in boundaries))
+                 or any(previous <= b < fid for b in boundaries))
         if split:
             components.append({"id": len(components), "frame_ids": [], "tracklet_id": tracklet})
         component = components[-1]
@@ -187,7 +184,7 @@ def prepare_input(job_dir: Path, destination: Path, cfg: dict | None = None) -> 
         labels.save_mask(seq / "unavailable" / name, (label == labels.OCCLUDER) | (label == labels.UNCERTAIN) | (mm == 0))
         np.savetxt(seq / "cam_K.txt", np.array(camera["K"]).reshape(3, 3))
         previous, previous_t, previous_tracklet = fid, t, tracklet
-    manifest = dict(intrinsics=camera, components=components, excluded=excluded,
+    manifest = dict(intrinsics=camera, working_intrinsics=working_camera, components=components, excluded=excluded,
                     frame_ids=[int(f["id"]) for f in frames], mask_revision=masks.name,
                     input_fingerprint=fingerprints, transitions=transitions)
     atomic_json(destination / "manifest.json", manifest)
@@ -207,7 +204,10 @@ def convert_output(manifest: dict, output_dir: Path, cfg: dict) -> PoseResult:
     factor = {"m": 1., "mm": .001}.get(native["units"])
     if factor is None:
         raise ValueError("native BundleSDF units must be m or mm")
-    result = PoseResult(backend_block("bundlesdf", UPSTREAM_COMMIT, cfg), "m", "metric", manifest["intrinsics"])
+    # Resizing changes inference K, never the rigid object-to-camera transform.
+    # Dense and all other consumers use the original common working camera.
+    result = PoseResult(backend_block("bundlesdf", UPSTREAM_COMMIT, cfg), "m", "metric",
+                        manifest.get('working_intrinsics', manifest['intrinsics']))
     known = {c["id"]: set(c["frame_ids"]) for c in manifest["components"]}
     frames = {fid: FramePose(fid, diagnostics={"reason": manifest["excluded"].get(str(fid), "no_refined_pose")}) for fid in manifest["frame_ids"]}
     seen = set()
@@ -219,6 +219,7 @@ def convert_output(manifest: dict, output_dir: Path, cfg: dict) -> PoseResult:
         scale = {"status": "metric" if factor == 1 else "similarity", "provisional_meters_per_unit": factor, "uncertainty": None}
         comp = Component(cid, units="m" if factor == 1 else "model", scale=scale,
                          diagnostics={"scale_source": "metric_depth", "export_scale_status": "unscaled", "validation_status": "none",
+                                      "inference_intrinsics": manifest['intrinsics'],
                                       "note": "Depth-derived metre gauge; device/format/distance calibration must be checked by the scale stage.",
                                       "transitions": {"events": list(manifest.get("transitions", [])), "verified_connections": [], "splits": []}})
         result.components.append(comp)
@@ -273,7 +274,9 @@ def convert_output(manifest: dict, output_dir: Path, cfg: dict) -> PoseResult:
 
 def _code_hash():
     # Evidence snapshots (probe/metrics JSON) are not implementation inputs.
-    return config_hash({"adapter": sha256(Path(__file__)), **{p.name: sha256(p) for p in sorted(SCRIPTS.glob("*")) if p.is_file() and (p.suffix in (".py", ".patch", ".ps1") or p.name == "Dockerfile")}})
+    return config_hash({'server': provenance.code_version(),
+        'scripts': {p.relative_to(SCRIPTS).as_posix(): sha256(p) for p in sorted(SCRIPTS.rglob('*'))
+                    if p.is_file() and (p.suffix in ('.py', '.patch', '.ps1', '.sh') or p.name in ('Dockerfile', '.dockerignore'))}})
 
 
 def publish_result(job_dir, manifest, output_dir, result):

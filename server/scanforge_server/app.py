@@ -116,6 +116,11 @@ def create_job(body: dict = Body(...)):
 
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str):
+    with store.transaction():
+        return _job_detail(job_id)
+
+
+def _job_detail(job_id: str):
     job = _job_or_404(job_id)
     d = store.dir(job_id)
     extra = {"stages": [{"name": n, "label": label} for n, _, label in stages_for(job)]}
@@ -139,7 +144,9 @@ def get_job(job_id: str):
         hh_thumbs = _review_assets(d, "thumbs")
         extra["mask_thumbs"] = sorted(p.name for p in hh_thumbs.glob("*.jpg")) if hh_thumbs.exists() else []
         extra["handheld"] = _handheld_extras(d)
-        extra["handheld"]["review_gate"] = job.get("stage") if job.get("status") == "review" else None
+        extra["handheld"]["review_gate"] = (
+            "component" if extra["handheld"]["selection_required"] else job.get("stage")
+        ) if job.get("status") == "review" else None
     job_public = {k: v for k, v in job.items() if k not in ("cache_dir",)}
     return {**job_public, **extra, "queue_busy": worker.current not in (None, job_id)}
 
@@ -176,12 +183,36 @@ def _poses_file(d: Path, sel: dict) -> Path | None:
     return next((p for p in (d / "poses" / n / "poses.json" for n in names) if p.exists()), None)
 
 
+def _result_revision(d: Path, report=None) -> str | None:
+    """Identify the selected component, exported surface and displayed frame/units."""
+    if (d / "poses/selection_required.json").exists():
+        return None
+    try:
+        selection = pose_contract.read_selected(d / "poses")
+    except pose_contract.PoseContractError:
+        return None
+    if not selection.get("revision"):
+        return None
+    report = hh_stages.read_json(d / "output/report.json") if report is None else report
+    report = report if isinstance(report, dict) else {}
+    displayed = {key: report.get(key) for key in ("transform_model_to_output", "output_units_per_model_unit",
+                                                "output_units", "selected_component", "pose_revision")}
+    hashes = report.get("file_hashes") or {}
+    evidence = report.get("evidence") or {}
+    displayed["mesh_sha256"] = hashes.get("model.ply") or evidence.get("mesh_sha256")
+    value = {"selection": {key: selection.get(key) for key in ("backend", "revision", "component", "pass")},
+             "displayed": displayed}
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def _handheld_extras(d: Path) -> dict:
     """GET /api/jobs/{id} "handheld" block (IMPL §8), from whichever stage outputs exist so far."""
     read = hh_stages.read_json
     out: dict = {"frames": None, "selected": None, "components": [], "component": None, "backend": None,
                  "pass": None, "scale": None, "evidence": None, "review": [], "clicks": {}, "seg": None,
                  "mask_revision": hh_provenance.current_mask_revision(d), "pose_revision": None,
+                 "result_revision": None,
+                 "selection_required": None,
                  "review_gate": None}
     table = read(d / "hh" / "frames.json")
     if isinstance(table, dict) and isinstance(table.get("frames"), list):
@@ -199,8 +230,14 @@ def _handheld_extras(d: Path) -> dict:
         poses = read(poses_path) if poses_path else None
         if isinstance(poses, dict) and isinstance(poses.get("components"), list):
             out["components"] = poses["components"]
+    pending = pose_contract.read_selection_required(d / "poses")
+    if pending:
+        out.update({"selection_required": pending, "components": pending["components"],
+                    "pose_revision": pending["revision"], "backend": pending["backend"],
+                    "component": None, "pass": pending["pass"]})
     report = read(d / "output" / "report.json")
     report = report if isinstance(report, dict) else {}
+    out["result_revision"] = _result_revision(d, report)
     scale = report.get("scale") if isinstance(report.get("scale"), dict) else read(d / "scale.json")
     if isinstance(scale, dict):
         out["scale"] = {k: scale[k] for k in _SCALE_KEYS if k in scale}
@@ -276,7 +313,9 @@ def retry_job(job_id: str):
         # The recording failed its check at /start (never queued): check it again
         _check_and_queue(job_id, lambda j: j["status"] == "failed" and j.get("stage") is None)
         return {"ok": True}
-    if stage in stage_names_for(job) and stage not in hh_stages.REVIEW_GATES:
+    pending_component = (_is_handheld(job) and stage == "poses"
+                         and (store.dir(job_id) / "poses/selection_required.json").exists())
+    if stage in stage_names_for(job) and stage not in hh_stages.REVIEW_GATES and not pending_component:
         store.reset_from(job_id, stage)
     worker.enqueue(job_id)
     return {"ok": True}
@@ -558,11 +597,10 @@ def _revision_edit(kind):
                 d = store.dir(job_id)
                 if kind == "mask":
                     revision = hh_provenance.current_mask_revision(d)
+                elif kind == "component" and (pending := pose_contract.read_selection_required(d / "poses")):
+                    revision = pending["revision"]
                 else:
-                    try:
-                        revision = pose_contract.read_selected(d / "poses")["revision"]
-                    except pose_contract.PoseContractError:
-                        revision = None
+                    revision = _result_revision(d)
                 if not revision or body.get("expected_revision") != revision:
                     raise HTTPException(409, "The shown revision is stale or missing; refresh the scan")
                 return fn(job_id, body)
@@ -703,7 +741,7 @@ def _review_handheld(job_id: str, body: dict):
 # ----------------------------------------------------------------------------- handheld edits
 
 @app.post("/api/jobs/{job_id}/component")
-@_revision_edit("pose")
+@_revision_edit("component")
 def set_component(job_id: str, body: dict = Body(...)):
     """Pick which registered component of a split handheld recording becomes the model."""
     job = _job_or_404(job_id)
@@ -714,7 +752,8 @@ def set_component(job_id: str, body: dict = Body(...)):
     if isinstance(k, bool) or not isinstance(k, int) or k < 0:
         raise HTTPException(400, "component must be a component id")
     sel_path = d / "poses" / "selected.json"
-    sel = hh_stages.read_json(sel_path)
+    pending = pose_contract.read_selection_required(d / "poses")
+    sel = pending or hh_stages.read_json(sel_path)
     if not isinstance(sel, dict):
         raise HTTPException(409, "No registered components yet")
     poses_path = _poses_file(d, sel)
@@ -724,13 +763,15 @@ def set_component(job_id: str, body: dict = Body(...)):
         raise HTTPException(409, "No registered components yet")
     if k not in {c.get("id") for c in comps if isinstance(c, dict)}:
         raise HTTPException(400, "No such component")
-    if sel.get("component") == k:
+    if not pending and sel.get("component") == k:
         return {"ok": True}
     try:
         pose_contract.write_selected(d / "poses", sel["backend"], sel["revision"], k,
                                      pass_number=sel["pass"], manual=True)
     except pose_contract.PoseContractError as err:
         raise HTTPException(409, str(err))
+    (d / "poses/selection_required.json").unlink(missing_ok=True)
+    store.update(job_id, {"review_gate": None})
     hh_stages.invalidate(store, job_id, "component")
     worker.enqueue(job_id)
     return {"ok": True}

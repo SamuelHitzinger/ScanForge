@@ -439,6 +439,7 @@ def _artifacts(job, result, prefix=''):
 
 
 def _publish(job, out, sources, config, artifacts):
+    from .. import provenance
     from ..provenance import sha256
     for source in sources:
         for relative, digest in source['evidence_sha256'].items():
@@ -451,8 +452,10 @@ def _publish(job, out, sources, config, artifacts):
         c.revision = None
     from . import foundationpose
     import open3d as o3d
-    digest = hashlib.sha256(Path(__file__).read_bytes()+Path(foundationpose.__file__).read_bytes()
-                            +(foundationpose.SCRIPTS/'runner.py').read_bytes()).hexdigest()
+    digest = hashlib.sha256(canonical_json({'server': provenance.code_version(),
+        'scripts': {p.relative_to(foundationpose.SCRIPTS).as_posix(): sha256(p)
+                    for p in sorted(foundationpose.SCRIPTS.rglob('*')) if p.is_file()
+                    and (p.suffix in ('.py', '.patch', '.ps1', '.sh') or p.name in ('Dockerfile', '.dockerignore'))}}).encode()).hexdigest()
     # Preserve all existing revisions, including the original joined input.
     keep = 1 + len(list((job/'poses/joined').glob('*/poses.json')))
     write_revision(out, job/'poses', input_fingerprint=sources,

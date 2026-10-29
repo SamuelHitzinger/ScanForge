@@ -60,6 +60,23 @@ def test_checksum_damage(rec, name):
     assert not r["ok"] and name in r["checksums"]["mismatched"]
 
 
+@pytest.mark.parametrize("name", ["calibration.json", "capabilities.json", "video/seg_0000.mov", "depth/chunk_0000.bin"])
+def test_partial_bundle_rejects_prefix_hash_for_whole_payload(rec, name):
+    prefix = checkpoint(rec, name, (rec / name).read_bytes()[:1])
+    def truncate_hash(m):
+        m["status"] = "interrupted"
+        m["checksums"][name] = prefix
+        if name == "calibration.json":
+            m["metadata"][name] = prefix
+        for entry in m["depth_chunks"] + m["video_segments"]:
+            if entry["file"] == name:
+                entry.pop("sha256", None)
+    manifest(rec, truncate_hash)
+    report = Bundle.load(rec).verify(False)
+    assert not report["ok"], report
+    assert any(name in error for error in report["errors"])
+
+
 @pytest.mark.parametrize("name", ["depth/chunk_0000.bin", "video/seg_0000.mov", "frames.jsonl", "motion.jsonl", "calibration.json", "capabilities.json"])
 def test_missing_required_hash(rec, name):
     def remove(m):
@@ -224,3 +241,34 @@ def test_device_basis(position, columns):
     R = np.asarray(R_CAM_FROM_DEVICE[position])
     np.testing.assert_array_equal((R @ np.eye(3)).T, columns)
     assert np.linalg.det(R) == pytest.approx(1)
+
+
+def _undeclare_calibration(m):
+    m.pop("calibration_file", None)
+    m["metadata"].pop("calibration.json", None)
+    m["checksums"].pop("calibration.json", None)
+
+
+def test_interrupted_before_calibration_commit_ignores_uncommitted_file(rec):
+    """The phone writes calibration.json once at the first depth frame and publishes its hash
+    with the next checkpoint; an interruption in between leaves an uncommitted file."""
+    manifest(rec, lambda m: (m.update(status="interrupted", stop_reason="interrupted"), _undeclare_calibration(m)))
+    (rec / "calibration.json").write_text('{"intrinsics": "half-written"')
+    b = Bundle.load(rec)
+    r = b.verify()
+    assert r["ok"], r["errors"]
+    assert b.calibration is None
+
+
+def test_declared_calibration_is_still_verified_when_interrupted(rec):
+    manifest(rec, lambda m: m.update(status="interrupted", stop_reason="interrupted"))
+    with (rec / "calibration.json").open("a", encoding="utf-8") as f:
+        f.write(" ")
+    r = Bundle.load(rec).verify()
+    assert not r["ok"] and any("calibration.json" in e for e in r["errors"])
+
+
+def test_complete_recording_requires_calibration_metadata(rec):
+    manifest(rec, _undeclare_calibration)
+    r = Bundle.load(rec).verify()
+    assert not r["ok"] and any("calibration.json" in e for e in r["errors"])

@@ -464,8 +464,18 @@ class Bundle:
 
     @property
     def calibration(self) -> dict | None:
+        """None for a partial recording whose checkpoint never declared its calibration: the
+        phone writes calibration.json once, at the first depth frame, and an interruption
+        before the next checkpoint leaves an uncommitted file that must not be used."""
         p = self.root / "calibration.json"
-        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+        if not p.exists() or (self._partial and not self._calibration_declared()):
+            return None
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def _calibration_declared(self) -> bool:
+        m = self.manifest
+        return bool(m.get("calibration_file")) or any(
+            isinstance(m.get(key), dict) and "calibration.json" in m[key] for key in ("metadata", "checksums"))
 
     def _calibration_or_none(self) -> dict | None:
         try:
@@ -735,6 +745,10 @@ class Bundle:
             parsed = _parse_checksum(value)
             if parsed is None or not (any(p.match(str(path)) for p in _PATHS.values()) or path in _META_FILES):
                 malformed.append(str(path)[:80])
+            elif parsed[1] is not None and path not in ("frames.jsonl", "motion.jsonl"):
+                # Only append-only JSONL streams have checkpoint prefixes. Every
+                # committed binary payload and calibration is consumed in full.
+                malformed.append(str(path)[:80])
             elif path in expected and expected[path] != parsed:
                 conflicts.append(path)
             else:
@@ -754,10 +768,12 @@ class Bundle:
         if not isinstance(metadata, dict):
             errors.append("Malformed manifest: 'metadata' must be an object.")
             metadata = {}
+        calibration_required = not self._partial or self._calibration_declared()
         for name in ("frames.jsonl", "motion.jsonl", "calibration.json"):
             entry = metadata.get(name)
             if entry is None:
-                if self.capture_mode == "handheld":
+                # An interrupted recording may end before its calibration was committed.
+                if self.capture_mode == "handheld" and (name != "calibration.json" or calibration_required):
                     errors.append(f"Missing checkpoint metadata for {name}.")
                 continue
             parsed = _parse_checksum(entry)
@@ -765,6 +781,9 @@ class Bundle:
                 malformed.append(name)
                 continue
             digest, limit = parsed
+            if limit is not None and name not in ("frames.jsonl", "motion.jsonl"):
+                malformed.append(name)
+                continue
             if name.endswith(".jsonl"):
                 if (limit is None or not isinstance(entry, dict) or not _int(entry.get("lines"))
                         or entry["lines"] < 0):
@@ -798,7 +817,9 @@ class Bundle:
                 add(s.get("file"), s["sha256"])
             payloads.append(s.get("file"))
         if self.capture_mode == "handheld":
-            payloads.extend(("frames.jsonl", "motion.jsonl", "calibration.json"))
+            payloads.extend(("frames.jsonl", "motion.jsonl"))
+            if calibration_required:
+                payloads.append("calibration.json")
             if (self.root / "capabilities.json").exists():
                 payloads.append("capabilities.json")
         if malformed:
