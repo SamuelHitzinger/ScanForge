@@ -715,4 +715,21 @@ dimensions and reports together.
   - **Remaining clutter loss is by design:** behind a foreground bar the object turns to
     never-seen faces (nearest gallery view 14–88° away), with no verified local matches.
     The policy refuses to confirm and asks for a review tap (`needs_review`).
+- **Identity-calibration eligibility (protocol v3, decided before the run):**
+  - **Eligible:** zero identity switches, wrong joins and absent-target false positives in
+    every dev clip, pixel leakage within the frozen limits in every clip, and complete
+    routes.
+  - **Ranking:** first the number of dev clips meeting the frozen retention and transition
+    floors, so pooled retention can't hide an abstaining clip. Then pooled retention,
+    recovery share and delay.
+  - **Floors:** they stay evaluation gates. They no longer block the identity freeze. A
+    stricter interpretation made a single hard dev clip block the freeze, so the held-out
+    set could never be evaluated, which §6 doesn't require ("neither back-end passed" is a
+    valid result).
+- **Protocol v3 additions:**
+  - Calibration frames are spread over the whole scan for scenes without transitions
+    (strictly pre-event for transition scenes).
+  - A reported-only "simulated user review" configuration adds one positive tap per
+    `needs_review` request. It is labelled as such and excluded from the automatic gates and
+    from calibration.
 
