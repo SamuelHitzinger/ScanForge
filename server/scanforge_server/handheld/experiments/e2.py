@@ -5,8 +5,8 @@ python -m scanforge_server.handheld.experiments.e2 calibrate RUNS.json --out REP
 python -m scanforge_server.handheld.experiments.e2 scores SCORES.json --out REPORT
 
 masks reads the split from the GT directory's own meta.json (GT or its parent); a --meta,
-if given, must be that file. RUNS.json is {runs, run_id, backends}; constraints come from
-the frozen --gates, never from the caller.
+if given, must be that file. RUNS.json is {runs, run_id, backends[, oracle_control,
+ambiguous_scenes]}; constraints come from the frozen --gates, never from the caller.
 calibrate consumes full development benchmark reruns for each candidate configuration.
 scores is a fast scalar-evidence development probe, NOT proof of feature-memory behaviour;
 its output requires full-route validation before freeze_identity will accept it.
@@ -27,6 +27,10 @@ from ..provenance import atomic_json
 from .gates import digest
 
 ROUTE_CONFIGURATIONS = ('pass1', 'pass2')
+ORACLE_CONFIGURATION = 'oracle'
+# The pose back-ends' explicit refusal when no component of at least two frames exists
+# (poses.colmap_masked, poses.runner).
+POSE_REFUSAL = "Couldn't place enough frames"
 
 
 class NoEligibleConfiguration(ValueError):
@@ -106,12 +110,30 @@ def _basic_reasons(r):
 
 SCORE_PROBE_OBJECTIVE = ('Zero identity switches, wrong joins and absent-target false positives; '
                          'maximize retained area, then reacquisition share, then minimize delay.')
-# Protocol v3 (plan §6, §13): eligibility is identity safety in EVERY development clip; the
+# Protocol v4 (plan §6, §13, user's choice "Restart as v4"): identity calibration judges
+# only what identity causes. Eligibility is identity safety in EVERY development clip; the
 # frozen retention/transition floors are evaluation gates and only RANK eligible candidates.
-ELIGIBILITY = ('Zero identity switches, zero wrong joins and zero absent-target false positives in every '
-               'development clip; pixel leakage within the frozen limits in every clip; every declared route '
-               'complete and evaluated; some retained target and some re-acquisition (abstaining everywhere is '
-               'a failure).')
+# The E1 wrong-join and accuracy GATES of the held-out evaluation are unchanged.
+WRONG_JOIN_RULE = ('Wrong joins count only beyond the same scene\'s oracle-mask control (same backend, same '
+                   'protocol run): an automatic wrong-join event the oracle control does not share, or more '
+                   'automatic than oracle wrong-join frames (in total or on any one event), blocks; so does any '
+                   'automatic wrong join when the oracle control has none, is missing or was not evaluated. '
+                   'Joins within the control are reported, not blocking.')
+UNKNOWN_RULE = ('An unknown wrong-join verdict (E1 evaluated but inconclusive, e.g. inconsistent_calibration or '
+                'no_post_event_evaluation) is reported per clip and does not block. An E1 evaluation that '
+                'failed is not a verdict and blocks.')
+ABSTENTION_RULE = ('On a clip the declared manifest labels deliberately ambiguous (not connectable, also in the '
+                   'scene metadata), an explicit pose refusal ("Couldn\'t place enough frames" at the poses stage, '
+                   'no pose component) is a correct abstention, not an incomplete route; its masks are still '
+                   'judged (identity switch, absent-target false positive, leakage block). Any other route '
+                   'failure blocks.')
+ELIGIBILITY = ('Identity calibration judges only what identity causes. In every development clip, pass and '
+               'backend: zero identity switches, zero absent-target false positives and pixel '
+               'distractor/occluder leakage within the frozen limits (E2, ground truth); no wrong join beyond '
+               'the same scene\'s oracle-mask control; unknown wrong-join verdicts reported, not blocking; on a '
+               'declared deliberately ambiguous clip an explicit pose refusal is a correct abstention; every '
+               'other route failure, an E1 or E2 evaluation failure and missing clip evidence block; some '
+               'retained target and some re-acquisition (abstaining everywhere is a failure).')
 RANKING = ('1. most development clips meeting the frozen retention AND transition floors (every pass and '
            'backend of the clip), so pooled retention cannot hide an abstaining clip; 2. pooled '
            'pixel-weighted retention; 3. re-acquisition share under the frozen floor; 4. lower mean '
@@ -142,24 +164,97 @@ def _select(candidates, *, scenes, run_id, method, objective=SCORE_PROBE_OBJECTI
     return out
 
 
-def _clip_row(row, gates_cfg, limits):
-    """Per pass/backend evidence of one clip: eligibility reasons, floor verdicts, numbers."""
+def _join_evidence(row):
+    """Wrong-join evidence of one row: measured joins and frames per E1 transition event.
+
+    None when E1 ran and failed (no verdict at all). Without E1 event detail (no transition
+    events, or summary-only evidence) the scalar metric is used and frames stay unknown.
+    """
+    e1, metrics = row.get('e1'), row.get('metrics') or {}
+    if e1 is not None and e1.get('status') != 'evaluated':
+        return None
+    transitions = (e1 or {}).get('transitions')
+    if isinstance(transitions, dict) and isinstance(transitions.get('events'), list):
+        events = [{'type': e.get('type'), 'frame_range': list(e.get('frame_range') or ()),
+                   'wrong_join': e.get('wrong_join'), 'frames': len(e.get('wrong_join_frames') or ()),
+                   'status': e.get('status')} for e in transitions['events']]
+        measured = [e for e in events if e['wrong_join'] is True]
+        return {'detail': 'e1 events', 'events': events, 'joins': len(measured),
+                'frames': sum(e['frames'] for e in measured),
+                'unknown_events': [e for e in events if e['wrong_join'] is None]}
+    joins = metrics.get('wrong_joins')
+    return {'detail': 'summary', 'events': [], 'joins': joins or 0, 'frames': None,
+            'unknown_events': [{'status': 'unknown (summary only)'}] if joins is None else []}
+
+
+def _oracle_evidence(rows):
+    """The same scene's oracle-mask control (same backend): (evidence or None, status)."""
+    if len(rows) != 1:
+        return None, 'missing or duplicated'
+    evidence = _join_evidence(rows[0])
+    return evidence, 'evaluated' if evidence is not None else 'E1 not evaluated'
+
+
+def _beyond_oracle(auto, oracle):
+    """Automatic wrong joins the oracle-mask control of the same scene does not explain."""
+    if not auto['joins']:
+        return {'blocking': False, 'joins': 0, 'excess_frames': 0, 'unshared_events': []}
+    measured = [e for e in auto['events'] if e['wrong_join'] is True]
+    if oracle is None or not oracle['joins']:
+        unshared, excess, blocking = measured, auto['frames'], True
+    elif auto['detail'] == oracle['detail'] == 'e1 events':
+        # Per transition event (fewer frames on one event cannot offset more on another).
+        control = {tuple(e['frame_range']): e['frames'] for e in oracle['events'] if e['wrong_join'] is True}
+        unshared = [e for e in measured if tuple(e['frame_range']) not in control]
+        excess = auto['frames'] - oracle['frames']
+        blocking = bool(unshared) or excess > 0 or any(
+            e['frames'] > control[tuple(e['frame_range'])] for e in measured if tuple(e['frame_range']) in control)
+    else:  # summary-only evidence on either side: compare join counts
+        unshared, excess = [], None
+        blocking = auto['joins'] > oracle['joins']
+    return {'blocking': blocking, 'joins': auto['joins'] if blocking else 0, 'excess_frames': excess,
+            'unshared_events': unshared}
+
+
+def _abstention(row):
+    """An explicit pose refusal with no pose component (only judged on declared ambiguous clips)."""
+    if (row.get('route_completed') is not True and not row.get('synthesized_by_driver')
+            and row.get('failed_stage') == 'poses' and POSE_REFUSAL in str(row.get('error') or '')
+            and row.get('measured_pose_selection') is None):
+        return {'kind': 'explicit pose refusal, no pose component', 'failed_stage': 'poses',
+                'error': row.get('error')}
+    return None
+
+
+def _compact(evidence):
+    return None if evidence is None else {k: evidence[k] for k in ('detail', 'joins', 'frames', 'events')}
+
+
+def _clip_row(row, gates_cfg, limits, *, oracle_rows=(), ambiguous=False):
+    """Per pass/backend evidence of one clip: eligibility reasons, floor verdicts, numbers.
+
+    Protocol v4: wrong joins are judged against the same scene's oracle-mask control, unknown
+    wrong-join verdicts are reported only, and on a declared ambiguous clip an explicit pose
+    refusal is a correct abstention (its masks are still judged).
+    """
     from . import gates
     e2, metrics = row.get('e2') or {}, row.get('metrics') or {}
     floors = gates.evaluate(metrics, gates_cfg)
     entry = {'configuration': row.get('configuration'), 'backend': row.get('backend'),
              'status': row.get('status'), 'route_completed': row.get('route_completed'),
              'floors': {g: {k: floors[g][k] for k in ('status', 'value', 'limit', 'reason')} for g in FLOOR_GATES},
-             'floors_met': all(floors[g]['status'] == 'passed' for g in FLOOR_GATES)}
+             'floors_met': all(floors[g]['status'] == 'passed' for g in FLOOR_GATES),
+             'abstention': None, 'unknown_wrong_join_events': []}
     reasons, usable = [], None
+    abstention = _abstention(row) if ambiguous else None
     if row.get('backend_status') == 'environment blocked':
         reasons.append('backend environment blocked')
-    elif row.get('route_completed') is not True:
+    elif row.get('route_completed') is not True and abstention is None:
         reasons.append('route incomplete')
+    elif abstention is not None and metrics.get('connectable') is not False:
+        reasons.append('ambiguity declaration differs from the scene metadata')
     elif e2.get('status') != 'evaluated' or 'frames' not in e2:
         reasons.append('E2 not evaluated')
-    elif metrics.get('wrong_joins') is None:
-        reasons.append('wrong joins unknown')
     else:
         s = e2['summary']
         for name, limit in limits.items():
@@ -167,33 +262,63 @@ def _clip_row(row, gates_cfg, limits):
                 reasons.append(f'{name} unmeasured')
             elif s[name] > limit:
                 reasons.append(f'{name} over limit')
-        usable = (s, metrics['wrong_joins'])
         entry.update(identity_switches=s['identity_switches'], absent_false_positive_frames=s['false_positive_frames'],
-                     wrong_joins=metrics['wrong_joins'], retained=s['retained'],
+                     wrong_joins=metrics.get('wrong_joins'), retained=s['retained'],
                      **{name: s.get(name) for name in limits})
-        for name, count in (('identity switch', s['identity_switches']), ('wrong join', metrics['wrong_joins']),
+        blocking_joins = None
+        if abstention is not None:
+            entry.update(abstention=abstention, wrong_join_verdict='none: correct abstention (no pose component)',
+                         wrong_joins_detail={'automatic': None, 'oracle': None, 'oracle_status': 'not needed',
+                                             'beyond_oracle': {'blocking': False, 'joins': 0}})
+            blocking_joins = 0
+        else:
+            auto = _join_evidence(row)
+            if auto is None:
+                reasons.append('E1 not evaluated')
+                entry['wrong_join_verdict'] = 'not evaluated (E1 failed)'
+            else:
+                oracle, oracle_status = _oracle_evidence(list(oracle_rows))
+                beyond = _beyond_oracle(auto, oracle)
+                blocking_joins = beyond['joins']
+                unknown = auto['unknown_events']
+                verdict = ('beyond the oracle control' if beyond['blocking'] else
+                           'within the oracle control' if auto['joins'] else
+                           'unknown (E1 inconclusive)' if unknown else 'none')
+                if unknown and auto['joins']:
+                    verdict += f'; unknown on {len(unknown)} event(s)'
+                entry.update(wrong_join_verdict=verdict, unknown_wrong_join_events=unknown,
+                             wrong_joins_detail={'automatic': _compact(auto), 'oracle': _compact(oracle),
+                                                 'oracle_status': oracle_status, 'beyond_oracle': beyond})
+        for name, count in (('identity switch', s['identity_switches']), ('wrong join', blocking_joins or 0),
                             ('absent-target false positive', s['false_positive_frames'])):
             if count:
                 entry.setdefault('false_acceptance', []).append(name)
+        if blocking_joins is not None:
+            usable = (s, blocking_joins)
     entry['rejection_reasons'] = reasons
     return entry, usable
 
 
-def _rerun(report, gates_cfg, *, backends, limits, floor):
+def _rerun(report, gates_cfg, *, backends, limits, floor, oracle_report=None, ambiguous=()):
     """Evidence, rejection reasons and per-clip report of one full-route development rerun.
 
-    Every declared backend x pass1/pass2 x development clip needs its own complete,
-    evaluated row. Eligibility (plan §6, protocol v3) is identity safety in every clip; the
-    frozen retention/transition floors are evaluation gates, so here they only decide the
-    candidate's rank (clips meeting both floors in every pass and backend), never eligibility.
+    Every declared backend x pass1/pass2 x development clip needs its own evaluated row (a
+    complete route, or a correct abstention on a declared ambiguous clip). Eligibility (plan
+    §6, protocol v4) is identity safety in every clip, wrong joins judged beyond the oracle
+    rows of `oracle_report` (default: this report's own); the frozen retention/transition
+    floors are evaluation gates, so here they only decide the candidate's rank (clips meeting
+    both floors in every pass and backend), never eligibility.
     """
-    reasons, usable, index, clips = set(), [], {}, []
+    reasons, usable, index, oracles, clips = set(), [], {}, {}, []
     if report.get('complete') is not True:
         reasons.add('report incomplete')
     for row in report.get('results', []):
         index.setdefault((row.get('scene'), row.get('configuration'), row.get('backend')), []).append(row)
+    for row in (oracle_report if oracle_report is not None else report).get('results', []):
+        if row.get('configuration') == ORACLE_CONFIGURATION:
+            oracles.setdefault((row.get('scene'), row.get('backend')), []).append(row)
     for scene in gates_cfg['dev']:
-        clip = {'scene': scene, 'rows': [], 'rejection_reasons': []}
+        clip = {'scene': scene, 'declared_ambiguous': scene in ambiguous, 'rows': [], 'rejection_reasons': []}
         for configuration, backend in itertools.product(ROUTE_CONFIGURATIONS, backends):
             found = index.get((scene, configuration, backend), [])
             if len(found) != 1:
@@ -201,7 +326,8 @@ def _rerun(report, gates_cfg, *, backends, limits, floor):
                 clip['rows'].append({'configuration': configuration, 'backend': backend, 'floors_met': False,
                                      'rejection_reasons': ['missing or duplicated clip evidence']})
                 continue
-            entry, evidence = _clip_row(found[0], gates_cfg, limits)
+            entry, evidence = _clip_row(found[0], gates_cfg, limits, oracle_rows=oracles.get((scene, backend), []),
+                                        ambiguous=scene in ambiguous)
             clip['rows'].append(entry)
             clip['rejection_reasons'].extend(entry['rejection_reasons'])
             if evidence is not None:
@@ -213,6 +339,11 @@ def _rerun(report, gates_cfg, *, backends, limits, floor):
         clip['rejection_reasons'] = sorted(set(clip['rejection_reasons']))
         clip['false_acceptance'] = sorted({x for r in clip['rows'] for x in r.get('false_acceptance', [])})
         clip['floors_met'] = all(r['floors_met'] for r in clip['rows'])
+        label = lambda r: f"{r['configuration']}/{r['backend']}"
+        clip['unknown_wrong_joins'] = [label(r) for r in clip['rows'] if r.get('unknown_wrong_join_events')]
+        clip['wrong_joins_within_oracle'] = [label(r) for r in clip['rows']
+                                             if str(r.get('wrong_join_verdict', '')).startswith('within')]
+        clip['abstained'] = [label(r) for r in clip['rows'] if r.get('abstention')]
         clip['eligible'] = not clip['rejection_reasons'] and not clip['false_acceptance']
         reasons.update(clip['rejection_reasons'])
         clips.append(clip)
@@ -226,31 +357,59 @@ def _rerun(report, gates_cfg, *, backends, limits, floor):
               'reacquired_share': len(recovered)/len(transitions) if transitions else 0.,
               'mean_reacquisition_delay_frames': float(np.mean([t['reacquisition_delay_frames'] for t in recovered])) if recovered else 0.,
               'clips_meeting_floors': sum(c['floors_met'] for c in clips), 'clips_total': len(clips),
+              'unknown_wrong_join_clips': [c['scene'] for c in clips if c['unknown_wrong_joins']],
+              'wrong_joins_within_oracle_clips': [c['scene'] for c in clips if c['wrong_joins_within_oracle']],
+              'abstained_clips': [c['scene'] for c in clips if c['abstained']],
               'clips': clips}
     reasons.update(_basic_reasons(result))
     return result, sorted(reasons)
 
 
-def calibrate_reports(runs, *, gates_cfg, run_id, backends):
+def _admit(report, *, dev_scenes, measured, freeze, gates):
+    """A full synthetic development rerun measured under the frozen gates (or the run that froze them)."""
+    if (report.get('split') != 'dev' or report.get('kind') != 'synthetic' or report.get('quick')
+            or set(report.get('scenes', [])) != set(dev_scenes)):
+        raise ValueError('Identity calibration requires full synthetic development reruns')
+    snapshot = report.get('config_snapshot') or {}
+    try:
+        same_gates = gates.measurement_payload(snapshot) == measured
+    except (KeyError, TypeError, AttributeError):
+        same_gates = False
+    if not same_gates or (snapshot.get('freeze') != freeze and report.get('run_id') != freeze['run_id']):
+        raise ValueError('Candidate was not measured under the frozen gates (nor is it the run that froze them)')
+    if not report.get('source_digest'):
+        raise ValueError('Calibration candidates must share one recorded source digest')
+
+
+def calibrate_reports(runs, *, gates_cfg, run_id, backends, oracle_control=None, ambiguous_scenes=()):
     """Each candidate is {config, report: full benchmark report} from an actual rerun.
 
     Memory rules require rerunning the tracker/features, not just thresholding logged
     scores whose gallery was generated by a different configuration. Evaluate pass1 AND 2
     on every declared backend (the set the frozen identity is later evaluated on): a
     blocked backend, a route failure or a missing clip is insufficient evidence and cannot
-    win. Oracle is diagnostic only.
+    win. Oracle rows never compete; they are only the wrong-join control.
 
-    Constraints come from the frozen gates, never the caller (protocol v3, plan §6):
-    eligibility is zero identity switches, wrong joins and absent-target false positives
-    and pixel leakage within the frozen limits in EVERY clip, on complete routes. The
-    frozen retention/transition floors stay evaluation gates: they rank eligible candidates
-    by the NUMBER of clips meeting both floors first, so pooled retention cannot hide an
-    abstaining clip, but a single hard clip can no longer block every freeze. Candidates
-    must be measured under those gates (or be the run that froze them); re-acquisition is
-    recomputed under the frozen floor, so they compare. Reruns of one effective config are
-    all reported: any rejected rerun disqualifies the config and its worst rerun ranks it,
-    so a clean rerun cannot be cherry-picked. Every candidate stays in the report with its
-    per-clip floor verdicts and rejection reasons.
+    Constraints come from the frozen gates, never the caller (protocol v4, plan §6, §13):
+    identity calibration judges only what identity causes. Eligibility is zero identity
+    switches and absent-target false positives and pixel leakage within the frozen limits
+    in EVERY clip (E2, ground truth); wrong joins count only beyond the same scene's
+    oracle-mask control (`oracle_control`: the complete development report holding the
+    oracle rows of this protocol run, default each candidate's own report); an unknown
+    (E1-inconclusive) wrong-join verdict is reported, not blocking; on a clip in
+    `ambiguous_scenes` (declared deliberately ambiguous / not connectable) an explicit pose
+    refusal with no pose component is a correct abstention, while its masks are judged as
+    everywhere; any other route failure blocks. The E1 wrong-join and accuracy GATES of the
+    held-out evaluation are unchanged. The frozen retention/transition floors stay
+    evaluation gates: they rank eligible candidates by the NUMBER of clips meeting both
+    floors first, so pooled retention cannot hide an abstaining clip, but a single hard clip
+    can no longer block every freeze. Candidates (and the oracle control) must be measured
+    under those gates (or be the run that froze them) from one source digest; re-acquisition
+    is recomputed under the frozen floor, so they compare. Reruns of one effective config
+    are all reported: any rejected rerun disqualifies the config and its worst rerun ranks
+    it, so a clean rerun cannot be cherry-picked. Every candidate stays in the report with
+    per-clip identity metrics, oracle vs automatic wrong joins, unknown verdicts,
+    abstentions, floor verdicts and rejection reasons.
     """
     from . import gates
     freeze = gates_cfg.get('freeze')
@@ -260,49 +419,63 @@ def calibrate_reports(runs, *, gates_cfg, run_id, backends):
     if not backends:
         raise ValueError('Declare the backend set the identity is calibrated (and evaluated) on')
     dev_scenes = gates_cfg['dev']
+    ambiguous = sorted(set(ambiguous_scenes or ()))
+    if set(ambiguous) - set(dev_scenes):
+        raise ValueError('Declared ambiguous scenes must be development scenes')
     limits = gates.calibration_limits(gates_cfg)
     floor = gates_cfg['thresholds']['clutter']['retained_target_area_floor']
     measured = gates.measurement_payload(gates_cfg)
-    groups, source = {}, None
+    admit = lambda report: _admit(report, dev_scenes=dev_scenes, measured=measured, freeze=freeze, gates=gates)
+    groups, source, control = {}, None, None
+    if oracle_control is not None:
+        admit(oracle_control)
+        if oracle_control.get('complete') is not True or not any(
+                row.get('configuration') == ORACLE_CONFIGURATION for row in oracle_control.get('results', [])):
+            raise ValueError('The oracle-mask control must be a complete development run with oracle rows')
+        source = oracle_control['source_digest']
+        control = {'run_id': oracle_control.get('run_id'), 'report_sha256': digest(oracle_control),
+                   'source': 'declared oracle-mask control of this protocol run'}
     for candidate in runs:
         cfg, report = config_with(candidate['config']), candidate['report']
-        if (report.get('split') != 'dev' or report.get('kind') != 'synthetic' or report.get('quick')
-                or set(report.get('scenes', [])) != set(dev_scenes)):
-            raise ValueError('Identity calibration requires full synthetic development reruns')
+        admit(report)
         if report.get('identity_config_sha256') != digest(cfg):
             raise ValueError('Candidate identity config does not match benchmark run provenance')
-        snapshot = report.get('config_snapshot') or {}
-        try:
-            same_gates = gates.measurement_payload(snapshot) == measured
-        except (KeyError, TypeError, AttributeError):
-            same_gates = False
-        if not same_gates or (snapshot.get('freeze') != freeze and report.get('run_id') != freeze['run_id']):
-            raise ValueError('Candidate was not measured under the frozen gates (nor is it the run that froze them)')
-        if not report.get('source_digest') or source not in (None, report['source_digest']):
+        if source not in (None, report['source_digest']):
             raise ValueError('Calibration candidates must share one recorded source digest')
         source = report['source_digest']
-        result, reasons = _rerun(report, gates_cfg, backends=backends, limits=limits, floor=floor)
+        result, reasons = _rerun(report, gates_cfg, backends=backends, limits=limits, floor=floor,
+                                 oracle_report=oracle_control, ambiguous=ambiguous)
         group = groups.setdefault(digest(cfg), {'config': cfg, 'reruns': []})
         group['reruns'].append({'run_id': report['run_id'], 'report_sha256': digest(report), **result,
                                 'eligible': not reasons, 'rejection_reasons': reasons})
+    union = lambda group, key: sorted({x for r in group['reruns'] for x in r[key]})
     candidates = [{**group, 'false_acceptances': sum(r['false_acceptances'] for r in group['reruns']),
                    'clips_meeting_floors': min(r['clips_meeting_floors'] for r in group['reruns']),
                    'clips_total': len(dev_scenes),
                    'retained': min(r['retained'] for r in group['reruns']),
                    'reacquired_share': min(r['reacquired_share'] for r in group['reruns']),
                    'mean_reacquisition_delay_frames': max(r['mean_reacquisition_delay_frames'] for r in group['reruns']),
+                   'unknown_wrong_join_clips': union(group, 'unknown_wrong_join_clips'),
+                   'wrong_joins_within_oracle_clips': union(group, 'wrong_joins_within_oracle_clips'),
+                   'abstained_clips': union(group, 'abstained_clips'),
                    'eligible': all(r['eligible'] for r in group['reruns']),
-                   'rejection_reasons': sorted({x for r in group['reruns'] for x in r['rejection_reasons']})}
+                   'rejection_reasons': union(group, 'rejection_reasons')}
                   for group in groups.values()]
+    policy = {'selection_policy': gates.SELECTION_POLICY, 'eligibility': ELIGIBILITY, 'ranking': RANKING,
+              'wrong_join_rule': WRONG_JOIN_RULE, 'unknown_wrong_join_rule': UNKNOWN_RULE,
+              'abstention_rule': ABSTENTION_RULE, 'ambiguous_scenes': ambiguous,
+              'oracle_control': control or {'source': "each candidate report's own oracle rows"}}
     try:
         selected = _select(candidates, scenes=dev_scenes, run_id=run_id, method='full_route_reruns',
                            objective=f'Eligible: {ELIGIBILITY} Ranked: {RANKING}')
     except NoEligibleConfiguration as exc:
-        exc.policy = {'selection_policy': gates.SELECTION_POLICY, 'eligibility': ELIGIBILITY, 'ranking': RANKING}
+        exc.policy = policy
         raise
-    selected.update(selection_policy=gates.SELECTION_POLICY, eligibility=ELIGIBILITY, ranking=RANKING,
+    selected.update(**policy,
                     floors_role='evaluation gates frozen with the gates; they rank eligible candidates and '
                                 'decide the evaluation gates, never calibration eligibility',
+                    evaluation_gates='E1 wrong-join and accuracy gates of the held-out evaluation unchanged '
+                                     '(exactly as frozen); this policy only decides identity-calibration eligibility',
                     gates_sha256=freeze['config_sha256'],
                     pixel_leakage_limits=limits, retained_floor=floor,
                     transition_floor=gates_cfg['thresholds']['clutter']['transition_registration_floor'],

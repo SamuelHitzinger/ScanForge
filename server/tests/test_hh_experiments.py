@@ -792,7 +792,7 @@ def test_full_route_sweep_chooses_retention_subject_to_zero_errors(tmp_path):
     ('unfinished_report', 'report incomplete'), ('failed_route', 'route incomplete'),
     ('distractor_leak', 'distractor_leakage over limit'), ('occluder_leak', 'occluder_leakage over limit'),
     ('missing_leakage', 'occluder_leakage unmeasured'), ('blocked_backend', 'backend environment blocked'),
-    ('missing_clip', 'missing or duplicated clip evidence'), ('unknown_joins', 'wrong joins unknown'),
+    ('missing_clip', 'missing or duplicated clip evidence'), ('failed_e1', 'E1 not evaluated'),
     ('wrong_join', 'false acceptance'), ('absent_false_positive', 'false acceptance'),
     ('switch', 'false acceptance')])
 def test_full_route_calibration_cannot_freeze_incomplete_or_leaking_candidate(tmp_path, failure, reason):
@@ -808,8 +808,9 @@ def test_full_route_calibration_cannot_freeze_incomplete_or_leaking_candidate(tm
     elif failure == 'blocked_backend': rows[1] = {**rows[1], 'status': 'not evaluated', 'e2': None,
                                                   'backend_status': 'environment blocked', 'metrics': {}}
     elif failure == 'missing_clip': del rows[1]
-    elif failure == 'unknown_joins': rows[1]['metrics']['wrong_joins'] = None  # unknown is not zero
-    elif failure == 'wrong_join': rows[1]['metrics']['wrong_joins'] = 1
+    elif failure == 'failed_e1':  # no verdict at all (an unknown verdict is reported, not blocking)
+        rows[1]['e1'] = {'status': 'failed', 'error': 'ValueError: no calibration frame is registered in the component'}
+    elif failure == 'wrong_join': rows[1]['metrics']['wrong_joins'] = 1  # no oracle control explains it
     elif failure == 'absent_false_positive': rows[1]['e2']['summary']['false_positive_frames'] = 1
     else: rows[1]['e2']['summary']['identity_switches'] = 1
     with pytest.raises(e2.NoEligibleConfiguration, match='No configuration') as error:
@@ -840,7 +841,7 @@ def test_frozen_floors_rank_but_never_block_the_identity_freeze(tmp_path, failur
     else:
         rows[1]['metrics']['transition_registration'] = .1
     r = calibrate(gates_cfg, ({'tau_hi': .7}, report))
-    assert r['selected_config']['tau_hi'] == .7 and r['selection_policy'] == 'e2-full-route-v3'
+    assert r['selected_config']['tau_hi'] == .7 and r['selection_policy'] == 'e2-full-route-v4'
     assert r['clips_meeting_floors'] == 1 and r['clips_total'] == 2
     candidate = r['candidates'][0]
     assert candidate['eligible'] and candidate['rejection_reasons'] == []
@@ -1085,4 +1086,251 @@ def test_connectable_component_requires_post_event_registration():
         'events':[{'type':'regrip','frame_range':[3,4]}], 'connectable':True})
     assert r['transitions']['summary']['transition_window_registration_share'] == 1.
     assert r['one_correct_component'] is False
+
+
+# ----------------------------------------------------------------------------- protocol v4
+# Identity calibration judges only what identity causes (plan §13, user's choice "Restart as
+# v4"): wrong joins beyond the same scene's oracle-mask control, unknown E1 verdicts reported,
+# a pose refusal on a declared ambiguous clip a correct abstention. Evaluation gates unchanged.
+
+REFUSAL = ("ToolError: Couldn't place enough frames of the object. Keep textured parts visible across views and "
+           "grip changes. Diagnostics: database_stats.json")
+
+
+def with_joins(row, *events):
+    """Attach E1 transition verdicts as e1.evaluate reports them: (frame_range, verdict, frames[, status])."""
+    out = []
+    for frame_range, verdict, frames, *status in events:
+        out.append({'type': 'occlusion', 'frame_range': list(frame_range), 'wrong_join': verdict,
+                    'wrong_join_frames': list(range(100, 100 + frames)) if verdict else [],
+                    'status': status[0] if status else ('evaluated' if verdict is not None else
+                                                        'inconsistent_calibration')})
+    known = all(e['wrong_join'] is not None for e in out)
+    row['e1'] = {'status': 'evaluated', 'transitions': {
+        'events': out, 'summary': {'events': len(out), 'evaluable_events': sum(e['wrong_join'] is not None for e in out),
+                                   'wrong_joins': sum(e['wrong_join'] is True for e in out),
+                                   'wrong_join_frames': sum(len(e['wrong_join_frames']) for e in out)}}}
+    row['metrics']['wrong_joins'] = sum(e['wrong_join'] is True for e in out) if known else None
+    return row
+
+
+def oracle_rows(gates_cfg, joins, *, skip=()):
+    """The oracle-mask control rows of a run: one per development scene and backend."""
+    return [with_joins(clip(s, 'oracle', b), *joins.get(s, ())) for s in gates_cfg['dev'] for b in BACKENDS
+            if s not in skip]
+
+
+def refused(scene, configuration, backend, *, connectable=False, **options):
+    """A route the pose stage refused explicitly (no component); its masks were measured."""
+    row = clip(scene, configuration, backend, **options)
+    row.update(status='failed', route_completed=False, failed_stage='poses', error=REFUSAL,
+               measured_pose_selection=None,
+               e1={'status': 'failed', 'error': 'ValueError: no calibration frame is registered in the component'})
+    row['metrics'].update(connectable=connectable, registration_share=0., transition_registration=0.,
+                          one_correct_component=False, wrong_joins=0)
+    return row
+
+
+def calibrate_v4(gates_cfg, *runs, oracle_control=None, ambiguous=()):
+    e2 = experiments()[2]
+    return e2.calibrate_reports([{'config': c, 'report': r} for c, r in runs], gates_cfg=gates_cfg, run_id='sweep',
+                                backends=BACKENDS, oracle_control=oracle_control, ambiguous_scenes=ambiguous)
+
+
+@pytest.mark.parametrize('oracle,automatic,blocking', [
+    ([((1, 1), True, 4)], [((1, 1), True, 4)], False),  # the regrip case: equal to the perfect-mask control
+    ([((1, 1), True, 4)], [((1, 1), True, 3)], False),
+    ([((1, 1), True, 4)], [((1, 1), True, 5)], True),   # one automatic wrong-join frame beyond the control
+    ([((1, 1), False, 0)], [((1, 1), True, 1)], True),  # the oracle control has none
+    ([((1, 1), None, 0)], [((1, 1), True, 1)], True),   # an unknown control explains nothing
+    (None, [((1, 1), True, 4)], True),                  # no oracle control for the scene
+    ([((1, 1), True, 4), ((2, 2), False, 0)], [((1, 1), True, 2), ((2, 2), True, 2)], True),  # unshared event
+    ([((1, 1), True, 4), ((2, 2), True, 3)], [((1, 1), True, 6), ((2, 2), False, 0)], True),  # no offsetting
+])
+def test_wrong_joins_count_only_beyond_the_same_scenes_oracle_control(tmp_path, oracle, automatic, blocking):
+    gates, _, e2, _, _ = experiments()
+    gates_cfg = frozen_gates(tmp_path)
+    report = route_report(gates_cfg, {})
+    for row in report['results']:
+        if row['scene'] == 'dev_a':
+            with_joins(row, *automatic)
+    report['results'] += oracle_rows(gates_cfg, {'dev_a': oracle or []}, skip=('dev_a',) if oracle is None else ())
+    if blocking:
+        with pytest.raises(e2.NoEligibleConfiguration, match='false acceptance') as error:
+            calibrate_v4(gates_cfg, ({}, report))
+        candidate = error.value.candidates[0]
+        assert candidate['rejection_reasons'] == ['false acceptance'] and candidate['false_acceptances'] > 0
+        clips = {c['scene']: c for c in candidate['reruns'][0]['clips']}
+        assert clips['dev_a']['false_acceptance'] == ['wrong join'] and clips['dev_b']['eligible']
+        assert all(r['wrong_join_verdict'] == 'beyond the oracle control' for r in clips['dev_a']['rows'])
+        assert error.value.policy['selection_policy'] == 'e2-full-route-v4'
+        return
+    r = calibrate_v4(gates_cfg, ({}, report))
+    candidate = r['candidates'][0]
+    assert candidate['eligible'] and r['false_acceptances'] == 0
+    assert candidate['wrong_joins_within_oracle_clips'] == ['dev_a']
+    row = next(c for c in candidate['reruns'][0]['clips'] if c['scene'] == 'dev_a')['rows'][0]
+    assert row['wrong_join_verdict'] == 'within the oracle control'
+    detail = row['wrong_joins_detail']
+    assert detail['automatic']['frames'] == automatic[0][2] and detail['oracle']['frames'] == oracle[0][2]
+    assert detail['oracle_status'] == 'evaluated' and detail['beyond_oracle']['blocking'] is False
+    assert r['wrong_join_rule'] == e2.WRONG_JOIN_RULE
+    # The E1 wrong-join GATE of the evaluation is unchanged: the same row still fails it.
+    assert gates.evaluate({'wrong_joins': 1}, gates_cfg)['clutter_wrong_joins']['status'] == 'failed'
+    gates.freeze_identity(r, tmp_path/'gates.json')
+
+
+def test_the_protocol_runs_oracle_control_serves_every_candidate(tmp_path):
+    gates_cfg = frozen_gates(tmp_path)
+    regrip = [((1, 1), True, 4)]
+    first = route_report(gates_cfg, {'tau_hi': .7}, run_id='first', post=.9)  # the run with the oracle controls
+    second = route_report(gates_cfg, {'tau_hi': .8}, run_id='second', post=1.)  # candidate routes only
+    for report in (first, second):
+        for row in report['results']:
+            if row['scene'] == 'dev_a':
+                with_joins(row, *regrip)
+    first['results'] += oracle_rows(gates_cfg, {'dev_a': regrip})
+    # Each report's own oracle rows by default: the second run has none, so its joins block.
+    r = calibrate_v4(gates_cfg, ({'tau_hi': .7}, first), ({'tau_hi': .8}, second))
+    by = {c['config']['tau_hi']: c for c in r['candidates']}
+    assert by[.7]['eligible'] and not by[.8]['eligible'] and r['selected_config']['tau_hi'] == .7
+    # The declared control of the protocol run explains the same joins for both candidates.
+    r = calibrate_v4(gates_cfg, ({'tau_hi': .7}, first), ({'tau_hi': .8}, second), oracle_control=first)
+    assert all(c['eligible'] for c in r['candidates']) and r['selected_config']['tau_hi'] == .8
+    assert r['oracle_control']['run_id'] == 'first' and r['oracle_control']['report_sha256']
+    other = copy.deepcopy(first)
+    other['source_digest'] = 'source-b'
+    with pytest.raises(ValueError, match='source digest'):
+        calibrate_v4(gates_cfg, ({'tau_hi': .8}, second), oracle_control=other)
+    unfinished = copy.deepcopy(first)
+    unfinished['complete'] = False
+    with pytest.raises(ValueError, match='oracle-mask control'):
+        calibrate_v4(gates_cfg, ({'tau_hi': .8}, second), oracle_control=unfinished)
+    with pytest.raises(ValueError, match='oracle-mask control'):
+        calibrate_v4(gates_cfg, ({'tau_hi': .8}, second), oracle_control=second)  # no oracle rows
+
+
+def test_unknown_wrong_join_verdict_is_reported_not_blocking(tmp_path):
+    _, _, e2, _, _ = experiments()
+    gates_cfg = frozen_gates(tmp_path)
+    report = route_report(gates_cfg, {})
+    for row in report['results']:
+        if row['scene'] == 'dev_a':  # E1 inconclusive, like the v2 oracle controls on five scenes
+            with_joins(row, ((1, 1), None, 0, 'inconsistent_calibration'))
+        else:  # summary-only evidence: unknown too
+            row['metrics']['wrong_joins'] = None
+    report['results'] += oracle_rows(gates_cfg, {'dev_a': [((1, 1), None, 0)]})
+    r = calibrate_v4(gates_cfg, ({}, report))
+    candidate = r['candidates'][0]
+    assert candidate['eligible'] and candidate['rejection_reasons'] == [] and r['false_acceptances'] == 0
+    assert candidate['unknown_wrong_join_clips'] == ['dev_a', 'dev_b']
+    clips = {c['scene']: c for c in candidate['reruns'][0]['clips']}
+    assert len(clips['dev_a']['unknown_wrong_joins']) == 4  # every pass/backend is reported
+    row = clips['dev_a']['rows'][0]
+    assert row['wrong_join_verdict'] == 'unknown (E1 inconclusive)'
+    assert row['unknown_wrong_join_events'][0]['status'] == 'inconsistent_calibration'
+    assert r['unknown_wrong_join_rule'] == e2.UNKNOWN_RULE
+    # A measured wrong join beside an unknown event is still judged against the control.
+    for row in report['results']:
+        if row['scene'] == 'dev_a' and row['configuration'] != 'oracle':
+            with_joins(row, ((1, 1), None, 0), ((2, 2), True, 1))
+    with pytest.raises(e2.NoEligibleConfiguration, match='false acceptance'):
+        calibrate_v4(gates_cfg, ({}, report))
+
+
+def test_pose_refusal_on_a_declared_ambiguous_clip_is_correct_abstention(tmp_path):
+    gates, _, e2, _, _ = experiments()
+    gates_cfg = frozen_gates(tmp_path)
+
+    def report_with(make):
+        report = route_report(gates_cfg, {})
+        report['results'] = [make(r) if r['scene'] == 'dev_b' else r for r in report['results']]
+        report['results'] += [refused('dev_b', 'oracle', b) if s == 'dev_b' else clip(s, 'oracle', b)
+                              for s in gates_cfg['dev'] for b in BACKENDS]
+        return report
+    co_motion = report_with(lambda r: refused(r['scene'], r['configuration'], r['backend']))
+    r = calibrate_v4(gates_cfg, ({}, co_motion), ambiguous=['dev_b'])
+    candidate = r['candidates'][0]
+    assert candidate['eligible'] and candidate['abstained_clips'] == ['dev_b'] and r['ambiguous_scenes'] == ['dev_b']
+    clips = {c['scene']: c for c in candidate['reruns'][0]['clips']}
+    assert clips['dev_b']['eligible'] and clips['dev_b']['declared_ambiguous'] and len(clips['dev_b']['abstained']) == 4
+    row = clips['dev_b']['rows'][0]
+    assert row['abstention']['failed_stage'] == 'poses' and row['wrong_join_verdict'].startswith('none: correct abstention')
+    assert row['identity_switches'] == 0 and row['distractor_leakage'] == 0
+    # Abstention is no success: the clip misses the frozen transition floor, which ranks (and gates) it.
+    assert clips['dev_b']['floors_met'] is False and r['clips_meeting_floors'] == 1
+    assert gates.evaluate(co_motion['results'][4]['metrics'], gates_cfg)['clutter_transitions']['status'] == 'failed'
+    assert r['abstention_rule'] == e2.ABSTENTION_RULE
+    gates.freeze_identity(r, tmp_path/'gates.json')
+
+    # An identity switch or leakage on the ambiguous clip still blocks.
+    def switched(row):
+        row = refused(row['scene'], row['configuration'], row['backend'])
+        row['e2']['summary']['identity_switches'] = 1
+        return row
+    for make, reason in ((switched, 'false acceptance'),
+                         (lambda r: refused(r['scene'], r['configuration'], r['backend'], distractor=3),
+                          'distractor_leakage over limit'),
+                         (lambda r: refused(r['scene'], r['configuration'], r['backend'], occluder=3),
+                          'occluder_leakage over limit')):
+        with pytest.raises(e2.NoEligibleConfiguration, match=reason) as error:
+            calibrate_v4(gates_cfg, ({}, report_with(make)), ambiguous=['dev_b'])
+        clips = {c['scene']: c for c in error.value.candidates[0]['reruns'][0]['clips']}
+        assert not clips['dev_b']['eligible'] and clips['dev_a']['eligible']
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('connectable_clip', 'route incomplete'),         # the same refusal where the scene is connectable
+    ('undeclared', 'route incomplete'),               # not declared ambiguous by the manifest
+    ('metadata_connectable', 'ambiguity declaration differs from the scene metadata'),
+    ('other_stage', 'route incomplete'),              # a failure after poses is no pose refusal
+    ('other_error', 'route incomplete'),
+    ('pose_component', 'route incomplete'),           # a component exists: not an abstention
+    ('driver_failure', 'route incomplete'),
+    ('masks_unmeasured', 'E2 not evaluated'),
+])
+def test_other_route_failures_still_block_calibration(tmp_path, case, reason):
+    _, _, e2, _, _ = experiments()
+    gates_cfg = frozen_gates(tmp_path)
+    report = route_report(gates_cfg, {})
+    scene = 'dev_a' if case == 'connectable_clip' else 'dev_b'
+    rows = report['results']
+    for index, row in enumerate(rows):
+        if row['scene'] != scene:
+            continue
+        rows[index] = row = refused(row['scene'], row['configuration'], row['backend'],
+                                    connectable=case in ('connectable_clip', 'metadata_connectable'))
+        if case == 'other_stage': row['failed_stage'] = 'identity'
+        elif case == 'other_error': row['error'] = 'RuntimeError: COLMAP crashed'
+        elif case == 'pose_component': row['measured_pose_selection'] = {'backend': 'colmap_masked', 'component': 0}
+        elif case == 'driver_failure': row['synthesized_by_driver'] = True
+        elif case == 'masks_unmeasured': row['e2'] = {'status': 'failed', 'error': 'masks missing'}
+    with pytest.raises(e2.NoEligibleConfiguration, match='No configuration') as error:
+        calibrate_v4(gates_cfg, ({}, report), ambiguous=[] if case == 'undeclared' else ['dev_b'])
+    assert error.value.candidates[0]['rejection_reasons'] == [reason]
+    clips = {c['scene']: c for c in error.value.candidates[0]['reruns'][0]['clips']}
+    assert not clips[scene]['eligible'] and not clips[scene]['abstained']
+    with pytest.raises(ValueError, match='ambiguous scenes'):
+        calibrate_v4(gates_cfg, ({}, report), ambiguous=['eval_a'])
+
+
+def test_v4_ranking_still_counts_clips_meeting_floors_before_pooled_retention(tmp_path):
+    # The earlier review case under v4: joins within the oracle control do not let pooled
+    # retention beat a candidate that meets the frozen floors in more clips.
+    gates_cfg = frozen_gates(tmp_path)
+    collapsed = route_report(gates_cfg, {'tau_hi': .7}, run_id='a', post=1.)
+    collapsed['results'][0] = clip('dev_a', 'pass1', 'bundlesdf', post=0.)
+    steady = route_report(gates_cfg, {'tau_hi': .8}, run_id='b', post=.8)
+    for report in (collapsed, steady):
+        for row in report['results']:
+            if row['scene'] == 'dev_b':
+                with_joins(row, ((1, 1), True, 4))
+    control = copy.deepcopy(steady)
+    control['results'] = oracle_rows(gates_cfg, {'dev_b': [((1, 1), True, 4)]})
+    r = calibrate_v4(gates_cfg, ({'tau_hi': .7}, collapsed), ({'tau_hi': .8}, steady), oracle_control=control)
+    a = next(c for c in r['candidates'] if c['config']['tau_hi'] == .7)
+    assert a['eligible'] and a['retained'] > r['retained'] and a['clips_meeting_floors'] == 1
+    assert a['wrong_joins_within_oracle_clips'] == ['dev_b']
+    assert r['selected_config']['tau_hi'] == .8 and r['clips_meeting_floors'] == 2
+    assert r['selection_policy'] == experiments()[0].SELECTION_POLICY == 'e2-full-route-v4'
 

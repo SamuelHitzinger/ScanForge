@@ -29,7 +29,11 @@ DEFAULT_PATH = Path(__file__).with_name('gates.json')
 # Calibration reports from any other selection rule (e.g. before leakage, floor, backend
 # and rerun checks existed) cannot be frozen. v3: identity safety in every clip decides
 # eligibility; the frozen retention/transition floors rank (clips meeting them first).
-SELECTION_POLICY = 'e2-full-route-v3'
+# v4: calibration judges only what identity causes: wrong joins only beyond the same
+# scene's oracle-mask control, unknown (E1-inconclusive) verdicts reported, a pose refusal
+# on a declared ambiguous clip is a correct abstention (e2.calibrate_reports). The
+# evaluation gates below are unchanged.
+SELECTION_POLICY = 'e2-full-route-v4'
 # Identity-calibration constraints frozen WITH the gates, i.e. declared before the reruns.
 # Older stored configs without the block take these documented defaults at use time;
 # freeze_gates writes them explicitly so a frozen config never depends on code defaults.
