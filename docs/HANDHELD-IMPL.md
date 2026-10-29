@@ -464,6 +464,15 @@ Recorded so this contract matches the code; the reasons are in plan §13.
    - The hand-proxy gate uses the off-surface metric over the union of the hand poses, with
      the literal one reported.
    - E1/E2 enforce the freezes and the evaluation ledger at every entry point.
-   - E2 `calibrate_reports` picks the identity config from full-route development reruns:
-     zero switches / wrong joins / absent-target false positives and leakage within limits
-     in every clip, then maximum retention, recovery, delay.
+   - E2 `calibrate_reports` (policy `e2-full-route-v4`) picks the identity config from
+     full-route development reruns:
+     - **Eligible:** zero identity switches and absent-target false positives in every
+       clip, with leakage within the frozen limits.
+     - **Wrong joins:** count only beyond the scene's oracle-mask control. Unknown E1
+       verdicts are reported, not blocking.
+     - **Ambiguous clips:** an explicit pose refusal counts as abstention.
+     - **Ranking:** clips meeting the frozen retention/transition floors first, then
+       retention, recovery, delay.
+   - `evaluation_frames.py` (module map): five whole-scan calibration frames for scenes
+     without transitions, strictly pre-event otherwise.
+     `benchmarks/simulated_review.py`: the reported-only simulated review tap.
