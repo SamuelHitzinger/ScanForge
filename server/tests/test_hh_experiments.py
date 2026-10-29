@@ -692,7 +692,7 @@ def clip(scene, configuration, backend, *, post=1., switch=False, distractor=0, 
         pred[i] = p
     e = e2.evaluate(pred, truth, events=[{'type': 'occlusion', 'frame_range': [1, 1]}], retained_floor=floor)
     return {'scene': scene, 'configuration': configuration, 'backend': backend, 'status': 'completed',
-            'route_completed': True, 'e2': e,
+            'route_completed': True, 'e2': e, 'e1': {'status': 'evaluated', 'transitions': None},
             'metrics': {'wrong_joins': 0, 'retained_target_area': e['summary']['retained'],
                         'transition_registration': 1., 'has_transitions': True, 'connectable': True}}
 
@@ -1217,7 +1217,8 @@ def test_unknown_wrong_join_verdict_is_reported_not_blocking(tmp_path):
     for row in report['results']:
         if row['scene'] == 'dev_a':  # E1 inconclusive, like the v2 oracle controls on five scenes
             with_joins(row, ((1, 1), None, 0, 'inconsistent_calibration'))
-        else:  # summary-only evidence: unknown too
+        else:  # E1 evaluated the clip but without event detail and no wrong-join count: unknown too
+            assert row['e1'] == {'status': 'evaluated', 'transitions': None}
             row['metrics']['wrong_joins'] = None
     report['results'] += oracle_rows(gates_cfg, {'dev_a': [((1, 1), None, 0)]})
     r = calibrate_v4(gates_cfg, ({}, report))
@@ -1230,6 +1231,17 @@ def test_unknown_wrong_join_verdict_is_reported_not_blocking(tmp_path):
     assert row['wrong_join_verdict'] == 'unknown (E1 inconclusive)'
     assert row['unknown_wrong_join_events'][0]['status'] == 'inconsistent_calibration'
     assert r['unknown_wrong_join_rule'] == e2.UNKNOWN_RULE
+    # Missing E1 evidence is not an inconclusive verdict: a row without an E1 block blocks.
+    missing = copy.deepcopy(report)
+    for row in missing['results']:
+        if row['scene'] == 'dev_b' and row['configuration'] == 'pass1':
+            del row['e1']
+    with pytest.raises(e2.NoEligibleConfiguration, match='E1 not evaluated') as error:
+        calibrate_v4(gates_cfg, ({}, missing))
+    clips = {c['scene']: c for c in error.value.candidates[0]['reruns'][0]['clips']}
+    assert not clips['dev_b']['eligible'] and clips['dev_a']['eligible']
+    assert {r['wrong_join_verdict'] for r in clips['dev_b']['rows'] if r.get('configuration') == 'pass1'} == {
+        'not evaluated (no E1 evidence)'}
     # A measured wrong join beside an unknown event is still judged against the control.
     for row in report['results']:
         if row['scene'] == 'dev_a' and row['configuration'] != 'oracle':

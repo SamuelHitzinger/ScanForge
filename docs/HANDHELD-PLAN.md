@@ -743,4 +743,59 @@ dimensions and reports together.
   - **Why:** under v3, even perfect-mask controls produced unknown verdicts on 5 scenes, a
     1.0–1.09 mm "wrong join" on regrip, and a correct refusal on co_motion, so no identity
     could ever freeze.
+- **False hand box over the held target (e0a8191, 2026-10-29):** a fresh hand detection
+  whose mask covers the held target no longer erases it.
+  - **Tracking:** verified target correspondences against the last accepted observation are
+    negatives for a refinement of the hand mask. Only pixels inside the target's last extent
+    may leave the hand.
+  - **Re-acquisition:** matches to the seed or gallery exemplars are the target evidence.
+  - **Released pixels** ("conflict") are labelled UNCERTAIN. They may be fingers.
+  - **Defect:** the next review found that these pixels still reached identity memory (see
+    the review round below).
+- **Final benchmark v4 stopped before identity calibration (2026-10-29).** At the user's
+  choice "fix but dont rerun", there are no held-out results.
+  - **Completed** (source 3206e6a5…, 19:05–21:15):
+    - the oracle-mask control plus identity candidate 0 on all 10 dev scenes (20 routes);
+    - the gate freeze at the floors declared in advance (retained 0.80, transitions 0.75;
+      gates 4e465aa7…);
+    - 2 of 10 dev scenes for candidate 1.
+  - **Paused, then stopped:** the driver was paused before identity calibration and the
+    held-out claim. The held-out set was never claimed, prepared or looked at.
+  - **Candidate 0, automatic masks (pass 1), dev only:**
+
+    | Scene | Retained | Median rotation | Median translation |
+    |---|---|---|---|
+    | turntable | 93 % | 0.18° | 0.8 mm |
+    | camera_orbit | 95 % | 0.12° | 0.2 mm |
+    | both | 98 % | 0.10° | 0.5 mm |
+    | regrip | 92 % | 0.13° | 0.6 mm |
+    | setdown | 97 % | 0.16° | 0.7 mm |
+    | clutter | 45 % | 0.24° | 1.5 mm |
+    | same-depth distractor | 96 % | 1.31° | 6.1 mm |
+    | foreground crossing | 89 % | 2.05° | 12.0 mm |
+    | exit/re-entry | 78 % | 2.39° | 13.6 mm |
+    | co_motion | 93 % | correct pose refusal | correct pose refusal |
+
+    Zero identity switches.
+  - **Oracle-mask observations:**
+    - The oracle-mask control also fails on co_motion: 1.3 % of frames are placed.
+    - On same-depth distractor, foreground crossing and exit/re-entry its poses are worse
+      than the automatic ones (2.6–7.6°, 15–44 mm; observable F-score@1 mm 0.02–0.22).
+      COLMAP run-to-run variability, recorded above, is the likely cause. It is not
+      diagnosed.
+  - **Why stopped:** the review round below found a defect in exactly the hand/target
+    separation the user's requirement depends on. A one-time held-out evaluation of code
+    with a known defect would have been wasted.
+- **Review round after 77366f9 (2026-10-29):** two read-only reviews.
+  - **Reviews:**
+    - **Sol:** 4 findings.
+    - **Opus workflow:** 4 area reviewers, an adversarial verifier per area, and a
+      completeness critic. 18 findings, 13 survived, 5 refuted.
+  - **Missing E1 evidence:** a row with no E1 block was treated as an "unknown"
+    (inconclusive) wrong-join verdict. It is now `E1 not evaluated`, which blocks.
+    `UNKNOWN_RULE` already said so. v4 itself was unaffected: every v4 row carried an E1
+    block.
+  - **Manifest:** `manifest-v4.json` still carries v3 selection text and run ids beside
+    `changes_v4`. It is left as declared, because its hash is in the source lock.
+    `changes_v4` and the v4 driver are authoritative.
 

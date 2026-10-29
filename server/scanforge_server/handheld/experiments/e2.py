@@ -167,11 +167,12 @@ def _select(candidates, *, scenes, run_id, method, objective=SCORE_PROBE_OBJECTI
 def _join_evidence(row):
     """Wrong-join evidence of one row: measured joins and frames per E1 transition event.
 
-    None when E1 ran and failed (no verdict at all). Without E1 event detail (no transition
-    events, or summary-only evidence) the scalar metric is used and frames stay unknown.
+    None when E1 did not evaluate the row: it failed, or the row carries no E1 block at all
+    (missing evidence is never an inconclusive verdict). When E1 evaluated the row without
+    transition event detail, the scalar metric is used and frames stay unknown.
     """
     e1, metrics = row.get('e1'), row.get('metrics') or {}
-    if e1 is not None and e1.get('status') != 'evaluated':
+    if not isinstance(e1, dict) or e1.get('status') != 'evaluated':
         return None
     transitions = (e1 or {}).get('transitions')
     if isinstance(transitions, dict) and isinstance(transitions.get('events'), list):
@@ -275,7 +276,8 @@ def _clip_row(row, gates_cfg, limits, *, oracle_rows=(), ambiguous=False):
             auto = _join_evidence(row)
             if auto is None:
                 reasons.append('E1 not evaluated')
-                entry['wrong_join_verdict'] = 'not evaluated (E1 failed)'
+                entry['wrong_join_verdict'] = ('not evaluated (E1 failed)' if isinstance(row.get('e1'), dict)
+                                               else 'not evaluated (no E1 evidence)')
             else:
                 oracle, oracle_status = _oracle_evidence(list(oracle_rows))
                 beyond = _beyond_oracle(auto, oracle)
