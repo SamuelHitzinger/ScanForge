@@ -180,9 +180,20 @@ def estimate_scale(job_dir, revision):
     manifest = record.inspect_estimate(job_dir, revision)
     component_scale = poses.component_scale(manifest['selection']['component'])
     scale = report.get('meters_per_unit') or component_scale.get('provisional_meters_per_unit')
+    uncertainty = component_scale.get('uncertainty')
+    if scale is None:
+        # An uncalibrated sensor fit is usable for internal depth consistency,
+        # without promoting the exported geometry to a calibrated metric result.
+        fitted = report.get('scale') or {}
+        estimate = fitted.get('uncalibrated_estimate')
+        if estimate is not None:
+            if (fitted.get('component') != manifest['selection']['component'] or
+                    fitted.get('pose_revision') != poses.revision or
+                    fitted.get('object_frame') != manifest['object_frame']):
+                raise ValueError('Internal depth scale belongs to another estimate gauge')
+            scale, uncertainty = estimate.get('meters_per_unit'), estimate.get('uncertainty')
     if scale is None:
         raise ValueError('No observable component scale; depth coverage/consistency unavailable')
-    uncertainty = component_scale.get('uncertainty')
     if uncertainty is None:
         # Metric coordinates can still have sensor error, covered by tolerance().
         uncertainty = 0. if poses.component_units(manifest['selection']['component']) == 'm' else .15 * scale

@@ -66,3 +66,37 @@ def test_coverage_cli_function_writes_voxel_report(tmp_path):
     assert (job / 'hh/coverage/report.json').exists()
     with np.load(job / 'hh/coverage/voxels.npz', allow_pickle=False) as data:
         assert data['state'].shape == tuple(report['shape'])
+
+
+@pytest.mark.parametrize('mismatch', [None, 'component', 'pose_revision', 'object_frame'])
+def test_internal_depth_scale_requires_matching_estimate_gauge(tmp_path, mismatch):
+    from test_hh_consistency import measured_job
+    from scanforge_server.handheld import record
+    from scanforge_server.handheld.coverage import estimate_scale
+    from scanforge_server.handheld.poses.contract import resolve_selected, write_revision, write_selected
+    from scanforge_server.handheld.provenance import atomic_json, sha256
+
+    job = measured_job(tmp_path)
+    poses = resolve_selected(job / 'poses')
+    poses.units, poses.scale_status = 'model', 'similarity'
+    poses.components[0].units = 'model'
+    poses.components[0].scale = dict(status='similarity', provisional_meters_per_unit=None, uncertainty=None)
+    write_revision(poses, job / 'poses', input_fingerprint={'fixture': 'uncalibrated'},
+                   model_revisions={}, code_version='test')
+    write_selected(job / 'poses', 'colmap_masked', poses.revision, 0)
+    report = record.read_json(job / 'output/report.json')
+    report.update(pose_revision=poses.revision, meters_per_unit=None, scaled=False,
+                  scale=dict(component=0, pose_revision=poses.revision, object_frame='object/0',
+                             scale_status='unscaled', uncalibrated_estimate=dict(
+                                 meters_per_unit=.0013, uncertainty=.000006)))
+    if mismatch:
+        report['scale'][mismatch] = 1 if mismatch == 'component' else 'another-gauge'
+    atomic_json(job / 'output/report.json', report)
+    revision = record.snapshot_estimate(job)['revision']
+    before = sha256(job / 'output/report.json')
+    if mismatch:
+        with pytest.raises(ValueError, match='scale.*gauge'):
+            estimate_scale(job, revision)
+    else:
+        assert estimate_scale(job, revision) == dict(meters_per_unit=.0013, uncertainty=.000006)
+    assert sha256(job / 'output/report.json') == before  # Internal use never certifies the export.

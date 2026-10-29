@@ -170,10 +170,14 @@ def _measure(job_dir, scene, cfg, plan, row):
                 raise ValueError('Mesh component differs from the pre-event calibration gauge; surface not evaluated')
             # Mesh stages preserve the selected pose gauge. Exports may rescale/reorient,
             # so never measure output/model.ply without inverting its export transform.
+            row['surface_truth'] = e1.prepare_surface_truth(scene/'gt')
             row['surface'] = e1.surface_metrics(job_dir/mesh['textured'], scene/'gt/object.ply',
-                           scene/'gt/hand.ply', row['e1']['pose']['alignment'],
-                           distance_mm=s['hand_proxy_distance_mm'])
-            values.update(fscore_1mm=row['surface']['fscore_1mm'],
+                           None if row['surface_truth']['hand_proxy'].get('absent') else scene/'gt/hand-union.ply',
+                           row['e1']['pose']['alignment'],
+                           distance_mm=s['hand_proxy_distance_mm'], observable_path=scene/'gt/observable.ply')
+            values.update(fscore_1mm=row['surface']['gate_fscore_1mm'],
+                           full_surface_fscore_1mm=row['surface']['full_surface']['fscore_1mm'],
+                           hand_proxy_literal=row['surface']['hand_proxy']['literal_fraction'],
                            hand_proxy_off_surface=row['surface']['hand_proxy']['off_surface_fraction'])
     except Exception as exc:
         row.setdefault('e1', {'status': 'failed', 'error': f'{type(exc).__name__}: {exc}',
@@ -207,6 +211,7 @@ def run_configuration(store, scene, scene_id, configuration, backend, cfg, *, fr
            'job_dir': str(root), 'stages': [], 'status': 'running', 'review_requests': [],
            'backend_options': job['pose_config']}
     plan, start = None, time.monotonic()
+    active_stage = None
     try:
         for name, _, _ in stages_for(job):
             if name in ('review', 'review2'):
@@ -218,6 +223,7 @@ def run_configuration(store, scene, scene_id, configuration, backend, cfg, *, fr
             print(f"{scene_id} {backend} {configuration}: {name}", flush=True)
             update({'stage': name, 'status': 'running'})
             stage_start = time.monotonic()
+            active_stage = name
             if name == 'masks' and configuration == 'oracle':
                 publish_oracle(ctx, scene)
             else:
@@ -226,11 +232,14 @@ def run_configuration(store, scene, scene_id, configuration, backend, cfg, *, fr
                 fn(ctx)
                 provenance.publish()
             row['stages'].append({'name': name, 'seconds': time.monotonic()-stage_start, 'status': 'completed'})
+            active_stage = None
             if name == 'ingest':
                 plan = _evaluation_plan(root, scene, frozen_plan)
         row['status'] = 'needs_review' if row['review_requests'] else 'completed'
         row['route_completed'] = True
     except Exception as exc:
+        if active_stage is not None:
+            row['stages'].append({'name': active_stage, 'seconds': time.monotonic()-stage_start, 'status': 'failed'})
         row.update(status='failed', route_completed=False, failed_stage=job.get('stage'),
                    error=f'{type(exc).__name__}: {exc}')
         (root/'logs/experiment_error.log').write_text(traceback.format_exc(), encoding='utf-8')
