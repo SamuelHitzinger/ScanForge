@@ -353,6 +353,26 @@ def verified_target_points(candidate, trusted, config=None):
     return local_similarity(candidate, trusted, cfg, return_points=True).get('points', [])
 
 
+def exemplar_target_points(candidate, exemplars, config=None):
+    """Target support inside a fresh hand proposal while no session is committed.
+
+    During re-acquisition there is no recent accepted frame, so the trusted target evidence
+    is the exemplars: the immutable seeds and the gallery, both built from tracking frames
+    only. Returns the candidate-image inlier points of the exemplar with the most verified
+    local correspondences (fundamental-matrix RANSAC with spatially spread inliers, the
+    re-acquisition evidence), else []. Like verified_target_points this only keeps pixels
+    from being claimed by an unverified hand box; it never accepts an identity, adds
+    appearance memory, or deletes a hand on confidence alone.
+    """
+    cfg = config_with(config)
+    best = []
+    for exemplar in exemplars:
+        result = local_similarity(candidate, exemplar, cfg, return_points=True)
+        if result['status'] == 'verified' and len(result['points']) > len(best):
+            best = result['points']
+    return best
+
+
 class IdentityTracker:
     def __init__(self, config=None):
         self.config = config_with(config)

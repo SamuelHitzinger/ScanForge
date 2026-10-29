@@ -164,6 +164,45 @@ def test_run_configuration_touches_a_heldout_route_once_inside_the_claimed_run(t
     assert job['hh_identity_config'] == cfg['identity']['config']
 
 
+def test_benchmark_route_certificate_verifies_in_the_masks_stage_only_for_the_frozen_config(tmp_path, monkeypatch):
+    # End to end through the job record: run_configuration -> job.json -> masks.stage_config
+    # -> identity.calibration_status, the check segmentation makes before warning
+    # "provisional". Only the frozen identity config is certified.
+    from types import SimpleNamespace
+    from benchmarks import run_handheld_bench as bench
+    from scanforge_server.handheld import masks
+    from scanforge_server.handheld.identity import calibration_status, config_with
+    from scanforge_server.jobs import JobStore
+    gates, path = freeze_fixture(tmp_path)
+    frozen = gates.require_evaluation(path)
+    scene = tmp_path/'scene'
+    (scene/'recording').mkdir(parents=True)
+    (scene/'recording/manifest.json').write_text(json.dumps({'stats': {'duration_s': 15}}))
+    seen = []
+    def masks_stage(ctx):
+        config = masks.stage_config(ctx)
+        seen.append(calibration_status(config_with(config['identity']), config.get('identity_certificate')))
+    monkeypatch.setattr(bench, 'stages_for', lambda job: [('masks', 1., 'Masks')])
+    monkeypatch.setattr(bench, 'stage_func', lambda job, name: masks_stage)
+    monkeypatch.setattr(bench, 'StageProvenance', lambda ctx, name, fn: SimpleNamespace(publish=lambda: None))
+    monkeypatch.setattr(bench, '_measure', lambda *args: args[-1].update(metrics={}))
+    store = JobStore(tmp_path/'jobs')
+    route = lambda c: bench.run_configuration(store, scene, frozen['dev'][0], 'pass1', 'colmap_masked', c)
+    row = route(frozen)
+    assert row['status'] == 'completed' and seen == ['frozen']
+    job = json.loads((Path(row['job_dir'])/'job.json').read_text())
+    assert job['hh_identity_certificate'] == gates.identity_certificate(frozen)
+    # A development candidate rerun drops the freeze (run_benchmark identity override): provisional.
+    rerun = copy.deepcopy(frozen)
+    rerun['identity'].update(config=config_with({'tau_hi': .9}), freeze=None)
+    route(rerun)
+    # Another config under the frozen record cannot borrow the certificate either.
+    borrowed = copy.deepcopy(frozen)
+    borrowed['identity']['config'] = config_with({'tau_hi': .9})
+    route(borrowed)
+    assert seen == ['frozen', 'provisional', 'provisional']
+
+
 def dev_report(cfg, retained=.8):
     return dict(run_id='first-dev', split='dev', kind='synthetic', quick=False,
                 complete=True, scenes=cfg['dev'],

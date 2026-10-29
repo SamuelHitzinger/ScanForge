@@ -23,7 +23,7 @@ from PIL import Image
 
 from . import labels
 from .identity import (Candidate, IdentityTracker, calibration_status, config_with, depth_statistics,
-                       extract_observation, target_support, verified_target_points)
+                       exemplar_target_points, extract_observation, target_support, verified_target_points)
 from .masks import (MODEL_REVISIONS, apply_review_corrections, excluded, native_to_tracking,
                     read_json, reconstruction_usable, validate_report, write_review_image)
 from .provenance import atomic_json
@@ -448,6 +448,34 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                                           point_labels=[1] + [0] * len(negative))
             return mask & refined
 
+        def protect_target(hm, box, target_points, support):
+            """A fresh hand proposal never keeps verified target pixels as hand.
+
+            Verified target correspondences are negatives for a refinement. With the
+            target's current extent (tracking), only pixels inside it may leave the hand and
+            they are UNCERTAIN (they may be fingers); a degenerate refinement (low quality or
+            mostly off the target) cannot tell fingers from target, so the whole extent leaves
+            the hand. Keeping it erased the target: the video tracker gave those pixels to the
+            hand object. Without an extent (re-acquisition) the refinement must release every
+            verified point, or the proposal is dropped for this frame, as for a seed tap; its
+            pixels are UNCERTAIN either way, never OBJECT. Returns (kept hand, released, event).
+            """
+            refined, q = models.image_mask(rgb, box=box, points=target_points,
+                                          point_labels=[0] * len(target_points))
+            if support is not None:
+                dropped = hm & ~refined
+                inside = dropped & support
+                outside = dropped & ~inside
+                reliable = q >= cfg['proposal_min_quality'] and outside.sum() <= inside.sum()
+                released = inside if reliable else hm & support
+                info = {'mode': 'tracking', 'reliable': bool(reliable), 'kept_off_target_px': int(outside.sum())}
+            else:
+                resolved = q >= cfg['proposal_min_quality'] and not any(_at(refined, target_points))
+                released = hm & ~refined if resolved else hm.copy()
+                info = {'mode': 'reacquisition', 'resolved': bool(resolved)}
+            return hm & ~released, released, {'verified_target_points': len(target_points),
+                                                'removed_hand_px': int(released.sum()), **info}
+
         is_excluded = excluded(fid, corrections)
         if is_excluded:
             row = tracker.step([], frame_id=fid)
@@ -481,26 +509,21 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                         target_points = verified_target_points(observe(hm), tracker.last, cfg)
                         if target_points:
                             # Refine, never simply suppress a hand by overlap or model
-                            # confidence. Verified visible target pixels are negatives. Only
-                            # pixels within the last accepted target extent may leave the
-                            # hand, and they are UNCERTAIN (they may be fingers in front of
-                            # it). A low-quality or mostly off-target refinement is degenerate:
-                            # the hand is kept, which fails safe.
-                            refined, q = models.image_mask(rgb, box=box, points=target_points,
-                                                          point_labels=[0] * len(target_points))
-                            support = target_support(tracker.last, hm.shape, cfg)
-                            dropped = hm & ~refined
-                            inside = dropped & support if support is not None else np.zeros_like(hm)
-                            outside = dropped & ~inside
-                            reliable = (support is not None and q >= cfg['proposal_min_quality']
-                                        and outside.sum() <= inside.sum())
-                            events.append({'event': 'hand_target_conflict', 'id': fid,
-                                           'verified_target_points': len(target_points), 'reliable': bool(reliable),
-                                           'removed_hand_px': int(inside.sum()) if reliable else 0,
-                                           'kept_off_target_px': int(outside.sum())})
-                            if reliable:
-                                hm = hm & ~inside
-                                conflict |= inside
+                            # confidence; nothing outside the last accepted target extent
+                            # leaves the hand (protect_target).
+                            hm, released, info = protect_target(hm, box, target_points,
+                                                                target_support(tracker.last, hm.shape, cfg))
+                            events.append({'event': 'hand_target_conflict', 'id': fid, **info})
+                            conflict |= released
+                    elif committed is None and hm.any() and (tracker.seeds or tracker.gallery):
+                        # Re-acquisition: every candidate excludes the hand, so a hand box
+                        # that also covers the held target would block it forever. The
+                        # trusted exemplars are the target evidence here.
+                        target_points = exemplar_target_points(observe(hm), (*tracker.seeds, *tracker.gallery), cfg)
+                        if target_points:
+                            hm, released, info = protect_target(hm, box, target_points, None)
+                            events.append({'event': 'hand_target_conflict', 'id': fid, **info})
+                            conflict |= released
                     hand |= hm
             hand_found |= bool(hand.any())
             if conflict.any():

@@ -562,6 +562,90 @@ def test_hand_refinement_is_bounded_and_removed_pixels_are_uncertain(tmp_path, r
         assert lab[120, 160] == labels.UNCERTAIN and lab[260, 230] == labels.UNCERTAIN
 
 
+class TwoObjectVideo(FakeModels):
+    """Like SAM 2 with a target and a hand object: pixels prompted as hand are not target."""
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.hand_prompts, self.session_hands = {}, []
+
+    def trial(self, committed, image, frame_id, hand_mask=None, **kwargs):
+        session, obj, hand = super().trial(committed, image, frame_id, **kwargs)
+        if hand_mask is not None:
+            self.hand_prompts[frame_id] = hand_mask.copy()
+            obj = obj & ~hand_mask
+        return session, obj, hand
+
+    def new_session(self, image, obj, hand, frame_id, **kwargs):
+        self.session_hands.append((frame_id, hand.copy(), obj.copy()))
+        return super().new_session(image, obj, hand, frame_id, **kwargs)
+
+
+def test_degenerate_hand_refinement_never_hands_the_tracked_target_to_the_hand(tmp_path):
+    # GPU precheck 2026-10-29, dev_clutter_v0_r0 frame 90: a periodic hand box whose mask also
+    # covered the held target (97 verified target points) was refined degenerately and kept
+    # whole, so the video tracker gave the target to the hand and identity never recovered
+    # (retained 12.7 %). A degenerate refinement now releases the whole target extent.
+    req = fake_job(tmp_path, 8, textured=True)
+    req['identity'].update(hand_detect_every=5, hand_detect_early_frames=0)
+    fingers = np.zeros((320, 400), bool); fingers[200:315, 200:260] = True
+    class Degenerate(TwoObjectVideo):
+        def detect(self, image, prompt):
+            return [[120, 80, 280, 316]] if prompt == 'hand' and len(self.trials) >= 4 else []
+        def image_mask(self, image, **kwargs):
+            if kwargs.get('box') is not None:
+                if kwargs.get('point_labels'):  # target points as negatives: degenerate result
+                    return np.zeros(image.shape[:2], bool), .3
+                return self.mask(image) | fingers, .98  # hand box mask swallowing the held target
+            return super().image_mask(image, **kwargs)
+    models = Degenerate()
+    report = run_masks(tmp_path, req, models)
+    assert report['counts'] == {'tracking': 8}
+    assert not models.hand_prompts[5][120:240, 120:280].any()  # the target never became hand
+    assert models.hand_prompts[5][300, 230]  # beyond the last target extent: still the hand
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000005.png')
+    # Inside the extent nothing is decided in that frame (fingers may be there), never OBJECT.
+    assert lab[120, 160] == labels.UNCERTAIN and lab[220, 230] == labels.UNCERTAIN
+    assert lab[300, 230] == labels.OCCLUDER
+    assert labels.load(tmp_path / req['staging'] / 'labels_track/f_000006.png')[120, 160] == labels.OBJECT
+
+
+@pytest.mark.parametrize('separable', [True, False])
+def test_false_hand_box_over_the_held_target_does_not_block_reacquisition(tmp_path, separable):
+    # GPU precheck 2026-10-29, dev_clutter_v0_r0 frames 91-224: with no committed session a
+    # fresh hand box was detected on every frame and its mask covered the held target; every
+    # re-acquisition candidate excludes the hand, so the visible target (86-95 % labelled
+    # OCCLUDER) was never re-acquired. The seed/gallery correspondences now protect it.
+    req = fake_job(tmp_path, 6, textured=True)
+    req['identity'].update(hand_detect_early_frames=0, hand_detect_every=100)
+    fingers = np.zeros((320, 400), bool); fingers[240:300, 200:260] = True  # below the target
+    class FalseHand(TwoObjectVideo):
+        def detect(self, image, prompt):
+            return [[190, 70, 290, 310]] if prompt == 'hand' else []
+        def image_mask(self, image, **kwargs):
+            if kwargs.get('box') is not None:
+                if kwargs.get('point_labels'):  # verified target points as negatives
+                    assert set(kwargs['point_labels']) == {0}
+                    return (fingers.copy() if separable else self.mask(image) | fingers), .9
+                return self.mask(image) | fingers, .97
+            return super().image_mask(image, **kwargs)
+    models = FalseHand(fail_frame=1)
+    report = run_masks(tmp_path, req, models)
+    assert models.commits == [0, 4]
+    assert [r['identity_status'] for r in report['frames']][1:] == [
+        'lost', 'reacquire_pending', 'reacquire_pending', 'tracking', 'tracking']
+    frame, hand, obj = models.session_hands[-1]
+    assert frame == 4 and obj[120:240, 120:280].all() and not (obj & hand).any()
+    events = [json.loads(line) for line in
+              (tmp_path / req['staging'] / 'events.jsonl').read_text(encoding='utf-8').splitlines() if line]
+    conflicts = [e for e in events if e['event'] == 'hand_target_conflict']
+    assert conflicts and all(e['mode'] == 'reacquisition' and e['resolved'] is separable for e in conflicts)
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000004.png')
+    if separable:
+        assert hand[270, 230] and lab[270, 230] == labels.OCCLUDER  # the real hand stays tracked
+    else:
+        assert not hand.any() and lab[270, 230] == labels.UNCERTAIN  # dropped: undecided, never OBJECT
+
+
 def test_pre_seed_span_is_corroborated_forward_from_its_left_anchor(tmp_path):
     req = fake_job(tmp_path, 5)
     req['seed']['frame_id'] = 3
