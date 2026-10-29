@@ -9,6 +9,8 @@ Oracle masks are an immutable published mask revision. No GT poses reach the rou
 Review requests are recorded, and the benchmark continues ONLY with already accepted
 machine labels; this is an experiment, not automatic approval of a user scan.
 The report records pass-2 rollback/skips, not an invented second estimate.
+An eval run claims its held-out scene set once in the installation-wide ledger
+(gates.ledger_dir); every held-out route then runs at most once inside that run.
 """
 from __future__ import annotations
 
@@ -31,8 +33,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scanforge_server.handheld import labels, synthetic
 from scanforge_server.handheld.experiments import e1, e2, gates
+from scanforge_server.handheld.identity import config_with
 from scanforge_server.handheld.poses import contract, metrics as pose_metrics
-from scanforge_server.handheld.provenance import (StageProvenance, atomic_json, mask_directory,
+from scanforge_server.handheld.provenance import (StageProvenance, atomic_json, code_version, mask_directory,
                                                   publish_masks, sha256)
 from scanforge_server.jobs import JobStore, review_passes, stages_for, stage_func
 from scanforge_server.pipeline.stages import Context
@@ -170,11 +173,9 @@ def _measure(job_dir, scene, cfg, plan, row):
                 raise ValueError('Mesh component differs from the pre-event calibration gauge; surface not evaluated')
             # Mesh stages preserve the selected pose gauge. Exports may rescale/reorient,
             # so never measure output/model.ply without inverting its export transform.
-            row['surface_truth'] = e1.prepare_surface_truth(scene/'gt')
-            row['surface'] = e1.surface_metrics(job_dir/mesh['textured'], scene/'gt/object.ply',
-                           None if row['surface_truth']['hand_proxy'].get('absent') else scene/'gt/hand-union.ply',
-                           row['e1']['pose']['alignment'],
-                           distance_mm=s['hand_proxy_distance_mm'], observable_path=scene/'gt/observable.ply')
+            row['surface_truth'], row['surface'] = e1.measure_surface(
+                job_dir/mesh['textured'], scene/'gt', row['e1']['pose']['alignment'],
+                distance_mm=s['hand_proxy_distance_mm'])
             values.update(fscore_1mm=row['surface']['gate_fscore_1mm'],
                            full_surface_fscore_1mm=row['surface']['full_surface']['fscore_1mm'],
                            hand_proxy_literal=row['surface']['hand_proxy']['literal_fraction'],
@@ -193,10 +194,19 @@ def backend_options(*, quick):
 
 
 def run_configuration(store, scene, scene_id, configuration, backend, cfg, *, frozen_plan=None, quick=False):
+    meta = read(Path(scene)/'gt/meta.json') or {}
+    if scene_id in cfg['eval'] or meta.get('split') == 'eval':
+        # Whoever the caller is: held-out routes run only inside their claimed run, once
+        # each, with the claimed frozen identity config and backends.
+        gates.claim_heldout_route(cfg, scene_id, configuration, backend, store.root)
     job = store.create(f'{scene_id}-{configuration}-{backend}', 'handheld', auto_confirm=True)
-    job = store.update(job['id'], {'pose_backend': backend, 'hh_identity_config': cfg['identity']['config'],
-                                   'pose_config': backend_options(quick=quick),
-                                   'experiment': True})
+    # The effective config (defaults applied) is what runs, so it is what the job records.
+    changes = {'pose_backend': backend, 'hh_identity_config': config_with(cfg['identity']['config']),
+               'pose_config': backend_options(quick=quick), 'experiment': True}
+    certificate = gates.identity_certificate(cfg)
+    if certificate:  # Segmentation verifies it itself; a config's own label certifies nothing.
+        changes['hh_identity_certificate'] = certificate
+    job = store.update(job['id'], changes)
     root = store.dir(job['id'])
     shutil.copytree(scene/'recording', root/'bundle/recording')
     for directory in ('logs', 'stages'):
@@ -316,9 +326,9 @@ def run_benchmark(out, *, split='dev', quick=False, gates_path=gates.DEFAULT_PAT
     if cfg['geomcheck'] != load_config():
         raise ValueError('Frozen geomcheck differs from runtime configuration; update/version the runtime config before evaluation')
     if identity_config is not None:
-        from scanforge_server.handheld.identity import config_with
         cfg['identity']['config'] = config_with(identity_config)
         cfg['identity']['freeze'] = None
+    effective = config_with(cfg['identity']['config'])
     out = Path(out).resolve()
     if out.is_relative_to(REPO):
         raise ValueError('Experiment outputs must stay outside the repository')
@@ -336,12 +346,14 @@ def run_benchmark(out, *, split='dev', quick=False, gates_path=gates.DEFAULT_PAT
         raise ValueError('Nonempty scenes and supported backends required')
     out.mkdir(parents=True, exist_ok=True)
     run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    # The ledger is next to the persistent frozen configuration, not per output run.
+    # One installation-wide ledger keyed by the held-out scene set (never the config path).
     if split == 'eval':
-        gates.claim_evaluation(gates_path, run_id, Path(gates_path).parent/'evaluation-ledger')
+        gates.claim_evaluation(gates_path, run_id, output=out, backends=backends)
     report = {'schema_version': 1, 'run_id': run_id, 'split': split, 'kind': 'synthetic', 'quick': quick,
               'complete': False, 'scenes': chosen, 'gates_version': cfg['version'],
-              'identity_version': cfg['identity']['version'], 'identity_config_sha256': gates.digest(cfg['identity']['config']),
+              'identity_version': cfg['identity']['version'], 'identity_config_sha256': gates.digest(effective),
+              'identity_effective_config': effective, 'source_digest': code_version(),
+              'backends': sorted(backends),
               'gates_sha256': gates.digest(cfg), 'config_snapshot': cfg, 'results': [],
               'floor_proposals': None,
               'notes': ['Neither backend passed is a valid result.',
@@ -406,8 +418,14 @@ def calibrate_identity(out, *, gates_path=gates.DEFAULT_PATH, configurations=Non
             report = run_benchmark(out, gates_path=gates_path, identity_config=config,
                                    blender=blender, backends=backends)
             yield {'config':config, 'report':report}
-    calibration = e2.calibrate_reports(reruns(), dev_scenes=cfg['dev'],
-                         run_id='identity-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
+    try:
+        calibration = e2.calibrate_reports(reruns(), gates_cfg=cfg, backends=backends,
+                             run_id='identity-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
+    except e2.NoEligibleConfiguration as exc:
+        # Every candidate and its rejection reasons stay auditable; nothing is frozen.
+        atomic_json(Path(out)/'identity-calibration.json', {'status': 'failed', 'error': str(exc), 'split': 'dev',
+                    'candidates': exc.candidates, 'evaluation': 'untouched: no identity freeze, no ledger claim'})
+        raise
     atomic_json(Path(out)/'identity-calibration.json', calibration)
     return calibration
 

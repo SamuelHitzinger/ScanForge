@@ -28,10 +28,10 @@ def test_box_supported_seed_selects_whole_object_over_high_scoring_patch():
     patch = np.zeros_like(whole); patch[40:50, 40:50] = True
     hand = np.zeros_like(whole); hand[65:85, 60:85] = True
     model.detect = lambda image, prompt: [[18, 18, 82, 82], [0, 0, 100, 100]]
-    def predict(image, *, points, point_labels, box=None, **kwargs):
+    def predict(image, *, points, point_labels, box=None, return_alternatives=False, **kwargs):
         assert point_labels[0] == 1
         if box is None:
-            return patch, .99
+            return (patch, .99, [(patch, .99), (whole | hand, .9)]) if return_alternatives else (patch, .99)
         assert 0 in point_labels
         return (whole | hand, .96) if box[0] else (np.ones_like(whole), .999)
     model.image_mask = predict
@@ -77,7 +77,7 @@ def test_memory_quality_reports_measured_iou_when_prediction_disagrees():
     model.config = config_with()
     mask = np.zeros((80, 100), bool); mask[20:60, 30:70] = True
     patch = np.zeros_like(mask); patch[30:40, 40:50] = True
-    model.image_mask = lambda *args, **kwargs: (patch, .97) if kwargs.get('box') else (patch, .97, 3000)
+    model.image_mask = lambda *args, **kwargs: (patch, .97) if kwargs.get('box') else (patch, .97, [(patch, .97)])
     quality, ratio = model.memory_quality(np.zeros((80, 100, 3), np.uint8), mask)
     assert quality == .97
     assert ratio is None  # disagreement still blocks gallery admission
@@ -89,15 +89,149 @@ def test_memory_quality_measures_object_head_without_losing_point_alternatives()
     model.config = config_with()
     mask = np.zeros((80, 100), bool); mask[20:60, 30:70] = True
     patch = np.zeros_like(mask); patch[30:40, 40:50] = True
+    wide = np.zeros_like(mask); wide[10:60, 20:80] = True  # 3000 px alternative box
     def predict(image, **kwargs):
         if kwargs.get('box'):
             assert kwargs['box'] == [30., 20., 70., 60.]
             return mask, .95
-        return patch, .99, 3000
+        assert kwargs['return_alternatives']
+        return patch, .99, [(patch, .99), (mask, .9), (wide, .8)]
     model.image_mask = predict
     quality, ratio = model.memory_quality(np.zeros((80, 100, 3), np.uint8), mask)
     assert quality == .95
     assert ratio == pytest.approx(1600 / 3000)
+
+
+def test_memory_quality_box_from_a_merged_extent_cannot_self_validate():
+    from scanforge_server.handheld.segment_video import Models
+    model = Models.__new__(Models)
+    model.config = config_with()
+    target = np.zeros((80, 100), bool); target[20:60, 20:50] = True
+    merged = target.copy(); merged[20:60, 50:80] = True  # touching look-alike, one region
+    patch = np.zeros_like(target); patch[30:40, 25:35] = True
+    wide = np.zeros_like(target); wide[10:70, 10:90] = True
+    def predict(image, **kwargs):
+        if kwargs.get('box'):
+            # A box drawn around the union reproduces the union; around the target, the target.
+            return (merged if kwargs['box'][2] > 50 else target), .95
+        return patch, .99, [(patch, .99), (target, .9), (wide, .7)]
+    model.image_mask = predict
+    quality, ratio = model.memory_quality(np.zeros((80, 100, 3), np.uint8), merged)
+    assert quality == .95
+    assert ratio is None  # no point-only hypothesis reproduces the merged extent
+    good_quality, good_ratio = model.memory_quality(np.zeros((80, 100, 3), np.uint8), target)
+    assert good_ratio is not None  # the same prompts accept the target alone
+
+
+def test_memory_quality_rejects_a_disjoint_leak_but_not_an_object_split_by_fingers():
+    from scanforge_server.handheld.segment_video import Models
+    model = Models.__new__(Models)
+    model.config = config_with()
+    obj = np.zeros((80, 100), bool); obj[20:60, 20:70] = True
+    fingers = np.zeros_like(obj); fingers[10:70, 43:47] = True
+    split = labels.compose(obj, fingers, contact_band_px=model.config['contact_band_px']) == labels.OBJECT
+    leak = obj.copy(); leak[20:40, 80:95] = True
+    wide = np.zeros_like(obj); wide[5:75, 5:99] = True
+    def predict(image, **kwargs):
+        mask = model.current
+        return (mask, .95) if kwargs.get('box') else (mask, .9, [(mask, .9), (wide, .7)])
+    model.image_mask = predict
+    model.current = split
+    assert model.memory_quality(np.zeros((80, 100, 3), np.uint8), split, occluder=fingers)[1] is not None
+    model.current = leak
+    assert model.memory_quality(np.zeros((80, 100, 3), np.uint8), leak)[1] is None
+
+
+def seed_model(point_alternatives, box_masks, boxes):
+    """Deterministic SAM/GDINO stand-in for seed selection; boxes come from the 'object' prompt."""
+    from scanforge_server.handheld.segment_video import Models
+    model = Models.__new__(Models)
+    model.config = config_with()
+    model.detect = lambda image, prompt: list(boxes) if prompt == 'object' else []
+    def predict(image, *, points, point_labels, box=None, return_alternatives=False, **kwargs):
+        if box is not None:
+            return box_masks[tuple(box)]
+        best = max(point_alternatives, key=lambda a: a[1])
+        return (*best, point_alternatives) if return_alternatives else best
+    model.image_mask = predict
+    return model
+
+
+def rect(rows, cols, shape=(100, 120)):
+    mask = np.zeros(shape, bool)
+    mask[rows[0]:rows[1], cols[0]:cols[1]] = True
+    return mask
+
+
+def test_seed_prefers_the_tightest_valid_box_over_a_higher_scoring_group_box():
+    target, distractor, patch = rect((30, 70), (20, 50)), rect((30, 70), (50, 90)), rect((45, 55), (30, 40))
+    group, tight = (18, 28, 92, 72), (18, 28, 52, 72)
+    model = seed_model([(patch, .99), (target, .9)], {group: (target | distractor, .97), tight: (target, .9)},
+                       [list(group), list(tight)])
+    mask, quality = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[35, 50]], point_labels=[1],
+                                    hand_mask=np.zeros((100, 120), bool))
+    assert np.array_equal(mask, target) and quality == .9
+    assert not mask[50, 70]  # the adjacent distractor never enters the immutable seed
+
+
+@pytest.mark.parametrize('hand_detected', [False, True])
+def test_seed_box_mask_cannot_grow_into_the_hand_beyond_the_taps_object_extent(hand_detected):
+    obj, hand, patch = rect((30, 70), (30, 60)), rect((60, 90), (40, 70)), rect((40, 50), (40, 50))
+    box = (28, 28, 72, 92)
+    model = seed_model([(patch, .99), (obj, .88)], {box: (obj | hand, .96)}, [list(box)])
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[45, 45]], point_labels=[1],
+                              hand_mask=hand if hand_detected else np.zeros_like(hand))
+    assert mask[45, 45]
+    assert not (mask & hand).any()
+    if hand_detected:
+        assert np.array_equal(mask, obj & ~hand)  # detected hand removed: whole visible object
+    else:
+        assert np.array_equal(mask, patch)  # no hand evidence: never grow past the tap's object
+
+
+def test_seed_box_mask_with_implausible_depth_spread_is_vetoed():
+    obj, table, patch = rect((30, 70), (30, 60)), rect((70, 90), (10, 110)), rect((40, 50), (40, 50))
+    box = (8, 28, 112, 92)
+    model = seed_model([(patch, .99), (obj | table, .9)], {box: (obj | table, .95)}, [list(box)])
+    depth = np.where(table, 1.2, .4).astype(np.float32)
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[45, 45]], point_labels=[1],
+                              hand_mask=np.zeros((100, 120), bool), depth=depth, valid=depth > 0)
+    assert not (mask & table).any() and mask[45, 45]
+
+
+def test_seed_box_mask_with_a_second_significant_region_is_rejected():
+    obj, blob, patch = rect((30, 70), (20, 50)), rect((30, 70), (80, 110)), rect((45, 55), (30, 40))
+    box = (18, 28, 112, 72)
+    model = seed_model([(patch, .99), (obj | blob, .9)], {box: (obj | blob, .95)}, [list(box)])
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[35, 50]], point_labels=[1],
+                              hand_mask=np.zeros((100, 120), bool))
+    assert not (mask & blob).any() and mask[50, 35]
+
+
+def test_seed_fallback_must_contain_the_tap_or_return_no_seed():
+    obj, hand = rect((30, 70), (30, 70)), rect((40, 60), (40, 60))
+    model = seed_model([(obj, .9)], {}, [])
+    mask, quality = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[50, 50]], point_labels=[1],
+                                    hand_mask=hand)
+    assert not mask.any() and quality == 0.
+
+
+@pytest.mark.parametrize('blob', [False, True])
+def test_seed_object_split_by_gripping_fingers_is_one_region_but_a_disjoint_blob_is_not(blob):
+    # Fingers across a held object split its visible pixels; the pieces are one object joined
+    # through the detected hand (the gallery rule), while an unrelated region stays separate.
+    obj, hand, patch = rect((20, 80), (30, 60)), rect((45, 55), (20, 70)), rect((25, 35), (35, 45))
+    # Within the seed extent bounds, 4 px from the object and 10 px from the hand.
+    extra = rect((20, 35), (64, 72)) if blob else np.zeros_like(obj)
+    box = (28, 18, 74, 82)
+    model = seed_model([(patch, .99), (obj, .88)], {box: (obj | hand | extra, .96)}, [list(box)])
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[40, 30]], point_labels=[1],
+                              hand_mask=hand)
+    assert mask[30, 40] and not (mask & hand).any() and not (mask & extra).any()
+    if blob:
+        assert np.array_equal(mask, patch)  # the box mask with a second region is rejected
+    else:
+        assert np.array_equal(mask, obj & ~hand)  # both visible pieces of the held object
 
 
 def test_gallery_quality_is_measured_on_unconflicted_visible_object(tmp_path):
@@ -108,7 +242,7 @@ def test_gallery_quality_is_measured_on_unconflicted_visible_object(tmp_path):
             session, obj, hand = super().trial(*args, **kwargs)
             hand[55:60, 30:70] = True
             return session, obj, hand
-        def memory_quality(self, image, mask):
+        def memory_quality(self, image, mask, **kwargs):
             assert mask[30, 50]
             assert not mask[57, 50]  # hand conflict
             assert not mask[54, 50]  # contact band
@@ -140,7 +274,9 @@ def test_new_hand_proposal_cannot_swallow_verified_target_but_real_hand_is_prese
     report = run_masks(tmp_path, req, HandProposal())
     assert report['counts'] == {'tracking': 6}
     lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000005.png')
-    assert lab[120, 160] == labels.OBJECT
+    # The target is never swallowed by the hand. Pixels removed from a hand proposal are
+    # UNCERTAIN in that frame (they may be fingers), while identity keeps tracking.
+    assert lab[120, 160] == (labels.UNCERTAIN if false_hand else labels.OBJECT)
     if not false_hand:
         assert lab[250, 300] == labels.OCCLUDER
 
@@ -170,7 +306,7 @@ def fake_job(root, count=7, *, textured=False):
 class FakeModels:
     def __init__(self, fail_frame=None):
         self.fail_frame = fail_frame
-        self.commits, self.trials, self.reverse_calls = [], [], []
+        self.commits, self.trials, self.reverse_calls, self.forward_calls = [], [], [], []
         self.prompts = []
 
     def mask(self, image):
@@ -195,7 +331,7 @@ class FakeModels:
     def proposals(self, image, prompt):
         return [(self.mask(image), .95, 'sam_grid')]
 
-    def memory_quality(self, image, mask):
+    def memory_quality(self, image, mask, **kwargs):
         return .95, .5
 
     def new_session(self, image, obj, hand, frame_id, **kwargs):
@@ -212,6 +348,11 @@ class FakeModels:
 
     def backward(self, images, obj, hand, *, accept=None):
         self.reverse_calls.append(len(images))
+        for i in range(len(images)):
+            yield i, obj, hand
+
+    def forward(self, images, obj, hand, *, accept=None):
+        self.forward_calls.append(len(images))
         for i in range(len(images)):
             yield i, obj, hand
 
@@ -340,6 +481,157 @@ def test_sparse_ids_are_contiguous_inside_sam_and_two_objects_added_together():
     session, _, _ = model.trial(session, image, 110, reverse=True)
     session, _, _ = model.trial(session, image, 90, reverse=True)
     assert calls == [9, 8, 7]
+
+
+@pytest.mark.parametrize('separable', [True, False])
+def test_hand_proposal_over_the_seed_tap_is_refined_or_dropped(tmp_path, separable):
+    req = fake_job(tmp_path, 3)
+    fingers = np.zeros((80, 100), bool); fingers[50:75, 55:90] = True
+    class TapHand(FakeModels):
+        seen = None
+        def detect(self, image, prompt):
+            return [[25, 15, 95, 78]] if prompt == 'hand' else []
+        def image_mask(self, image, **kwargs):
+            if kwargs.get('box') is not None:
+                if kwargs.get('point_labels'):  # the taps as negatives
+                    assert set(kwargs['point_labels']) == {0}
+                    return (fingers.copy() if separable else fingers | self.mask(image)), .9
+                return fingers | self.mask(image), .97  # false hand swallowing the tapped object
+            return super().image_mask(image, **kwargs)
+        def seed_mask(self, image, *, hand_mask, **kwargs):
+            if self.seen is None:
+                self.seen = hand_mask.copy()
+            return super().seed_mask(image, hand_mask=hand_mask, **kwargs)
+    model = TapHand()
+    report = run_masks(tmp_path, req, model)
+    assert not model.seen[40, 50]  # the seed tap (tracking pixels) is never hand
+    if separable:
+        assert model.seen[60, 80]  # real fingers remain the occluder
+    else:
+        assert not model.seen.any()  # an unresolved conflict drops the proposal
+    assert report['frames'][0]['identity_status'] == 'tracking'
+
+
+def test_reacquisition_frames_detect_and_exclude_the_hand(tmp_path):
+    req = fake_job(tmp_path, 6, textured=True)
+    req['identity'].update(hand_detect_early_frames=0, hand_detect_every=100)
+    finger = np.zeros((320, 400), bool); finger[200:240, 240:280] = True
+    class Gripped(FakeModels):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.session_hands = []
+        def detect(self, image, prompt):
+            return [[230, 190, 290, 250]] if prompt == 'hand' else []
+        def image_mask(self, image, **kwargs):
+            if kwargs.get('box') is not None:
+                return finger.copy(), .95
+            return super().image_mask(image, **kwargs)
+        def proposals(self, image, prompt):
+            return [(self.mask(image) | finger, .95, 'sam_grid')]  # target plus gripping fingers
+        def new_session(self, image, obj, hand, frame_id, **kwargs):
+            self.session_hands.append((bool(hand.any()), bool((obj & hand).any())))
+            return super().new_session(image, obj, hand, frame_id, **kwargs)
+    models = Gripped(fail_frame=1)
+    run_masks(tmp_path, req, models)
+    assert models.commits == [0, 4]
+    assert models.session_hands[-1] == (True, False)  # re-acquired: hand tracked, never in the object
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000004.png')
+    assert lab[220, 260] != labels.OBJECT
+
+
+@pytest.mark.parametrize('reliable', [True, False])
+def test_hand_refinement_is_bounded_and_removed_pixels_are_uncertain(tmp_path, reliable):
+    req = fake_job(tmp_path, 6, textured=True)
+    req['identity'].update(hand_detect_every=5, hand_detect_early_frames=0)
+    fingers = np.zeros((320, 400), bool); fingers[200:315, 200:260] = True
+    class Degenerate(FakeModels):
+        def detect(self, image, prompt):
+            return [[120, 80, 280, 316]] if prompt == 'hand' and len(self.trials) >= 4 else []
+        def image_mask(self, image, **kwargs):
+            if kwargs.get('box') is not None:
+                if kwargs.get('point_labels'):  # negatives only: SAM drops everything
+                    return np.zeros(image.shape[:2], bool), (.9 if reliable else .3)
+                return self.mask(image) | fingers, .98  # target-dominated box with real fingers
+            return super().image_mask(image, **kwargs)
+    report = run_masks(tmp_path, req, Degenerate())
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000005.png')
+    assert lab[220, 230] != labels.OBJECT  # fingers in front of the target are never OBJECT
+    assert lab[300, 230] == labels.OCCLUDER  # beyond the last target extent: still the hand
+    if reliable:
+        assert report['frames'][5]['identity_status'] == 'tracking'
+        assert lab[120, 160] == labels.UNCERTAIN and lab[260, 230] == labels.UNCERTAIN
+
+
+def test_pre_seed_span_is_corroborated_forward_from_its_left_anchor(tmp_path):
+    req = fake_job(tmp_path, 5)
+    req['seed']['frame_id'] = 3
+    req['corrections'] = {'points': {'1': [[.5, .5, 'object']]}}
+    class Forward(FakeModels):
+        def forward(self, images, obj, hand, *, accept=None):
+            self.forward_calls.append(len(images))
+            for i in range(len(images)):
+                other = obj.copy()
+                if i:
+                    other[20:30, 30:40] = False
+                yield i, other, hand
+    models = Forward()
+    report = run_masks(tmp_path, req, models)
+    assert models.forward_calls == [3] and not models.reverse_calls
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000002.png')
+    assert np.all(lab[20:30, 30:40] == labels.UNCERTAIN)
+    assert report['frames'][2]['disagreement_px'] == 100
+
+
+def test_unchecked_frames_report_null_disagreement(tmp_path):
+    report = run_masks(tmp_path, fake_job(tmp_path, 3), FakeModels())
+    assert all(r['disagreement_px'] is None and r['bidirectional_checked'] is False for r in report['frames'])
+
+
+def test_bidirectional_check_records_where_corroboration_stopped(tmp_path):
+    req = fake_job(tmp_path, 4)
+    req['corrections'] = {'points': {'3': [[.5, .5, 'object']]}}
+    class Stops(FakeModels):
+        def backward(self, images, obj, hand, *, accept=None):
+            last = len(images) - 1
+            yield last, obj, hand
+            for i in range(last - 1, -1, -1):
+                other = obj if i != 1 else np.zeros_like(obj)
+                ok = accept(i, other, hand)
+                yield i, other, hand
+                if not ok:
+                    break
+    report = run_masks(tmp_path, req, Stops())
+    rows = {r['id']: r for r in report['frames']}
+    assert rows[2]['bidirectional_checked'] and rows[2]['disagreement_px'] == 0
+    assert rows[1]['bidirectional_checked'] and rows[1]['disagreement_px'] > 0  # rejected: union is uncertain
+    assert rows[0]['disagreement_px'] is None and rows[0]['bidirectional_checked'] is False
+    events = [json.loads(line) for line in (tmp_path / req['staging'] / 'events.jsonl').read_text().splitlines()]
+    check = next(e for e in events if e['event'] == 'bidirectional_check')
+    assert check['complete'] is False and check['stopped_id'] == 1 and check['checked_frames'] == 3
+    verifier = [e for e in events if e.get('source') == 'bidirectional_verifier']
+    assert verifier and all(e.get('memory_change') != 'immutable_seed' for e in verifier)
+
+
+def test_provisional_warning_needs_a_verified_freeze_certificate_not_a_label(tmp_path):
+    from scanforge_server.handheld.experiments import gates
+    labelled = fake_job(tmp_path / 'a', 3)
+    labelled['identity'] = config_with({'no_hand_band_px': 1., 'calibration': 'frozen'})
+    report = run_masks(tmp_path / 'a', labelled, FakeModels())
+    assert any('provisional' in w for w in report['warnings'])
+    assert report['identity_calibration'] == 'provisional'
+    certified = fake_job(tmp_path / 'b', 3)
+    payload = {'version': 1, 'config': {'no_hand_band_px': 1.}, 'dev': ['d'], 'eval': ['e'], 'real_test_set': None}
+    certified['identity_certificate'] = {'payload': payload, 'freeze': {'config_sha256': gates.digest(payload)}}
+    report = run_masks(tmp_path / 'b', certified, FakeModels())
+    assert not any('provisional' in w for w in report['warnings'])
+    assert report['identity_calibration'] == 'frozen'
+
+
+def test_stage_config_forwards_only_a_supplied_identity_certificate():
+    from scanforge_server.handheld.masks import stage_config
+    certificate = {'payload': {'version': 1}, 'freeze': {'config_sha256': 'x'}}
+    assert stage_config(SimpleNamespace(job={'hh_identity_certificate': certificate}))['identity_certificate'] == certificate
+    assert 'identity_certificate' not in stage_config(SimpleNamespace(job={}))
 
 
 def synthetic_job(scene, root):

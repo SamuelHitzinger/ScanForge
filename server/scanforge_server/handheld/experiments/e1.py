@@ -3,6 +3,7 @@
 python -m scanforge_server.handheld.experiments.e1 POSES GT_DIR --out REPORT
     [--before BEFORE_POSES] [--mesh MODEL_MESH] [--real-reference REFERENCE_JSON]
 An unavailable pre-optimisation pose history stays unavailable, never copied from final poses.
+On a held-out (eval) GT_DIR it only re-scores outputs of the claimed benchmark run.
 """
 from __future__ import annotations
 
@@ -215,13 +216,31 @@ def prepare_surface_truth(gt_dir):
     return report
 
 
+def measure_surface(mesh_path, gt_dir, alignment, *, distance_mm=1., samples=200000):
+    """The gated surface definition, shared by the benchmark and the E1 CLI.
+
+    Observable GT surface for the F-score gate, and the hand-proxy union over every
+    recorded part pose (None only when GT explicitly has no hand) for the off-surface gate.
+    Returns (surface truth report, surface metrics).
+    """
+    gt_dir = Path(gt_dir)
+    truth = prepare_surface_truth(gt_dir)
+    hand = truth['hand_proxy']
+    result = surface_metrics(mesh_path, gt_dir/'object.ply', None if hand.get('absent') else gt_dir/'hand-union.ply',
+                             alignment, samples=samples, distance_mm=distance_mm,
+                             observable_path=gt_dir/'observable.ply')
+    result['hand_proxy_geometry'] = hand['method']
+    return truth, result
+
+
 def surface_metrics(mesh_path, object_path, hand_path, alignment, *, samples=200000, distance_mm=1.,
                     observable_path=None):
     """Area-uniform Monte Carlo quadrature and exact triangle-surface distances.
 
     Full GT surface, including underside. Align using E1's calibration-only similarity;
     never ICP-fit a mesh to evaluation geometry. Input mesh is in the pose component gauge.
-    hand.ply is the union of grip proxies. Seed/sample count recorded for reproducibility.
+    hand_path is the supplied hand-proxy mesh; the gate uses measure_surface's union.
+    Seed/sample count recorded for reproducibility.
     """
     import trimesh
     import open3d as o3d
@@ -251,7 +270,7 @@ def surface_metrics(mesh_path, object_path, hand_path, alignment, *, samples=200
             'hand_proxy': hand_metrics,
             'samples': samples, 'seeds': [17, 23], 'method': 'area-uniform samples / exact triangle distance',
             'surface': 'full object surface', 'mesh_gauge': 'pose component; one calibration alignment',
-            'hand_proxy_geometry': 'union of supplied grip proxies'}
+            'hand_proxy_geometry': 'supplied hand-proxy mesh' if hand is not None else None}
     result['full_surface'] = {k:result[k] for k in ('fscore_1mm','precision_1mm','recall_1mm')}
     result['gate_fscore_1mm'] = None
     if observable_path is not None:
@@ -284,24 +303,33 @@ def evaluate_real(result, reference, meta, *, minimum_reference_share, **kwargs)
     return {**evaluated, **report, 'reference': 'independent object-mounted ArUco board'}
 
 
-def claim_cli_evaluation(meta, gates_path, out):
+def guard_cli_evaluation(meta, gt_dir, gates_path, inputs):
     """Guard standalone metric entry points before reading any held-out results.
 
-    A failed attempt consumes the same persistent identity holdout as the benchmark.
     Development reports remain available before calibration. Missing split metadata
-    fails closed; relabelling an evaluation scene as development is also rejected.
+    fails closed; relabelling an evaluation scene as development is rejected. The scene is
+    meta's scene_id, else its scene directory (SCENE/gt). Held-out scenes are never
+    claimed here, since one clip would consume the whole set's single look: they can only
+    be re-scored from the outputs of the benchmark run that claimed them, under the same
+    gate and identity freezes.
     """
     from . import gates
-    cfg = gates.load(gates_path)
     split = meta.get('split')
     if split not in ('dev', 'eval'):
         raise ValueError('Evaluation metadata must declare split dev or eval')
-    scene = meta.get('scene_id')
-    if scene is not None and scene not in cfg[split]:
+    cfg = gates.require_evaluation(gates_path) if split == 'eval' else gates.load(gates_path)
+    named, directory = meta.get('scene_id'), Path(gt_dir).resolve().parent.name
+    if named is not None and directory in set(cfg['dev']) | set(cfg['eval']) and directory != named:
+        raise ValueError('GT metadata names another scene than its scene directory')
+    scene = named if named is not None else directory
+    if scene in cfg['dev' if split == 'eval' else 'eval'] or (named is not None and scene not in cfg[split]):
         raise ValueError('Scene must belong to its declared split')
     if split == 'eval':
-        gates.claim_evaluation(gates_path, str(Path(out).resolve()),
-                               Path(gates_path).parent / 'evaluation-ledger')
+        if scene not in cfg['eval']:
+            raise ValueError('Held-out scene must be identified by scene_id or its scene directory')
+        output = Path(gates.evaluation_claim(cfg, scene)['output'])
+        if any(p is not None and not Path(p).resolve().is_relative_to(output) for p in inputs):
+            raise ValueError('Held-out results can only be re-scored from the claimed run outputs')
     return cfg
 
 
@@ -317,7 +345,7 @@ def main(argv=None):
     p.add_argument('--gates', type=Path, default=gates.DEFAULT_PATH)
     a = p.parse_args(argv)
     meta = json.loads((a.gt/'meta.json').read_text())
-    cfg = claim_cli_evaluation(meta, a.gates, a.out)
+    cfg = guard_cli_evaluation(meta, a.gt, a.gates, [a.poses, a.before, a.mesh])
     result = PoseResult.read(a.poses)
     opts = {'before': PoseResult.read(a.before) if a.before else None, 'loop_pairs': meta.get('loop_pairs')}
     if a.real_reference:
@@ -328,7 +356,9 @@ def main(argv=None):
                           rotation_deg=cfg['thresholds']['synthetic']['rotation_deg'],
                           translation_mm=cfg['thresholds']['synthetic']['translation_mm'], **opts)
         if a.mesh:
-            report['surface'] = surface_metrics(a.mesh, a.gt/'object.ply', a.gt/'hand.ply', report['pose']['alignment'])
+            report['surface_truth'], report['surface'] = measure_surface(
+                a.mesh, a.gt, report['pose']['alignment'],
+                distance_mm=cfg['thresholds']['synthetic']['hand_proxy_distance_mm'])
     atomic_json(a.out, report)
     print(a.out)
 

@@ -210,6 +210,9 @@
       "seconds_per_60s": 1800.0
     }
   },
+  "calibration": {
+    "occluder_leakage": 0.005
+  },
   "identity": {
     "version": 1,
     "freeze": null,
@@ -310,6 +313,7 @@
     "Provisional until a full synthetic development run and identity calibration are frozen.",
     "Real reference visibility floor 0.5 is provisional and must be reviewed at gate freeze.",
     "The hand-proxy gate applies to off-surface area; literal proximity is reported separately.",
-    "Fractions use 0..1; processing target is provisional."
+    "Fractions use 0..1; processing target is provisional.",
+    "calibration.occluder_leakage limits occluder pixels labelled OBJECT in every development clip during identity calibration (same 0.5 % budget as distractor leakage, which comes from thresholds.clutter); frozen with the gates, so declared before the reruns."
   ]
 }

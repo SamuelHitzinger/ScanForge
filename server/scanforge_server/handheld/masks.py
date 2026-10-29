@@ -231,8 +231,13 @@ def validate_report(report):
 
 
 def stage_config(ctx):
-    return {'identity': config_with(ctx.job.get('hh_identity_config')), 'prompt': ctx.job.get('prompt'),
-            'cache_dir': ctx.job.get('cache_dir')}
+    config = {'identity': config_with(ctx.job.get('hh_identity_config')), 'prompt': ctx.job.get('prompt'),
+              'cache_dir': ctx.job.get('cache_dir')}
+    # A gates identity-freeze certificate, verified by segmentation against the running
+    # config (identity.calibration_status); the config's own label certifies nothing.
+    if ctx.job.get('hh_identity_certificate'):
+        config['identity_certificate'] = ctx.job['hh_identity_certificate']
+    return config
 
 
 @tracked(inputs=['hh/frames.json', 'hh/camera.json', 'hh/spaces.json', 'hh/track', 'hh/depth',

@@ -6,6 +6,72 @@ import trimesh
 from scanforge_server.handheld.experiments import e1
 
 
+@pytest.fixture(autouse=True)
+def isolated_ledger(tmp_path, monkeypatch):
+    # The evaluation ledger is per installation (SCANFORGE_HOME); never touch the real one.
+    monkeypatch.setenv('SCANFORGE_HOME', str(tmp_path/'home'))
+
+
+def surface_scene(gt, *, articulated):
+    """GT for the E1 CLI: a 2 cm cube seen in 4 frames, and estimated poses equal to GT.
+
+    With `articulated`, the hand proxy is a 5 mm cube at x=+10 cm in its base grip pose
+    and at x=+5 cm in a later recorded pose; otherwise GT explicitly has no hand.
+    """
+    import cv2
+    from scanforge_server.handheld.poses.contract import PoseResult, FramePose, Component, backend_block
+    (gt/'labels').mkdir(parents=True)
+    camera = {'width':64,'height':64,'K':[100,0,32,0,100,32,0,0,1],'model':'PINHOLE'}
+    poses = []
+    for i,xy in enumerate([(0,0),(.001,0),(0,.001),(.001,.001)]):
+        T=np.eye(4);T[:3,3]=[*xy,.2]
+        poses.append(FramePose(i,0,True,T))
+        cv2.imwrite(str(gt/'labels'/f'f_{i:06d}.png'),np.ones((64,64),np.uint8))
+    trimesh.creation.box(extents=[.02]*3).export(gt/'object.ply')
+    (gt/'poses.json').write_text(json.dumps({'frames':[{'id':f.id,'T_CO':f.T_CO.ravel().tolist()} for f in poses]}))
+    base, moved = np.eye(4), np.eye(4)
+    moved[0,3] = -.05
+    grips = []
+    if articulated:
+        hand = trimesh.creation.box(extents=[.005]*3)
+        hand.vertices += [.1,0,0]
+        hand.vertex_attributes['grip'] = np.full(len(hand.vertices), 7, np.int32)
+        hand.export(gt/'hand.ply')
+        grips = [{'grip':7,'T_OH':base.ravel().tolist()}]
+    rows = [{'id':i,'hands':[{'grip':7,'T_OH':(base if i < 2 else moved).ravel().tolist()}] if articulated else []}
+            for i in range(4)]
+    (gt/'hand_poses.json').write_text(json.dumps({'frames':rows}))
+    (gt/'meta.json').write_text(json.dumps({'split':'dev','connectable':True,'events':[],
+        'calibration_frames':[0,1,2],'eval_frames':[3],'K':camera['K'],'rgb_size':[64,64],'grips':grips}))
+    result = PoseResult(backend_block('colmap_masked','test',{}),'m','metric',camera,
+                        components=[Component(0,4,10)],frames=poses)
+    result.write(gt.parent/'poses.json')
+    return gt.parent/'poses.json'
+
+
+@pytest.mark.parametrize('articulated', [True, False])
+def test_e1_cli_surface_is_the_gated_definition(tmp_path, articulated):
+    # The CLI must measure what the gate measures: hand-proxy union of every recorded part
+    # pose and the observable GT surface, and must not need a hand.ply that GT lacks.
+    from scanforge_server.handheld.experiments import gates
+    gt = tmp_path/'scene'/'gt'
+    poses = surface_scene(gt, articulated=articulated)
+    fake = trimesh.creation.box(extents=[.005]*3)
+    fake.vertices += [.05,0,0]  # Reconstructed "finger" surface 4 cm off the object.
+    trimesh.util.concatenate([trimesh.creation.box(extents=[.02]*3), fake]).export(tmp_path/'mesh.ply')
+    path = tmp_path/'gates.json'
+    gates.save(gates.load(), path)
+    e1.main([str(poses), str(gt), '--mesh', str(tmp_path/'mesh.ply'), '--gates', str(path),
+             '--out', str(tmp_path/'report.json')])
+    surface = json.loads((tmp_path/'report.json').read_text())['surface']
+    if articulated:
+        assert surface['hand_proxy']['off_surface_fraction'] > .01
+        assert surface['hand_proxy_geometry'] == 'union of distinct recorded articulated-part poses'
+    else:
+        assert surface['hand_proxy']['absent'] is True
+    assert surface['gate_fscore_1mm'] is not None
+
+
 def test_observable_requires_two_unoccluded_views_and_rejects_back_faces():
     obj = trimesh.creation.box(extents=[.02] * 3)
     T = np.eye(4)

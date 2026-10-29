@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, replace
 import copy
+import hashlib
+import json
 
 import cv2
 import numpy as np
@@ -43,7 +45,22 @@ IDENTITY_CONFIG = {
     'review_spread_count': 12,
     'patch_min_coverage': .95,
     'video_history_frames': 16, 'video_conditioning_frames': 4,
+    # Frame-to-frame merge guard while tracking (see continuity()). The band is the boundary
+    # motion of one rigid visible object between tracking frames after removing translation:
+    # 90 deg/s rotation over the 0.2 s maximum tracking gap moves its boundary by <= .16 of
+    # its extent and a 0.25 m/s approach at 0.4 m scales it by another ~.06, rounded up to
+    # .25. Beyond that band, more than a tenth of the mask is a region the previous
+    # silhouette cannot explain (a merge), so identity is uncertain, never accepted.
+    'continuity_band_ratio': .25, 'continuity_max_novel_fraction': .10,
+    # Seed: a box-conditioned mask must stay within this factor (each bbox side, both ways)
+    # of SAM's broadest point-only hypothesis at the tap. It admits a point hypothesis that
+    # stopped at a part boundary (lid, handle) and rejects the doubling of an extent that a
+    # merged hand, tabletop or neighbouring object produces.
+    'seed_extent_ratio': 1.5,
 }
+
+# Coarse silhouette grid for continuity only (an implementation resolution, not a threshold).
+SILHOUETTE_SIDE = 256
 
 
 def config_with(overrides=None):
@@ -57,7 +74,37 @@ def config_with(overrides=None):
         raise ValueError('Require 0 <= tau_lo < tau_hi <= 1')
     if cfg['confirm_frames'] < 2 or cfg['memory_every'] < 1 or cfg['gallery_size'] < 1:
         raise ValueError('Invalid confirmation or memory settings')
+    if (not cfg['continuity_band_ratio'] > 0 or not 0 < cfg['continuity_max_novel_fraction'] <= 1
+            or not cfg['seed_extent_ratio'] >= 1):
+        raise ValueError('Invalid continuity or seed-extent settings')
     return cfg
+
+
+def _digest(value):
+    """Canonical JSON SHA-256; identical to experiments.gates.digest (tested)."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                                    allow_nan=False).encode()).hexdigest()
+
+
+def calibration_status(config, certificate=None):
+    """'frozen' only when a gates identity-freeze certificate verifies for THIS config.
+
+    A config's own 'calibration' field is self-declared and never certifies anything.
+    ``certificate`` is ``{'payload': <gates identity payload: version, config, dev, eval,
+    real_test_set>, 'freeze': <gates identity freeze record>}``; the freeze hash must match
+    the payload and the payload's config must normalise to exactly the running config.
+    """
+    if not isinstance(certificate, dict):
+        return 'provisional'
+    payload, freeze = certificate.get('payload'), certificate.get('freeze')
+    if not isinstance(payload, dict) or not isinstance(freeze, dict):
+        return 'provisional'
+    try:
+        same = (freeze.get('config_sha256') == _digest(payload)
+                and config_with(payload.get('config')) == config_with(config))
+    except (TypeError, ValueError):
+        return 'provisional'
+    return 'frozen' if same else 'provisional'
 
 
 @dataclass(frozen=True)
@@ -77,6 +124,7 @@ class Observation:
     pixel_xy: np.ndarray | None = None
     timing_uncertainty_s: float = 0.
     mask_bbox: tuple[float, float, float, float] | None = None
+    silhouette: np.ndarray | None = None  # coarse bool mask on the SILHOUETTE_SIDE grid
 
 
 @dataclass(frozen=True)
@@ -88,7 +136,7 @@ class Candidate:
 
 def _owned(obs):
     arrays = {}
-    for key in ('patch', 'colour', 'xy', 'descriptors', 'pixel_xy'):
+    for key in ('patch', 'colour', 'xy', 'descriptors', 'pixel_xy', 'silhouette'):
         a = getattr(obs, key)
         if a is not None:
             a = np.array(a, copy=True)
@@ -108,6 +156,35 @@ def colour_similarity(a, b):
     if a is None or b is None or a.sum() <= 0 or b.sum() <= 0:
         return None
     return float(np.sqrt((a / a.sum()) * (b / b.sum())).sum())
+
+
+def silhouette(mask):
+    """Area-resampled bool mask whose longer side is at most SILHOUETTE_SIDE cells."""
+    mask = np.asarray(mask, bool)
+    h, w = mask.shape
+    scale = min(1., SILHOUETTE_SIDE / max(h, w))
+    if scale == 1:
+        return mask.copy()
+    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    return cv2.resize(mask.astype(np.float32), size, interpolation=cv2.INTER_AREA) >= .5
+
+
+def depth_statistics(mask, depth, valid=None, config=None):
+    """Median and interquartile range (m) of valid depth inside the eroded mask interior.
+
+    Depth is already registered to the mask's camera. Too few samples is no evidence.
+    """
+    cfg = config_with(config)
+    interior = labels.distance_to_non_object(np.asarray(mask, bool).astype(np.uint8)) > cfg['contact_band_px']
+    depth = np.asarray(depth)
+    inside = labels.resize_nearest(interior, (depth.shape[1], depth.shape[0]))
+    good = inside & np.isfinite(depth) & (depth > 0)
+    if valid is not None:
+        good &= np.asarray(valid, bool)
+    samples = depth[good]
+    if len(samples) < cfg['depth_min_samples']:
+        return None, None
+    return float(np.median(samples)), float(np.percentile(samples, 75) - np.percentile(samples, 25))
 
 
 def extract_observation(frame_id, t, rgb, mask, patch=None, *, depth=None, valid=None,
@@ -134,21 +211,68 @@ def extract_observation(frame_id, t, rgb, mask, patch=None, *, depth=None, valid
     yy, xx = np.where(mask)
     lo = np.array([xx.min(), yy.min()]) if len(xx) else np.zeros(2)
     span = np.array([np.ptp(xx) + 1, np.ptp(yy) + 1]) if len(xx) else np.ones(2)
-    z, spread = None, None
-    if depth is not None:
-        depth = np.asarray(depth)
-        inside = labels.resize_nearest(interior, (depth.shape[1], depth.shape[0]))
-        good = inside & np.isfinite(depth) & (depth > 0)
-        if valid is not None:
-            good &= np.asarray(valid, bool)
-        samples = depth[good]
-        if len(samples) >= cfg['depth_min_samples']:
-            z = float(np.median(samples))
-            spread = float(np.percentile(samples, 75) - np.percentile(samples, 25))
+    z, spread = depth_statistics(mask, depth, valid, cfg) if depth is not None else (None, None)
     return Observation(int(frame_id), float(t), float(mask.mean()), patch, hist,
                        (xy - lo) / span, desc, z, spread, float(quality) if quality is not None else None,
                        None, (w, h), xy, float(timing_uncertainty_s),
-                       (*lo, *(lo + span)) if len(xx) else None)
+                       (*lo, *(lo + span)) if len(xx) else None, silhouette(mask))
+
+
+def continuity(previous, current, config=None):
+    """Frame-to-frame merge guard for propagation while tracking.
+
+    The previous accepted silhouette is aligned by the translation that maximises its
+    overlap with the current one, searched within the pending-association displacement
+    bound. Current pixels farther than ``continuity_band_ratio`` x the previous extent from
+    the aligned silhouette cannot come from in-envelope rotation, scale change or motion of
+    that visible object; above ``continuity_max_novel_fraction`` of the mask the
+    propagation has merged another region. Shrinking (occlusion) and area change of a
+    rotating silhouette are never vetoes. A missing silhouette is no evidence.
+    """
+    cfg = config_with(config)
+    a = previous.silhouette if previous is not None else None
+    b = current.silhouette if current is not None else None
+    if (a is None or b is None or a.shape != b.shape or previous.image_size != current.image_size
+            or not a.any() or not b.any()):
+        return {'measured': False, 'ok': True, 'novel_fraction': None}
+    h, w = a.shape
+    ys, xs = np.nonzero(a)
+    size = np.array([np.ptp(xs) + 1, np.ptp(ys) + 1], float)
+    # Linear cross-correlation (zero padded): overlap[s] = sum_x a(x) b(x + s).
+    shape = (2 * h, 2 * w)
+    overlap = np.rint(np.fft.irfft2(np.conj(np.fft.rfft2(a.astype(float), shape)) *
+                                    np.fft.rfft2(b.astype(float), shape), shape))
+    dy, dx = np.r_[0:h, -h:0][:, None], np.r_[0:w, -w:0][None, :]
+    limit = cfg['pending_max_displacement_ratio'] * size
+    # Ties prefer the smallest motion; the penalty is always below one pixel of overlap.
+    overlap = np.where((np.abs(dx) <= limit[0]) & (np.abs(dy) <= limit[1]),
+                       overlap - 1e-7 * (dx ** 2 + dy ** 2), -np.inf)
+    iy, ix = np.unravel_index(np.argmax(overlap), overlap.shape)
+    sy, sx = int(dy[iy, 0]), int(dx[0, ix])
+    shifted = np.zeros_like(a)
+    shifted[max(sy, 0):h + min(sy, 0), max(sx, 0):w + min(sx, 0)] = \
+        a[max(-sy, 0):h - max(sy, 0), max(-sx, 0):w - max(sx, 0)]
+    band = cfg['continuity_band_ratio'] * size.max()
+    novel = b & (cv2.distanceTransform((~shifted).astype(np.uint8), cv2.DIST_L2, 5) > band)
+    fraction = float(novel.sum() / b.sum())
+    px, py = previous.image_size[0] / w, previous.image_size[1] / h  # pixels per grid cell
+    return {'measured': True, 'ok': fraction <= cfg['continuity_max_novel_fraction'],
+            'novel_fraction': fraction, 'shift_px': [sx * px, sy * py], 'band_px': float(band * max(px, py))}
+
+
+def target_support(obs, shape, config=None):
+    """An accepted observation's extent in image pixels, widened by the continuity band.
+
+    Where the target can be one tracking frame later; None when no silhouette exists.
+    """
+    cfg = config_with(config)
+    if obs is None or obs.silhouette is None or not obs.silhouette.any():
+        return None
+    h, w = shape
+    mask = labels.resize_nearest(obs.silhouette, (w, h))
+    ys, xs = np.nonzero(mask)
+    band = cfg['continuity_band_ratio'] * max(np.ptp(xs) + 1, np.ptp(ys) + 1)
+    return cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_L2, 5) <= band
 
 
 def local_similarity(a, b, config=None, *, return_points=False):
@@ -258,8 +382,14 @@ class IdentityTracker:
         self.events.append({'event': 'memory', 'id': obs.frame_id, 'memory_change': 'negative_add'})
 
     def anchor(self, obs, *, seed=True):
-        if obs.area < self.config['min_visible_fraction']:
-            return self.step([], frame_id=obs.frame_id, ambiguous=True)
+        # A trusted prompt says WHICH object, not that its mask is plausible: the same
+        # depth-spread veto as every tracked frame applies (e.g. a seed grown into the table).
+        spread_veto = obs.depth_spread is not None and obs.depth_spread > self.config['depth_max_spread_m']
+        if obs.area < self.config['min_visible_fraction'] or spread_veto:
+            row = self.step([], frame_id=obs.frame_id, ambiguous=True)
+            if spread_veto:
+                row['scores'].update(reason='depth_veto', depth_veto=True, depth_available=True)
+            return row
         if seed:
             self.seeds = (*self.seeds, _owned(obs))
         else:
@@ -314,16 +444,21 @@ class IdentityTracker:
         if obs.depth_spread is not None and obs.depth_spread > cfg['depth_max_spread_m']:
             depth_veto = True
         median = float(np.median(self.areas)) if self.areas else obs.area
+        # Area stability is NOT an identity veto (rotating silhouettes change area); the
+        # continuity guard catches regions the last accepted silhouette cannot explain.
         area_ok = abs(obs.area / max(median, 1e-12) - 1) <= cfg['area_tolerance']
+        joined = continuity(self.last, obs, cfg) if self.status == 'tracking' else {
+            'measured': False, 'ok': True, 'novel_fraction': None}
         reason = ('depth_veto' if depth_veto else 'minimum_area' if obs.area < cfg['min_visible_fraction'] else
                   'negative_margin' if margin is not None and margin < cfg['negative_margin'] else
                   'insufficient_evidence' if len(available) < cfg['min_modalities'] else
                   'below_low' if accept < cfg['tau_lo'] else
+                  'continuity' if not joined['ok'] else
                   'uncertain_band' if accept < cfg['tau_hi'] or absolute < cfg['tau_hi'] else 'accepted')
         return {'accept': float(accept), 'absolute': float(absolute), 'margin': margin, 'modalities': modalities,
                 'local_feature_count': len(obs.xy), 'local_evidence': local_evidence,
                 'area': obs.area, 'area_median': median, 'area_ok': bool(area_ok), 'depth_veto': bool(depth_veto),
-                'depth_available': obs.depth is not None, 'reason': reason,
+                'continuity': joined, 'depth_available': obs.depth is not None, 'reason': reason,
                 'predicted_iou': obs.quality, 'alternative_box_ratio': obs.box_ratio}
 
     def step(self, candidates, *, frame_id, ambiguous=False):
@@ -373,6 +508,8 @@ class IdentityTracker:
                 self.since_memory += 1
                 if obs.depth is not None:
                     self.last_depth = _owned(obs)
+                # Only accepted, hence continuity-checked, frames enter the median window;
+                # a merged or otherwise failed frame never moves it.
                 self.areas.append(obs.area)
                 novelty = min((1 - (cosine(obs.patch, p.patch) or 0) for p in (*self.seeds, *self.gallery)), default=1.)
                 if (self.since_memory >= self.config['memory_every']
