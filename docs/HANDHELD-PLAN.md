@@ -655,4 +655,21 @@ dimensions and reports together.
   - The setting is off by default and labelled "stabilisation can't be turned off; pending
     E0".
   - The manifest records `stabilization: "uncontrolled (ARKit)"` rather than claiming off.
+- **Segmentation fixes (2026-10-29, measured on 4 Blender dev scenes with real models):**
+  - **Seed prompt:** a box + tap + hand-negative prompt replaces point-only SAM, whose most
+    confident mask was a textured patch (12 % of the target). It now covers ~93 %.
+  - **Pre-seed frames:** an independent reverse session from the seed tracks them.
+  - **Area-stability rule** (±20 %): now gates only gallery admission. A rotating
+    silhouette is not area-invariant.
+  - **Gallery:** validated with box-conditioned quality on visible pixels.
+  - **Unmeasured IoU:** reported as null.
+  - **Hand proposals:** a fresh hand proposal is refined with verified target negatives.
+  - **Standalone E1/E2:** enforce the evaluation freezes and ledger.
+  - **Result:** automatic masked COLMAP registers 75–79/226 frames (was 0–50), with zero
+    switches and zero leakage.
+  - **Open:** retained target area is only 4–6 %. After the first uncertain-band frame
+    (accept 0.76 vs τ_hi 0.78) most frames are rejected for negative margin.
+    Identity-threshold calibration on the development set is still to do.
+  - **Limits:** whole-object extent depends on proposal recall (point fallback when no
+    box is found).
 
