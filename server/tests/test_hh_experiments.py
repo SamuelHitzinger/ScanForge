@@ -493,17 +493,41 @@ def test_full_route_sweep_chooses_retention_subject_to_zero_errors():
         rows = []
         for configuration in ('pass1','pass2'):
             rows.append({'scene':'dev_a','configuration':configuration,
+                         'route_completed':True,
                          'metrics':{'wrong_joins':0},
                          'e2':{'status':'evaluated', 'summary':{'identity_switches':switches,
+                          'distractor_leakage':0., 'occluder_leakage':0.,
                           'false_positive_frames':0, 'totals':{'target_px':100,'retained_px':retention*100}},
                           'transitions':[{'status':'evaluated','reacquired':True,'reacquisition_delay_frames':2}]}})
-        report = {'run_id':str(tau),'kind':'synthetic','split':'dev','scenes':['dev_a'],
+        report = {'run_id':str(tau),'kind':'synthetic','split':'dev','scenes':['dev_a'], 'complete':True,
                   'identity_config_sha256':gates.digest(cfg),'results':rows}
         candidates.append({'config':cfg,'report':report})
     r = e2.calibrate_reports(candidates, dev_scenes=['dev_a'], run_id='sweep')
     assert r['selected_config']['tau_hi'] == .8
     assert r['retained'] == .8
     assert r['calibration_method'] == 'full_route_reruns'
+
+
+@pytest.mark.parametrize('failure', ['unfinished_report', 'failed_route', 'distractor_leak', 'occluder_leak', 'missing_leakage'])
+def test_full_route_calibration_cannot_freeze_incomplete_or_leaking_candidate(failure):
+    gates, _, e2, _, _ = experiments()
+    from scanforge_server.handheld.identity import config_with
+    cfg = config_with()
+    rows = [{'scene':'dev_a', 'configuration':c, 'route_completed':True,
+             'metrics':{'wrong_joins':0},
+             'e2':{'status':'evaluated', 'summary':{'identity_switches':0,
+                    'false_positive_frames':0, 'distractor_leakage':0., 'occluder_leakage':0.,
+                    'totals':{'target_px':100, 'retained_px':90}},
+                    'transitions':[{'status':'evaluated','reacquired':True,'reacquisition_delay_frames':2}]}}
+            for c in ('pass1','pass2')]
+    report = {'run_id':'bad', 'kind':'synthetic', 'split':'dev', 'scenes':['dev_a'],
+              'complete':True, 'identity_config_sha256':gates.digest(cfg), 'results':rows}
+    if failure == 'unfinished_report': report['complete'] = False
+    elif failure == 'failed_route': rows[1]['route_completed'] = False
+    elif failure == 'missing_leakage': del rows[1]['e2']['summary']['occluder_leakage']
+    else: rows[1]['e2']['summary']['distractor_leakage' if failure == 'distractor_leak' else 'occluder_leakage'] = .006
+    with pytest.raises(ValueError, match='No configuration'):
+        e2.calibrate_reports([{'config':cfg, 'report':report}], dev_scenes=['dev_a'], run_id='bad-sweep')
 
 
 def test_quick_limits_backend_runtime_and_records_options():
@@ -542,12 +566,13 @@ def test_calibration_driver_releases_old_full_reports(tmp_path, monkeypatch):
         if len(references) >= 2:
             assert references[-2]() is None, 'Prior full reports must be released during the sweep'
         config = config_with(identity_config)
-        rows = [{'scene':'dev_a','configuration':c,'metrics':{'wrong_joins':0},
+        rows = [{'scene':'dev_a','configuration':c,'route_completed':True,'metrics':{'wrong_joins':0},
                  'e2':{'status':'evaluated','summary':{'identity_switches':0,'false_positive_frames':0,
+                    'distractor_leakage':0.,'occluder_leakage':0.,
                     'totals':{'target_px':100,'retained_px':90}},
                     'transitions':[{'status':'evaluated','reacquired':True,'reacquisition_delay_frames':1}]}}
                 for c in ('pass1','pass2')]
-        report = Report(run_id=str(len(references)), split='dev',kind='synthetic',scenes=['dev_a'],
+        report = Report(run_id=str(len(references)), split='dev',kind='synthetic',scenes=['dev_a'],complete=True,
                         identity_config_sha256=gates.digest(config),results=rows)
         references.append(weakref.ref(report))
         return report
