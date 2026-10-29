@@ -732,4 +732,15 @@ dimensions and reports together.
   - A reported-only "simulated user review" configuration adds one positive tap per
     `needs_review` request. It is labelled as such and excluded from the automatic gates and
     from calibration.
+- **Protocol v4 (user's choice "Restart as v4"):** identity calibration judges only what
+  identity causes.
+  - **Wrong joins:** counted only beyond the same scene's oracle-mask control.
+  - **Unknown wrong-join verdicts** (E1 inconclusive): reported, not blocking.
+  - **Deliberately ambiguous clips:** an explicit pose refusal counts as correct abstention.
+    An identity switch or leakage there still blocks.
+  - **Unchanged:** E1 wrong-join and accuracy gates at the held-out evaluation are exactly as
+    frozen.
+  - **Why:** under v3, even perfect-mask controls produced unknown verdicts on 5 scenes, a
+    1.0–1.09 mm "wrong join" on regrip, and a correct refusal on co_motion, so no identity
+    could ever freeze.
 
