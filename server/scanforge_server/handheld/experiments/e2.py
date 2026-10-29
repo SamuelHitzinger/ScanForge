@@ -104,66 +104,118 @@ def _basic_reasons(r):
                                        ('no re-acquisition', not r['reacquired_share'] > 0)) if bad]
 
 
-def _select(candidates, *, scenes, run_id, method):
+SCORE_PROBE_OBJECTIVE = ('Zero identity switches, wrong joins and absent-target false positives; '
+                         'maximize retained area, then reacquisition share, then minimize delay.')
+# Protocol v3 (plan §6, §13): eligibility is identity safety in EVERY development clip; the
+# frozen retention/transition floors are evaluation gates and only RANK eligible candidates.
+ELIGIBILITY = ('Zero identity switches, zero wrong joins and zero absent-target false positives in every '
+               'development clip; pixel leakage within the frozen limits in every clip; every declared route '
+               'complete and evaluated; some retained target and some re-acquisition (abstaining everywhere is '
+               'a failure).')
+RANKING = ('1. most development clips meeting the frozen retention AND transition floors (every pass and '
+           'backend of the clip), so pooled retention cannot hide an abstaining clip; 2. pooled '
+           'pixel-weighted retention; 3. re-acquisition share under the frozen floor; 4. lower mean '
+           're-acquisition delay; 5. config hash.')
+FLOOR_GATES = ('clutter_retention', 'clutter_transitions')
+
+
+def _select(candidates, *, scenes, run_id, method, objective=SCORE_PROBE_OBJECTIVE):
     eligible = [r for r in candidates if r['eligible']]
     if not eligible:
         reasons = Counter(reason for r in candidates for reason in r['rejection_reasons'])
         raise NoEligibleConfiguration(f'No configuration is eligible under the declared constraints '
                                       f'({len(candidates)} tried); rejections: {dict(sorted(reasons.items()))}',
                                       candidates)
-    # Lexicographic, declared before evaluation: retention first, recovery share second,
-    # lower recovery delay third; deterministic config hash breaks ties.
-    selected = min(eligible, key=lambda r: (-r['retained'], -r['reacquired_share'],
-                                          r.get('mean_reacquisition_delay_frames', 0), digest(r['config'])))
-    return {'run_id': run_id, 'split': 'dev', 'kind': 'synthetic', 'scenes': list(scenes),
-            'calibration_method': method, 'selected_config': selected['config'],
-            'false_acceptances': selected['false_acceptances'], 'retained': selected['retained'],
-            'reacquired_share': selected['reacquired_share'], 'candidates': candidates,
-            'candidates_tried': len(candidates), 'candidates_eligible': len(eligible),
-            'objective': 'Zero identity switches, wrong joins and absent-target false positives; '
-                         'maximize retained area, then reacquisition share, then minimize delay.'}
+    # Lexicographic, declared before evaluation: clips meeting the frozen floors first (full
+    # route reruns only; score probes have none), then retention, recovery share, lower
+    # recovery delay; deterministic config hash breaks ties.
+    selected = min(eligible, key=lambda r: (-r.get('clips_meeting_floors', 0), -r['retained'],
+                                          -r['reacquired_share'], r.get('mean_reacquisition_delay_frames', 0),
+                                          digest(r['config'])))
+    out = {'run_id': run_id, 'split': 'dev', 'kind': 'synthetic', 'scenes': list(scenes),
+           'calibration_method': method, 'selected_config': selected['config'],
+           'false_acceptances': selected['false_acceptances'], 'retained': selected['retained'],
+           'reacquired_share': selected['reacquired_share'], 'candidates': candidates,
+           'candidates_tried': len(candidates), 'candidates_eligible': len(eligible), 'objective': objective}
+    if 'clips_meeting_floors' in selected:
+        out.update(clips_meeting_floors=selected['clips_meeting_floors'], clips_total=selected.get('clips_total'))
+    return out
+
+
+def _clip_row(row, gates_cfg, limits):
+    """Per pass/backend evidence of one clip: eligibility reasons, floor verdicts, numbers."""
+    from . import gates
+    e2, metrics = row.get('e2') or {}, row.get('metrics') or {}
+    floors = gates.evaluate(metrics, gates_cfg)
+    entry = {'configuration': row.get('configuration'), 'backend': row.get('backend'),
+             'status': row.get('status'), 'route_completed': row.get('route_completed'),
+             'floors': {g: {k: floors[g][k] for k in ('status', 'value', 'limit', 'reason')} for g in FLOOR_GATES},
+             'floors_met': all(floors[g]['status'] == 'passed' for g in FLOOR_GATES)}
+    reasons, usable = [], None
+    if row.get('backend_status') == 'environment blocked':
+        reasons.append('backend environment blocked')
+    elif row.get('route_completed') is not True:
+        reasons.append('route incomplete')
+    elif e2.get('status') != 'evaluated' or 'frames' not in e2:
+        reasons.append('E2 not evaluated')
+    elif metrics.get('wrong_joins') is None:
+        reasons.append('wrong joins unknown')
+    else:
+        s = e2['summary']
+        for name, limit in limits.items():
+            if s.get(name) is None or not np.isfinite(s[name]):
+                reasons.append(f'{name} unmeasured')
+            elif s[name] > limit:
+                reasons.append(f'{name} over limit')
+        usable = (s, metrics['wrong_joins'])
+        entry.update(identity_switches=s['identity_switches'], absent_false_positive_frames=s['false_positive_frames'],
+                     wrong_joins=metrics['wrong_joins'], retained=s['retained'],
+                     **{name: s.get(name) for name in limits})
+        for name, count in (('identity switch', s['identity_switches']), ('wrong join', metrics['wrong_joins']),
+                            ('absent-target false positive', s['false_positive_frames'])):
+            if count:
+                entry.setdefault('false_acceptance', []).append(name)
+    entry['rejection_reasons'] = reasons
+    return entry, usable
 
 
 def _rerun(report, gates_cfg, *, backends, limits, floor):
-    """Evidence and rejection reasons of one full-route development rerun.
+    """Evidence, rejection reasons and per-clip report of one full-route development rerun.
 
     Every declared backend x pass1/pass2 x development clip needs its own complete,
-    evaluated row; each clip must pass the frozen retention and transition floors.
+    evaluated row. Eligibility (plan §6, protocol v3) is identity safety in every clip; the
+    frozen retention/transition floors are evaluation gates, so here they only decide the
+    candidate's rank (clips meeting both floors in every pass and backend), never eligibility.
     """
-    from . import gates
-    reasons, usable, index = set(), [], {}
+    reasons, usable, index, clips = set(), [], {}, []
     if report.get('complete') is not True:
         reasons.add('report incomplete')
     for row in report.get('results', []):
         index.setdefault((row.get('scene'), row.get('configuration'), row.get('backend')), []).append(row)
-    for key in itertools.product(gates_cfg['dev'], ROUTE_CONFIGURATIONS, backends):
-        found = index.get(key, [])
-        if len(found) != 1:
-            reasons.add('missing or duplicated clip evidence')
-            continue
-        row = found[0]
-        e2, metrics = row.get('e2') or {}, row.get('metrics') or {}
-        if row.get('backend_status') == 'environment blocked':
-            reasons.add('backend environment blocked')
-        elif row.get('route_completed') is not True:
-            reasons.add('route incomplete')
-        elif e2.get('status') != 'evaluated' or 'frames' not in e2:
-            reasons.add('E2 not evaluated')
-        elif metrics.get('wrong_joins') is None:
-            reasons.add('wrong joins unknown')
-        else:
-            s = e2['summary']
-            for name, limit in limits.items():
-                if s.get(name) is None or not np.isfinite(s[name]):
-                    reasons.add(f'{name} unmeasured')
-                elif s[name] > limit:
-                    reasons.add(f'{name} over limit')
-            rows = gates.evaluate(metrics, gates_cfg)
-            reasons.update(f'{gate} below frozen floor' for gate in ('clutter_retention', 'clutter_transitions')
-                           if rows[gate]['status'] != 'passed')
-            # Recomputed under the frozen floor, whatever floor the run itself recorded.
-            usable.append((s, metrics['wrong_joins'], _transitions(
-                e2['frames'], [t['event'] for t in e2.get('transitions', [])], retained_floor=floor)))
+    for scene in gates_cfg['dev']:
+        clip = {'scene': scene, 'rows': [], 'rejection_reasons': []}
+        for configuration, backend in itertools.product(ROUTE_CONFIGURATIONS, backends):
+            found = index.get((scene, configuration, backend), [])
+            if len(found) != 1:
+                clip['rejection_reasons'].append('missing or duplicated clip evidence')
+                clip['rows'].append({'configuration': configuration, 'backend': backend, 'floors_met': False,
+                                     'rejection_reasons': ['missing or duplicated clip evidence']})
+                continue
+            entry, evidence = _clip_row(found[0], gates_cfg, limits)
+            clip['rows'].append(entry)
+            clip['rejection_reasons'].extend(entry['rejection_reasons'])
+            if evidence is not None:
+                s, wrong = evidence
+                # Recomputed under the frozen floor, whatever floor the run itself recorded.
+                usable.append((s, wrong, _transitions(
+                    found[0]['e2']['frames'], [t['event'] for t in found[0]['e2'].get('transitions', [])],
+                    retained_floor=floor)))
+        clip['rejection_reasons'] = sorted(set(clip['rejection_reasons']))
+        clip['false_acceptance'] = sorted({x for r in clip['rows'] for x in r.get('false_acceptance', [])})
+        clip['floors_met'] = all(r['floors_met'] for r in clip['rows'])
+        clip['eligible'] = not clip['rejection_reasons'] and not clip['false_acceptance']
+        reasons.update(clip['rejection_reasons'])
+        clips.append(clip)
     summaries = [s for s, _, _ in usable]
     total = sum(s['totals']['target_px'] for s in summaries)
     transitions = [t for _, _, ts in usable for t in ts if t['status'] == 'evaluated']
@@ -172,7 +224,9 @@ def _rerun(report, gates_cfg, *, backends, limits, floor):
                                    + sum(w for _, w, _ in usable),
               'retained': sum(s['totals']['retained_px'] for s in summaries)/total if total else 0.,
               'reacquired_share': len(recovered)/len(transitions) if transitions else 0.,
-              'mean_reacquisition_delay_frames': float(np.mean([t['reacquisition_delay_frames'] for t in recovered])) if recovered else 0.}
+              'mean_reacquisition_delay_frames': float(np.mean([t['reacquisition_delay_frames'] for t in recovered])) if recovered else 0.,
+              'clips_meeting_floors': sum(c['floors_met'] for c in clips), 'clips_total': len(clips),
+              'clips': clips}
     reasons.update(_basic_reasons(result))
     return result, sorted(reasons)
 
@@ -186,13 +240,17 @@ def calibrate_reports(runs, *, gates_cfg, run_id, backends):
     blocked backend, a route failure or a missing clip is insufficient evidence and cannot
     win. Oracle is diagnostic only.
 
-    Constraints come from the frozen gates, never the caller: pixel leakage limits and the
-    retention/transition floors in EVERY clip, so pooled retention cannot hide an
-    abstaining clip. Candidates must be measured under those gates (or be the run that
-    froze them); re-acquisition is recomputed under the frozen floor, so they compare.
-    Reruns of one effective config are all reported: any rejected rerun disqualifies the
-    config and its worst rerun ranks it, so a clean rerun cannot be cherry-picked.
-    Rejected candidates stay in the report with their reasons.
+    Constraints come from the frozen gates, never the caller (protocol v3, plan §6):
+    eligibility is zero identity switches, wrong joins and absent-target false positives
+    and pixel leakage within the frozen limits in EVERY clip, on complete routes. The
+    frozen retention/transition floors stay evaluation gates: they rank eligible candidates
+    by the NUMBER of clips meeting both floors first, so pooled retention cannot hide an
+    abstaining clip, but a single hard clip can no longer block every freeze. Candidates
+    must be measured under those gates (or be the run that froze them); re-acquisition is
+    recomputed under the frozen floor, so they compare. Reruns of one effective config are
+    all reported: any rejected rerun disqualifies the config and its worst rerun ranks it,
+    so a clean rerun cannot be cherry-picked. Every candidate stays in the report with its
+    per-clip floor verdicts and rejection reasons.
     """
     from . import gates
     freeze = gates_cfg.get('freeze')
@@ -228,17 +286,30 @@ def calibrate_reports(runs, *, gates_cfg, run_id, backends):
         group['reruns'].append({'run_id': report['run_id'], 'report_sha256': digest(report), **result,
                                 'eligible': not reasons, 'rejection_reasons': reasons})
     candidates = [{**group, 'false_acceptances': sum(r['false_acceptances'] for r in group['reruns']),
+                   'clips_meeting_floors': min(r['clips_meeting_floors'] for r in group['reruns']),
+                   'clips_total': len(dev_scenes),
                    'retained': min(r['retained'] for r in group['reruns']),
                    'reacquired_share': min(r['reacquired_share'] for r in group['reruns']),
                    'mean_reacquisition_delay_frames': max(r['mean_reacquisition_delay_frames'] for r in group['reruns']),
                    'eligible': all(r['eligible'] for r in group['reruns']),
                    'rejection_reasons': sorted({x for r in group['reruns'] for x in r['rejection_reasons']})}
                   for group in groups.values()]
-    selected = _select(candidates, scenes=dev_scenes, run_id=run_id, method='full_route_reruns')
-    selected.update(selection_policy=gates.SELECTION_POLICY, gates_sha256=freeze['config_sha256'],
-                    pixel_leakage_limits=limits, retained_floor=floor, source_digest=source, backends=backends,
+    try:
+        selected = _select(candidates, scenes=dev_scenes, run_id=run_id, method='full_route_reruns',
+                           objective=f'Eligible: {ELIGIBILITY} Ranked: {RANKING}')
+    except NoEligibleConfiguration as exc:
+        exc.policy = {'selection_policy': gates.SELECTION_POLICY, 'eligibility': ELIGIBILITY, 'ranking': RANKING}
+        raise
+    selected.update(selection_policy=gates.SELECTION_POLICY, eligibility=ELIGIBILITY, ranking=RANKING,
+                    floors_role='evaluation gates frozen with the gates; they rank eligible candidates and '
+                                'decide the evaluation gates, never calibration eligibility',
+                    gates_sha256=freeze['config_sha256'],
+                    pixel_leakage_limits=limits, retained_floor=floor,
+                    transition_floor=gates_cfg['thresholds']['clutter']['transition_registration_floor'],
+                    source_digest=source, backends=backends,
                     rerun_policy='Every rerun of an effective config counts: any rejected rerun disqualifies '
-                                 'it; ranking uses its worst retention, re-acquisition and delay.')
+                                 'it; ranking uses its fewest clips meeting the floors and its worst retention, '
+                                 're-acquisition and delay.')
     return selected
 
 

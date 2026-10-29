@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import json
 import math
 from pathlib import Path
@@ -58,6 +59,18 @@ def _literals(path, names):
 HH = Path(__file__).resolve().parents[1] / "scanforge_server" / "handheld"
 globals().update(_literals(HH / "synthetic.py", ("SCENARIOS", "AMBIGUOUS", "EVENTS")))
 R_CAM_FROM_DEVICE = _literals(HH / "bundle.py", ("R_CAM_FROM_DEVICE",))["R_CAM_FROM_DEVICE"]
+
+
+def _standalone(path, name):
+    """Load a stdlib-only server module by path (Blender has no server packages)."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# Protocol v3 calibration/evaluation split, shared with the benchmark's recompute path.
+FRAME_SPLIT = _standalone(HH / "evaluation_frames.py", "scanforge_evaluation_frames")
 
 
 def transform(t=(0, 0, 0), rx=0, ry=0, rz=0):
@@ -110,14 +123,14 @@ def schedule(scenario, frames):
         last = max(first, start + int(math.floor(b*(frames-start-1))))
         events.append({"name": name, "frames": [first, last],
                        "observability": "ambiguous" if scenario in AMBIGUOUS else "connectable"})
-    boundary = min((e["frames"][0] for e in events), default=start+max(2, (frames-start)//4))
-    available = list(range(start, boundary)) or list(range(start))
-    calibration = sorted(set(available[round(i)] for i in np.linspace(0, len(available)-1, min(5, len(available)))))
+    # Whole scan without transitions, strictly pre-event with them (evaluation_frames.py).
+    split = FRAME_SPLIT.split(range(start, frames), events, pre_scan_ids=range(start))
+    calibration = split["calibration_frames"]
     for e in events:
         e["calibration_frames"] = calibration.copy()
     return {"u": us.tolist(), "scan_start": start, "settle": settle,
-            "calibration_frames": calibration, "eval_frames": [i for i in range(start, frames) if i not in calibration],
-            "events": events,
+            "calibration_frames": calibration, "eval_frames": split["eval_frames"],
+            "calibration_rule": FRAME_SPLIT.RULE, "events": events,
             "phases": [{"name": name, "t0": 1000+(a-.5)/30, "t1": 1000+(b-.5)/30}
                        for name, a, b in [("settle", 0, settle), ("upright", settle, start), ("scan", start, frames)]]}
 

@@ -792,9 +792,9 @@ def test_full_route_sweep_chooses_retention_subject_to_zero_errors(tmp_path):
     ('unfinished_report', 'report incomplete'), ('failed_route', 'route incomplete'),
     ('distractor_leak', 'distractor_leakage over limit'), ('occluder_leak', 'occluder_leakage over limit'),
     ('missing_leakage', 'occluder_leakage unmeasured'), ('blocked_backend', 'backend environment blocked'),
-    ('missing_clip', 'missing or duplicated clip evidence'),
-    ('retention_floor', 'clutter_retention below frozen floor'),
-    ('transition_floor', 'clutter_transitions below frozen floor')])
+    ('missing_clip', 'missing or duplicated clip evidence'), ('unknown_joins', 'wrong joins unknown'),
+    ('wrong_join', 'false acceptance'), ('absent_false_positive', 'false acceptance'),
+    ('switch', 'false acceptance')])
 def test_full_route_calibration_cannot_freeze_incomplete_or_leaking_candidate(tmp_path, failure, reason):
     _, _, e2, _, _ = experiments()
     gates_cfg = frozen_gates(tmp_path)
@@ -808,12 +808,82 @@ def test_full_route_calibration_cannot_freeze_incomplete_or_leaking_candidate(tm
     elif failure == 'blocked_backend': rows[1] = {**rows[1], 'status': 'not evaluated', 'e2': None,
                                                   'backend_status': 'environment blocked', 'metrics': {}}
     elif failure == 'missing_clip': del rows[1]
-    elif failure == 'retention_floor': rows[1] = clip('dev_a', 'pass1', 'colmap_masked', post=.55)
-    else: rows[1]['metrics']['transition_registration'] = .1
+    elif failure == 'unknown_joins': rows[1]['metrics']['wrong_joins'] = None  # unknown is not zero
+    elif failure == 'wrong_join': rows[1]['metrics']['wrong_joins'] = 1
+    elif failure == 'absent_false_positive': rows[1]['e2']['summary']['false_positive_frames'] = 1
+    else: rows[1]['e2']['summary']['identity_switches'] = 1
     with pytest.raises(e2.NoEligibleConfiguration, match='No configuration') as error:
         calibrate(gates_cfg, ({}, report))
     assert reason in str(error.value)
-    assert error.value.candidates[0]['rejection_reasons'] == [reason]
+    candidate = error.value.candidates[0]
+    assert candidate['rejection_reasons'] == [reason]
+    # The per-clip report names the clip; the other clip stays clean.
+    clips = {c['scene']: c for c in candidate['reruns'][0]['clips']}
+    if failure != 'unfinished_report':
+        assert not clips['dev_a']['eligible'] and clips['dev_b']['eligible']
+    if failure in ('wrong_join', 'absent_false_positive', 'switch'):
+        named = {'wrong_join': 'wrong join', 'absent_false_positive': 'absent-target false positive',
+                 'switch': 'identity switch'}[failure]
+        assert clips['dev_a']['false_acceptance'] == [named]
+
+
+@pytest.mark.parametrize('failure', ['retention_floor', 'transition_floor'])
+def test_frozen_floors_rank_but_never_block_the_identity_freeze(tmp_path, failure):
+    # Plan §6: the floors are evaluation gates. One hard development clip below a floor must
+    # not make every candidate ineligible (the held-out set could then never be evaluated).
+    gates, _, _, _, _ = experiments()
+    gates_cfg = frozen_gates(tmp_path)
+    report = route_report(gates_cfg, {'tau_hi': .7})
+    rows = report['results']
+    if failure == 'retention_floor':
+        rows[1] = clip('dev_a', 'pass1', 'colmap_masked', post=.55)
+    else:
+        rows[1]['metrics']['transition_registration'] = .1
+    r = calibrate(gates_cfg, ({'tau_hi': .7}, report))
+    assert r['selected_config']['tau_hi'] == .7 and r['selection_policy'] == 'e2-full-route-v3'
+    assert r['clips_meeting_floors'] == 1 and r['clips_total'] == 2
+    candidate = r['candidates'][0]
+    assert candidate['eligible'] and candidate['rejection_reasons'] == []
+    clips = {c['scene']: c for c in candidate['reruns'][0]['clips']}
+    assert clips['dev_a']['floors_met'] is False and clips['dev_b']['floors_met'] is True
+    gate = 'clutter_retention' if failure == 'retention_floor' else 'clutter_transitions'
+    failed = [row for row in clips['dev_a']['rows'] if not row['floors_met']]
+    assert [(row['configuration'], row['backend']) for row in failed] == [('pass1', 'colmap_masked')]
+    assert failed[0]['floors'][gate]['status'] == 'failed'
+    # The floors still decide the evaluation gates exactly as frozen, and the freeze goes through.
+    assert gates.evaluate(rows[1]['metrics'], gates_cfg)[gate]['status'] == 'failed'
+    frozen = gates.freeze_identity(r, tmp_path/'gates.json')
+    assert frozen['identity']['config']['tau_hi'] == .7
+    assert frozen['thresholds'] == gates_cfg['thresholds']
+
+
+def test_ranking_counts_clips_meeting_floors_before_pooled_retention(tmp_path):
+    gates_cfg = frozen_gates(tmp_path)
+    # A: higher pooled retention, one clip below the transition floor.
+    a = route_report(gates_cfg, {'tau_hi': .7}, run_id='a', post=1.)
+    for row in a['results']:
+        if row['scene'] == 'dev_b':
+            row['metrics']['transition_registration'] = .5
+    # B: lower pooled retention, both clips meet both floors.
+    b = route_report(gates_cfg, {'tau_hi': .8}, run_id='b', post=.85)
+    # C: meets the floors in both clips too, with lower retention than B: B outranks it.
+    c = route_report(gates_cfg, {'tau_hi': .75}, run_id='c', post=.8)
+    r = calibrate(gates_cfg, ({'tau_hi': .7}, a), ({'tau_hi': .8}, b), ({'tau_hi': .75}, c))
+    by = {x['config']['tau_hi']: x for x in r['candidates']}
+    assert all(x['eligible'] for x in by.values())
+    assert by[.7]['clips_meeting_floors'] == 1 and by[.7]['retained'] == 1.
+    assert by[.8]['clips_meeting_floors'] == 2 and by[.75]['clips_meeting_floors'] == 2
+    assert by[.8]['retained'] > by[.75]['retained']
+    assert r['selected_config']['tau_hi'] == .8 and r['clips_meeting_floors'] == 2
+    # No candidate meets the floors in any clip: retention decides among the eligible ones.
+    low = route_report(gates_cfg, {'tau_hi': .7}, run_id='x', post=.85)
+    high = route_report(gates_cfg, {'tau_hi': .8}, run_id='y', post=.9)
+    for report in (low, high):
+        for row in report['results']:
+            row['metrics']['transition_registration'] = .5
+    r2 = calibrate(gates_cfg, ({'tau_hi': .7}, low), ({'tau_hi': .8}, high))
+    assert r2['clips_meeting_floors'] == 0 and r2['candidates_eligible'] == 2
+    assert r2['selected_config']['tau_hi'] == .8
 
 
 def test_environment_blocked_backend_is_missing_evidence_not_a_smaller_test(tmp_path):
@@ -830,7 +900,9 @@ def test_environment_blocked_backend_is_missing_evidence_not_a_smaller_test(tmp_
 
 
 def test_selection_applies_the_frozen_floors_in_every_clip(tmp_path):
-    # Pooled retention must not hide one collapsed clip that already fails its frozen gate.
+    # The original review case: pooled retention must not hide one collapsed clip that
+    # already fails its frozen gate. Since protocol v3 the collapsed candidate stays
+    # eligible (identity-safe) but ranks below one meeting the floors in more clips.
     gates_cfg = frozen_gates(tmp_path)
     collapsed = route_report(gates_cfg, {'tau_hi': .7}, run_id='a', post=1.)
     collapsed['results'][0] = clip('dev_a', 'pass1', 'bundlesdf', post=0.)
@@ -839,7 +911,9 @@ def test_selection_applies_the_frozen_floors_in_every_clip(tmp_path):
     a = next(c for c in r['candidates'] if c['config']['tau_hi'] == .7)
     assert a['retained'] > r['retained'] == .9  # A pools higher but fails a clip.
     assert r['selected_config']['tau_hi'] == .8
-    assert 'clutter_retention below frozen floor' in a['rejection_reasons']
+    assert a['eligible'] and a['clips_meeting_floors'] == 1 and r['clips_meeting_floors'] == 2
+    dev_a = next(c for c in a['reruns'][0]['clips'] if c['scene'] == 'dev_a')
+    assert dev_a['floors_met'] is False and dev_a['eligible'] is True
 
 
 def test_every_rerun_of_a_config_counts_so_a_clean_one_cannot_be_cherry_picked(tmp_path):

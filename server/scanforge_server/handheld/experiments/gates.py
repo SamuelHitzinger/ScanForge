@@ -27,8 +27,9 @@ from ..provenance import atomic_json
 
 DEFAULT_PATH = Path(__file__).with_name('gates.json')
 # Calibration reports from any other selection rule (e.g. before leakage, floor, backend
-# and rerun checks existed) cannot be frozen.
-SELECTION_POLICY = 'e2-full-route-v2'
+# and rerun checks existed) cannot be frozen. v3: identity safety in every clip decides
+# eligibility; the frozen retention/transition floors rank (clips meeting them first).
+SELECTION_POLICY = 'e2-full-route-v3'
 # Identity-calibration constraints frozen WITH the gates, i.e. declared before the reruns.
 # Older stored configs without the block take these documented defaults at use time;
 # freeze_gates writes them explicitly so a frozen config never depends on code defaults.
