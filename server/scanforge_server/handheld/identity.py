@@ -373,6 +373,50 @@ def exemplar_target_points(candidate, exemplars, config=None):
     return best
 
 
+def gallery_corroboration(current, previous, exemplars, config=None):
+    """Whole-object evidence replacing ONLY a disagreeing candidate-box head; never identity.
+
+    ``Models.memory_quality`` calls this only after the extent-blind point head has
+    reproduced the mask (the merged-mask guard), the mask is one significant region and
+    the alternative-box ratio is measured; those stay mandatory. The box head is the one
+    reproduction that sees the candidate's own extent, so a box prompt that also covers
+    fingers or a neighbour can disagree with a correct whole-object mask (clutter: box IoU
+    0.86-0.90 while the point head reproduces 0.93-0.99). It is replaced by three
+    independent measurements, each of which must be present:
+    - whole-silhouette continuity with ``previous`` (the last TRACKING observation) in BOTH
+      directions: nothing beyond the continuity band is new (no merge) and nothing of the
+      previous silhouette is missing (no occluded or partial mask as a whole-object view);
+    - measured depth: spread within the veto and a median within the same
+      time-dependent motion bound as the identity depth veto;
+    - mutual local geometry with one trusted exemplar (seed or gallery, tracking frames
+      only): ratio-test correspondences verified by fundamental-matrix RANSAC with spread
+      inliers, current->exemplar AND exemplar->current.
+    Missing silhouettes, depth or correspondences block this route (no evidence is never
+    corroboration). The gallery's quality, ratio, area-stability and novelty gates apply after it.
+    """
+    cfg = config_with(config)
+    if current is None or previous is None:
+        return {'ok': False, 'reason': 'missing_observation'}
+    joins = [continuity(a, b, cfg) for a, b in ((previous, current), (current, previous))]
+    if not all(j['measured'] and j['ok'] for j in joins):
+        return {'ok': False, 'reason': 'whole_object_continuity', 'continuity': joins}
+    if current.depth is None or previous.depth is None or current.depth_spread is None:
+        return {'ok': False, 'reason': 'missing_depth'}
+    dt = abs(current.t - previous.t) + current.timing_uncertainty_s + previous.timing_uncertainty_s
+    bound = cfg['depth_slack_m'] + cfg['depth_max_speed_m_s'] * dt
+    bound += cfg['depth_spread_multiplier'] * (current.depth_spread + (previous.depth_spread or 0))
+    if (current.depth_spread > cfg['depth_max_spread_m'] or abs(current.depth - previous.depth) > bound):
+        return {'ok': False, 'reason': 'depth_veto'}
+    for ref in exemplars:
+        ab = local_similarity(current, ref, cfg)
+        if ab['status'] == 'verified':
+            ba = local_similarity(ref, current, cfg)
+            if ba['status'] == 'verified':
+                return {'ok': True, 'reason': 'verified_whole_object', 'reference': ref.frame_id,
+                        'inliers': [ab['inliers'], ba['inliers']], 'continuity': joins}
+    return {'ok': False, 'reason': 'insufficient_local_evidence'}
+
+
 class IdentityTracker:
     def __init__(self, config=None):
         self.config = config_with(config)
@@ -401,6 +445,19 @@ class IdentityTracker:
         self.negatives = self.negatives[-self.config['negative_bank_size']:]
         self.events.append({'event': 'memory', 'id': obs.frame_id, 'memory_change': 'negative_add'})
 
+    def _remember(self, obs):
+        """Add a trusted view; at capacity the OLDEST gallery view leaves (seeds never do).
+
+        Recency is deliberate. Evicting by patch redundancy instead (keep the most diverse
+        views) was measured on the dev scenes (2026-10-29): it kept early views that resemble
+        the look-alike distractor (dev_turntable_hand: the distractor's positive patch
+        similarity rose 0.77 -> 0.82), so the runner-up margin delayed re-acquisition by
+        7 frames (-5.5 pp retained). The newest views are the ones nearest the target's
+        current appearance; gallery novelty already keeps adjacent views apart.
+        """
+        self.gallery.append(_owned(obs))
+        self.gallery = self.gallery[-self.config['gallery_size']:]
+
     def anchor(self, obs, *, seed=True):
         # A trusted prompt says WHICH object, not that its mask is plausible: the same
         # depth-spread veto as every tracked frame applies (e.g. a seed grown into the table).
@@ -413,8 +470,7 @@ class IdentityTracker:
         if seed:
             self.seeds = (*self.seeds, _owned(obs))
         else:
-            self.gallery.append(_owned(obs))
-            self.gallery = self.gallery[-self.config['gallery_size']:]
+            self._remember(obs)
         self.tracklet_id = f't{obs.frame_id}'
         self.status, self.pending, self.pending_count, self.ambiguous = 'tracking', None, 0, False
         self.last, self.last_memory_frame = _owned(obs), obs.frame_id
@@ -481,10 +537,22 @@ class IdentityTracker:
                 'continuity': joined, 'depth_available': obs.depth is not None, 'reason': reason,
                 'predicted_iou': obs.quality, 'alternative_box_ratio': obs.box_ratio}
 
-    def step(self, candidates, *, frame_id, ambiguous=False):
+    def step(self, candidates, *, frame_id, ambiguous=False, measure=None):
+        """One frame's identity decision.
+
+        ``measure(candidate) -> (observation, diagnostics)`` supplies gallery-admission
+        evidence (quality, alternative-box ratio) lazily. It is called only for the
+        candidate that has just CONFIRMED a re-acquisition, and only when the other
+        gallery gates already hold; it never influences the identity decision itself.
+        """
         scored = sorted(((c, self.score(c.observation)) for c in candidates), key=lambda x: -x[1]['accept'])
         was_tracking = self.status == 'tracking'
         self.ambiguous |= ambiguous
+        # The gallery cadence counts sequence frames since the last memory update. An
+        # unassigned interval is elapsed time too, so the first frames of a confirmed
+        # re-acquisition (a new tracklet, by construction far from the last exemplar) are
+        # not held back by frames that were never tracked.
+        self.since_memory += 1
         memory_change = None
         chosen = None
         scores = {'accept': 0., 'absolute': 0., 'margin': None, 'reason': 'no_candidate',
@@ -518,29 +586,55 @@ class IdentityTracker:
             elif accepted:
                 self.status = 'tracking'
             else:
+                obs = chosen.observation
+                # Confirmation counts frames that clear EVERY re-acquisition gate (absolute
+                # threshold, runner-up margin, verified local geometry, association); it needs
+                # confirm_frames of them on ONE candidate followed continuously. A frame of that
+                # same candidate which only misses tau_hi (uncertain band: no negative-margin,
+                # depth, area or modality failure), still beats the runner-up, still has
+                # verified local correspondences with a trusted exemplar and is associated
+                # with the chain's previous frame (time, displacement, appearance and mutual
+                # geometry) neither counts nor contradicts: it pauses the count. Any other
+                # failure, a competing or unassociated candidate, or missing local evidence
+                # resets it. The paused frame stays unassigned and never enters memory.
+                paused = (not was_tracking and self.pending is not None
+                          and scores['reason'] == 'uncertain_band'
+                          and scores['runner_up_margin'] >= self.config['runner_up_margin']
+                          and scores['modalities']['local']['positive'] is not None
+                          and _pending_association(obs, self.pending, self.config))
                 self.status = ('lost' if scores['reason'] in ('no_candidate', 'minimum_area', 'depth_veto', 'negative_margin', 'below_low')
                                else 'uncertain')
-                self.pending, self.pending_count = None, 0
+                if paused:
+                    self.pending = _owned(obs)  # frame-to-frame association continues from here
+                    scores['confirmation'] = 'paused'
+                else:
+                    self.pending, self.pending_count = None, 0
                 self.ambiguous = True
             if accepted:
                 obs = chosen.observation
                 self.last = _owned(obs)
-                self.since_memory += 1
                 if obs.depth is not None:
                     self.last_depth = _owned(obs)
                 # Only accepted, hence continuity-checked, frames enter the median window;
                 # a merged or otherwise failed frame never moves it.
                 self.areas.append(obs.area)
                 novelty = min((1 - (cosine(obs.patch, p.patch) or 0) for p in (*self.seeds, *self.gallery)), default=1.)
-                if (self.since_memory >= self.config['memory_every']
-                        # DAM4SAM's area stability is a gallery-update safeguard,
-                        # not an identity veto: rotating silhouettes change area.
-                        and scores['area_ok'] and obs.quality is not None
+                # DAM4SAM's area stability is a gallery-update safeguard,
+                # not an identity veto: rotating silhouettes change area.
+                eligible = (self.since_memory >= self.config['memory_every'] and scores['area_ok']
+                            and novelty >= self.config['gallery_novelty'])
+                if eligible and not was_tracking and measure is not None and obs.box_ratio is None:
+                    # A confirmed re-acquisition is a tracking frame whose view is, by
+                    # construction, the one the gallery lacks. Its candidate came from a
+                    # proposal, so admission evidence is measured now, with the same rule
+                    # as any tracking frame; nothing is measured for unconfirmed candidates.
+                    obs, admission = measure(chosen)
+                    scores['memory_admission'] = admission
+                    scores.update(predicted_iou=obs.quality, alternative_box_ratio=obs.box_ratio)
+                if (eligible and obs.quality is not None
                         and obs.quality >= self.config['memory_quality'] and obs.box_ratio is not None
-                        and obs.box_ratio < self.config['memory_box_ratio']
-                        and novelty >= self.config['gallery_novelty']):
-                    self.gallery.append(_owned(obs))
-                    self.gallery = self.gallery[-self.config['gallery_size']:]
+                        and obs.box_ratio < self.config['memory_box_ratio']):
+                    self._remember(obs)
                     self.last_memory_frame = frame_id
                     self.since_memory = 0
                     memory_change = 'gallery_add'

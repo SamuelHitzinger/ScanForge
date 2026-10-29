@@ -157,6 +157,51 @@ def seed_model(point_alternatives, box_masks, boxes):
     return model
 
 
+@pytest.mark.parametrize('failure', [None, 'no_matches', 'no_depth', 'depth_jump', 'partial', 'merge', 'point_disagreement'])
+def test_geometry_corroborates_marginal_box_head_without_weakening_mask_guards(failure):
+    from dataclasses import replace
+    from scanforge_server.handheld.identity import Observation, silhouette
+    from scanforge_server.handheld.segment_video import Models
+    shape = (240, 320)
+    target = np.zeros(shape, bool); target[40:200, 60:200] = True
+    mask = target.copy()
+    if failure == 'partial':
+        mask[100:] = False
+    if failure == 'merge':
+        mask[40:200, 200:310] = True
+    patch = np.zeros(shape, bool); patch[70:90, 100:120] = True
+    wide = np.ones(shape, bool)
+    box_head = mask.copy(); box_head[:, 60:95] = False  # < .9 IoU; no identity threshold change
+    rng = np.random.default_rng(7)
+    xyz = rng.uniform([-.8, -.6, 2.], [.8, .6, 4.], (50, 3))
+    desc = rng.normal(size=(50, 128)).astype(np.float32)
+    def obs(fid, m):
+        xy = (xyz[:, :2] + [fid * .01, 0]) / xyz[:, 2:] * 140 + [130, 120]
+        yy, xx = np.where(m)
+        return Observation(fid, fid * .1, m.mean(), np.array([1., 0.]), np.array([1., 0.]),
+                           (xy - [xx.min(), yy.min()]) / [np.ptp(xx) + 1, np.ptp(yy) + 1], desc,
+                           .4, .01, .96, None, (320, 240), xy,
+                           mask_bbox=(xx.min(), yy.min(), xx.max()+1, yy.max()+1), silhouette=silhouette(m))
+    trusted, current = obs(0, target), obs(1, mask)
+    if failure == 'no_matches':
+        current = replace(current, descriptors=None)
+    if failure == 'no_depth':
+        current = replace(current, depth=None, depth_spread=None)
+    if failure == 'depth_jump':
+        current = replace(current, depth=2.)
+    model = Models.__new__(Models); model.config = config_with()
+    def predict(image, **kw):
+        if kw.get('box'):
+            return box_head, .96
+        independent = patch if failure == 'point_disagreement' else mask
+        return patch, .99, [(patch, .99), (independent, .9), (wide, .7)]
+    model.image_mask = predict
+    quality, ratio = model.memory_quality(np.zeros((*shape, 3), np.uint8), mask,
+                                          observation=current, trusted=[trusted], previous=trusted)
+    assert quality == .96
+    assert (ratio is not None) == (failure is None)
+
+
 def rect(rows, cols, shape=(100, 120)):
     mask = np.zeros(shape, bool)
     mask[rows[0]:rows[1], cols[0]:cols[1]] = True
@@ -407,6 +452,38 @@ def test_session_failure_discards_interval_and_restarts_only_after_confirmation(
     for row in report['frames']:
         lab = labels.load(tmp_path / f'hh/mask_work/labels_track/f_{row["id"]:06d}.png')
         assert reconstruction_usable(row) or not (lab == labels.OBJECT).any()
+
+
+def test_confirmed_reacquisition_measures_its_own_mask_for_gallery_admission(tmp_path):
+    # The re-acquired view is the one the gallery lacks (dev exit/re-entry: 27-43 deg past the
+    # last exemplar). Admission evidence is measured for the CONFIRMING candidate's own visible
+    # mask, against the last tracking observation and trusted exemplars only; pending
+    # candidates are never measured.
+    req = fake_job(tmp_path, textured=True)
+    req['identity'].update(memory_every=3, gallery_novelty=0.)
+    class Recording(FakeModels):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.measured = []
+        def memory_quality(self, image, mask, **kwargs):
+            self.measured.append((kwargs['observation'].frame_id, kwargs['previous'].frame_id,
+                                  tuple(o.frame_id for o in kwargs['trusted']), mask.copy()))
+            kwargs['diagnostics'].update(route='box_and_point')
+            return .95, .5
+    models = Recording(fail_frame=1)
+    report = run_masks(tmp_path, req, models)
+    assert [r['identity_status'] for r in report['frames']][1:5] == ['lost', 'reacquire_pending', 'reacquire_pending', 'tracking']
+    frame, previous, trusted, mask = models.measured[0]
+    assert (frame, previous, trusted) == (4, 0, (0,))
+    target = models.mask(np.zeros((320, 400, 3), np.uint8))
+    assert mask.any() and not (mask & ~target).any()
+    assert [m[0] for m in models.measured] == [4, 6]  # confirmation, then the normal cadence
+    assert report['frames'][4]['scores']['memory_admission'] == {'route': 'box_and_point'}
+    events = [json.loads(line) for line in
+              (tmp_path / req['staging'] / 'events.jsonl').read_text(encoding='utf-8').splitlines() if line]
+    adds = [e['id'] for e in events if e.get('event') == 'identity' and e.get('memory_change') == 'gallery_add'
+            and e.get('source') != 'bidirectional_verifier']
+    assert adds[0] == 4
 
 
 def test_review_corrections_clear_rejected_tracklet_and_excluded_interval():

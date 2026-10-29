@@ -23,7 +23,8 @@ from PIL import Image
 
 from . import labels
 from .identity import (Candidate, IdentityTracker, calibration_status, config_with, depth_statistics,
-                       exemplar_target_points, extract_observation, target_support, verified_target_points)
+                       exemplar_target_points, extract_observation, gallery_corroboration,
+                       target_support, verified_target_points)
 from .masks import (MODEL_REVISIONS, apply_review_corrections, excluded, native_to_tracking,
                     read_json, reconstruction_usable, validate_report, write_review_image)
 from .provenance import atomic_json
@@ -88,7 +89,8 @@ class Models:
             return mask, float(scores[best])
         return mask, float(scores[best]), [(m, float(s)) for m, s in zip(masks, scores)]
 
-    def memory_quality(self, image, mask, occluder=None):
+    def memory_quality(self, image, mask, occluder=None, *, observation=None, trusted=(), previous=None,
+                       diagnostics=None):
         """Gallery-admission evidence for DAM4SAM's safeguards; a None ratio blocks admission.
 
         Point-only multimask scores can confidently select a textured PART again. Keep
@@ -98,6 +100,10 @@ class Models:
         mask: admission also needs one of SAM's point-only hypotheses at the same interior
         point (blind to the candidate's extent) to reproduce the mask, and the mask must be
         a single significant region (pieces joined through the occluder count once).
+        If ONLY the candidate-box head disagrees, independent local geometry,
+        measured depth plausibility and bidirectional whole-silhouette continuity
+        may corroborate it instead. Point-head reproduction, region checks and
+        the alternative-box ratio remain mandatory, including on this route.
         """
         cfg = self.config
         distance = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5)
@@ -111,10 +117,21 @@ class Models:
         box = [float(xx.min()), float(yy.min()), float(xx.max()+1), float(yy.max()+1)]
         predicted, quality = self.image_mask(image, points=points, point_labels=[1], box=box)
         agreement = cfg['memory_prediction_agreement']
+        box_iou = _iou(predicted, mask)
         independent = max((_iou(m, mask) for m, _ in alternatives), default=0.)
-        if (_iou(predicted, mask) < agreement or independent < agreement or
-                _regions(mask, cfg['min_visible_fraction'] * mask.size, occluder, cfg['contact_band_px'] + 2) > 1):
+        regions = _regions(mask, cfg['min_visible_fraction'] * mask.size, occluder, cfg['contact_band_px'] + 2)
+        if diagnostics is not None:
+            diagnostics.update(box_iou=box_iou, point_iou=independent, regions=regions, route='blocked')
+        if independent < agreement or regions > 1:
             return quality, None
+        if box_iou < agreement:
+            geometry = gallery_corroboration(observation, previous, trusted, cfg)
+            if diagnostics is not None:
+                diagnostics['geometry'] = geometry
+            if not geometry['ok']:
+                return quality, None
+        if diagnostics is not None:
+            diagnostics['route'] = 'geometry' if box_iou < agreement else 'box_and_point'
         return quality, float(mask.sum() / alternative_area) if alternative_area else None
 
     def seed_mask(self, image, *, points, point_labels, hand_mask, prompt='', depth=None, valid=None):
@@ -581,9 +598,16 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                 # image-head IoU on the sparse memory-update cadence instead.
                 obs_mask = labels.compose(obj, hand, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
                 box_ratio = None
+                obs = observe(obs_mask)
+                admission = {}
                 if obs_mask.any() and i % cfg['memory_every'] == 0:
-                    quality, box_ratio = models.memory_quality(rgb, obs_mask, occluder=hand)
-                row = tracker.step([Candidate('propagation', observe(obs_mask, quality, box_ratio))] if obj.any() else [], frame_id=fid, ambiguous=True)
+                    quality, box_ratio = models.memory_quality(
+                        rgb, obs_mask, occluder=hand, observation=obs, previous=tracker.last,
+                        trusted=(*tracker.seeds, *tracker.gallery), diagnostics=admission)
+                obs = replace(obs, quality=quality, box_ratio=box_ratio)
+                row = tracker.step([Candidate('propagation', obs)] if obj.any() else [], frame_id=fid, ambiguous=True)
+                if admission:
+                    row['scores']['memory_admission'] = admission
                 if reconstruction_usable(row):
                     committed = (models.new_session(rgb, obj, hand, fid, reverse=reverse, start_index=i if reverse else 0)
                                  if prompts else trial)
@@ -594,7 +618,7 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                     events.append({'event': 'session_end', 'id': fid, 'reason': row['scores']['reason']})
             else:
                 proposed = models.proposals(rgb, request.get('prompt', ''))
-                candidates, masks = [], {}
+                candidates, masks, obs_masks = [], {}, {}
                 for j, (mask, q, source) in enumerate(proposed):
                     # The hand is never part of a candidate, its features or a new session.
                     mask = refine_negatives(mask) & ~hand
@@ -602,6 +626,7 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                     obs_mask = labels.compose(mask, hand, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
                     candidates.append(Candidate(key, observe(obs_mask, q), source))
                     masks[key] = mask
+                    obs_masks[key] = obs_mask
                 proposal_record = {'event': 'proposals', 'id': fid, 'count': len(proposed),
                                    'sources': dict(Counter(p[2] for p in proposed)), 'recall': None,
                                    'recall_note': 'requires ground truth/reference annotations'}
@@ -611,7 +636,18 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                     proposal_record['recall'] = (bool(best_iou >= cfg['proposal_recall_iou']) if best_iou is not None else None)
                     proposal_record['recall_note'] = 'target proposal at the configured IoU; absent targets are unscored'
                 events.append(proposal_record)
-                row = tracker.step(candidates, frame_id=fid, ambiguous=True)
+                # Evidence context BEFORE this frame's decision: the last tracking observation
+                # (whole-object continuity reference) and the trusted exemplars only.
+                previous, trusted = tracker.last, (*tracker.seeds, *tracker.gallery)
+
+                def measure(candidate):
+                    """Gallery-admission evidence for the candidate that confirmed (lazy)."""
+                    admission = {}
+                    q, ratio = models.memory_quality(rgb, obs_masks[candidate.key], occluder=hand,
+                                                     observation=candidate.observation, previous=previous,
+                                                     trusted=trusted, diagnostics=admission)
+                    return replace(candidate.observation, quality=q, box_ratio=ratio), admission
+                row = tracker.step(candidates, frame_id=fid, ambiguous=True, measure=measure)
                 obj = masks.get(row.get('candidate'), empty)
                 if reconstruction_usable(row):
                     committed = models.new_session(rgb, obj, hand, fid, reverse=reverse, start_index=i if reverse else 0)

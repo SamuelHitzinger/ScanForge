@@ -1,6 +1,7 @@
 """Deterministic identity tests; no downloaded models or GPU required."""
 import cv2
 import numpy as np
+import pytest
 
 from scanforge_server.handheld.identity import Candidate, IdentityTracker, Observation, IDENTITY_CONFIG, local_similarity
 
@@ -288,3 +289,98 @@ def test_gallery_adds_only_diverse_high_quality_tracking_observations():
     for fid in (4, 5):
         tr.step([Candidate('target', observation(fid))], frame_id=fid)
     assert tr.memory_ids == (0, 2)
+
+
+def _view(fid, angle_deg, **kw):
+    """A re-acquisition proposal: textured, its masked patch at an angle from the seed's and
+    orthogonal to the negative's, so only appearance (not local geometry) separates frames.
+    Like a real proposal it carries SAM's quality but no measured alternative-box ratio."""
+    from dataclasses import replace
+    a = np.radians(angle_deg)
+    return replace(textured_observation(fid), patch=np.array([np.cos(a), 0., np.sin(a)]),
+                   colour=np.array([1., 0., 0.]), box_ratio=None, **kw)
+
+
+def _reacquisition_tracker(**config):
+    from dataclasses import replace
+    tr = IdentityTracker(config)
+    tr.anchor(_view(0, 0))
+    tr.add_negative(replace(observation(0, other=True), patch=np.array([0., 1., 0.]),
+                            colour=np.array([0., 1., 0.])))
+    tr.step([], frame_id=1)  # target leaves: lost
+    return tr
+
+
+def test_uncertain_band_dip_of_the_same_verified_candidate_pauses_confirmation():
+    # dev_exit_reentry_v0_r0 (2026-10-29): after re-entry the target is proposed every frame
+    # with 46-60 verified F-matrix inliers to the last gallery view, but its appearance accept
+    # straddles tau_hi (0.70-0.74), so a dip reset the count before three consecutive clears.
+    tr = _reacquisition_tracker()
+    clear, dip = 40, 60  # degrees from the seed's patch; 20 deg apart (association holds)
+    statuses = []
+    for fid, angle in ((2, clear), (3, dip), (4, clear), (5, clear)):
+        row = tr.step([Candidate('target', _view(fid, angle))], frame_id=fid)
+        statuses.append(row['identity_status'])
+        assert row['scores']['modalities']['local']['positive'] is not None
+        if fid == 3:
+            assert row['scores']['reason'] == 'uncertain_band'
+            assert row['scores']['confirmation'] == 'paused'
+            assert tr.pending_count == 1
+        if fid < 5:
+            assert tr.memory_ids == (0,)  # neither pending nor paused frames enter memory
+    assert statuses == ['reacquire_pending', 'uncertain', 'reacquire_pending', 'tracking']
+    assert row['tracklet_id'] == 't5'
+
+
+@pytest.mark.parametrize('dip', ['no_local_evidence', 'unassociated', 'competing_candidate', 'negative_margin'])
+def test_any_other_failure_during_confirmation_still_resets_it(dip):
+    from dataclasses import replace
+    tr = _reacquisition_tracker()
+    tr.step([Candidate('target', _view(2, 40))], frame_id=2)
+    assert tr.pending_count == 1
+    if dip == 'no_local_evidence':
+        candidates = [Candidate('target', replace(_view(3, 60), descriptors=None))]
+    elif dip == 'unassociated':  # same appearance and texture, but far away in the image
+        candidates = [Candidate('target', _view(3, 60, pixel_xy=textured_observation(3).pixel_xy + [400, 0]))]
+    elif dip == 'competing_candidate':
+        candidates = [Candidate('a', _view(3, 60)), Candidate('b', _view(3, 60))]
+    else:
+        candidates = [Candidate('target', replace(_view(3, 60), patch=np.array([.3, .95, 0.])))]
+    row = tr.step(candidates, frame_id=3)
+    assert row['identity_status'] in ('uncertain', 'lost')
+    assert 'confirmation' not in row['scores']
+    assert tr.pending_count == 0 and tr.pending is None
+    for fid in (4, 5):
+        row = tr.step([Candidate('target', _view(fid, 40))], frame_id=fid)
+    assert row['identity_status'] == 'reacquire_pending'  # two clears after a reset: not yet
+
+
+def test_confirmed_reacquisition_measures_and_admits_its_view_only_once_confirmed():
+    from dataclasses import replace
+    # Cadence 3 (identity candidate 0): seed 0, lost 1, pending 2-3, confirmed 4. Counting
+    # only accepted frames, the confirming frame would be the first and wait for two more.
+    tr = _reacquisition_tracker(memory_every=3)
+    calls = []
+
+    def measure(candidate):
+        calls.append(candidate.observation.frame_id)
+        return replace(candidate.observation, quality=.95, box_ratio=.5), {'route': 'box_and_point'}
+    for fid in (2, 3, 4):
+        row = tr.step([Candidate('target', _view(fid, 40))], frame_id=fid, measure=measure)
+    assert row['identity_status'] == 'tracking'
+    assert calls == [4]  # never for pending candidates
+    assert tr.memory_ids == (0, 4)
+    assert row['scores']['memory_admission'] == {'route': 'box_and_point'}
+    assert row['scores']['alternative_box_ratio'] == .5
+    assert tr.events[-1]['memory_change'] == 'gallery_add'
+
+
+def test_confirmed_reacquisition_view_still_needs_the_gallery_safeguards():
+    from dataclasses import replace
+    tr = _reacquisition_tracker(memory_every=3)
+    for fid in (2, 3, 4):
+        row = tr.step([Candidate('target', _view(fid, 40))], frame_id=fid,
+                      measure=lambda c: (replace(c.observation, quality=.95, box_ratio=None),
+                                         {'route': 'blocked'}))
+    assert row['identity_status'] == 'tracking'
+    assert tr.memory_ids == (0,)  # blocked admission evidence: tracked, not remembered
