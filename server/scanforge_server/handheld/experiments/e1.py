@@ -284,6 +284,27 @@ def evaluate_real(result, reference, meta, *, minimum_reference_share, **kwargs)
     return {**evaluated, **report, 'reference': 'independent object-mounted ArUco board'}
 
 
+def claim_cli_evaluation(meta, gates_path, out):
+    """Guard standalone metric entry points before reading any held-out results.
+
+    A failed attempt consumes the same persistent identity holdout as the benchmark.
+    Development reports remain available before calibration. Missing split metadata
+    fails closed; relabelling an evaluation scene as development is also rejected.
+    """
+    from . import gates
+    cfg = gates.load(gates_path)
+    split = meta.get('split')
+    if split not in ('dev', 'eval'):
+        raise ValueError('Evaluation metadata must declare split dev or eval')
+    scene = meta.get('scene_id')
+    if scene is not None and scene not in cfg[split]:
+        raise ValueError('Scene must belong to its declared split')
+    if split == 'eval':
+        gates.claim_evaluation(gates_path, str(Path(out).resolve()),
+                               Path(gates_path).parent / 'evaluation-ledger')
+    return cfg
+
+
 def main(argv=None):
     from . import gates
     p = argparse.ArgumentParser(description=__doc__)
@@ -295,8 +316,8 @@ def main(argv=None):
     p.add_argument('--real-reference', type=Path)
     p.add_argument('--gates', type=Path, default=gates.DEFAULT_PATH)
     a = p.parse_args(argv)
-    cfg = gates.load(a.gates)
     meta = json.loads((a.gt/'meta.json').read_text())
+    cfg = claim_cli_evaluation(meta, a.gates, a.out)
     result = PoseResult.read(a.poses)
     opts = {'before': PoseResult.read(a.before) if a.before else None, 'loop_pairs': meta.get('loop_pairs')}
     if a.real_reference:

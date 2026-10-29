@@ -204,6 +204,8 @@ def load_masks(directory):
 
 
 def main(argv=None):
+    from . import gates
+    from .e1 import claim_cli_evaluation
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('action', choices=['masks', 'calibrate', 'scores'])
     p.add_argument('input', type=Path)
@@ -211,11 +213,13 @@ def main(argv=None):
     p.add_argument('--meta', type=Path)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--reference-annotations', action='store_true')
+    p.add_argument('--gates', type=Path, default=gates.DEFAULT_PATH)
     a = p.parse_args(argv)
     if a.action == 'masks':
         if not a.truth or not a.meta:
             p.error('masks requires GT directory and --meta')
         meta = json.loads(a.meta.read_text(encoding='utf-8'))
+        claim_cli_evaluation(meta, a.gates, a.out)
         truth = {int(f.stem[2:]): labels.load_instances(f) for f in a.truth.glob('f_*.png')}
         report = evaluate(load_masks(a.input), truth, eval_ids=meta['eval_frames'], events=meta.get('events', []),
                           truth_kind='reference_annotation' if a.reference_annotations else 'ground_truth')

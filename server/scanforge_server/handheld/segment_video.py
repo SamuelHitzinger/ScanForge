@@ -22,7 +22,7 @@ import numpy as np
 from PIL import Image
 
 from . import labels
-from .identity import Candidate, IdentityTracker, config_with, extract_observation
+from .identity import Candidate, IdentityTracker, config_with, extract_observation, verified_target_points
 from .masks import (MODEL_REVISIONS, apply_review_corrections, excluded, native_to_tracking,
                     read_json, reconstruction_usable, validate_report, write_review_image)
 from .provenance import atomic_json
@@ -97,11 +97,63 @@ class Models:
         """Actual multimask alternatives for DAM4SAM's anchor ratio, not own bbox fill."""
         distance = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5)
         y, x = np.unravel_index(distance.argmax(), mask.shape)
-        predicted, quality, alternative_area = self.image_mask(image, points=[[float(x), float(y)]],
+        points = [[float(x), float(y)]]
+        # Point-only multimask scores can confidently select a textured PART again.
+        # Keep their real alternative boxes for the distractor-ratio safeguard,
+        # but measure object IoU with a box-conditioned head at the propagated
+        # visible extent. This prediction must still independently agree >= the
+        # unchanged agreement threshold; the supplied mask is never its output.
+        _, _, alternative_area = self.image_mask(image, points=points,
                                                   point_labels=[1], return_evidence=True)
+        yy, xx = np.where(mask)
+        box = [float(xx.min()), float(yy.min()), float(xx.max()+1), float(yy.max()+1)]
+        predicted, quality = self.image_mask(image, points=points, point_labels=[1], box=box)
         if _iou(predicted, mask) < self.config['memory_prediction_agreement']:
-            return 0., None
+            return quality, None
         return quality, float(mask.sum() / alternative_area) if alternative_area else None
+
+    def seed_mask(self, image, *, points, point_labels, hand_mask, prompt=''):
+        """Resolve the tap at object level, rather than SAM's most confident part.
+
+        Object-level rule: prefer a quality-qualified box-conditioned SAM mask
+        from a detector box containing every positive tap. Always condition on the
+        tap and explicit negatives, including the detected hand's deepest interior.
+        Image/table-sized boxes and masks fail the existing proposal area limit.
+        Among eligible boxes use predicted IoU, then extent, never point-only IoU
+        to rank a patch above a supported object. With no eligible box the original
+        point prompt remains a conservative fallback; no unverified region is grown.
+        Hand pixels are removed even if SAM ignores the negative prompt.
+        """
+        xy, signs = list(points), list(point_labels)
+        if hand_mask.any():
+            distance = cv2.distanceTransform(hand_mask.astype(np.uint8), cv2.DIST_L2, 5)
+            y, x = np.unravel_index(distance.argmax(), hand_mask.shape)
+            xy.append([float(x), float(y)])
+            signs.append(0)
+        positives = [p for p, sign in zip(points, point_labels) if sign]
+        h, w = image.shape[:2]
+        candidates, boxes = [], []
+        for text in dict.fromkeys([prompt, 'object']):
+            if not text:
+                continue
+            for box in self.detect(image, text):
+                if box in boxes:
+                    continue
+                boxes.append(box)
+                x0, y0, x1, y1 = box
+                if ((x1-x0)*(y1-y0)/(w*h) > self.config['proposal_max_fraction'] or
+                        not all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in positives)):
+                    continue
+                mask, quality = self.image_mask(image, points=xy, point_labels=signs, box=box)
+                mask = mask & ~hand_mask
+                if (self.config['min_visible_fraction'] <= mask.mean() <= self.config['proposal_max_fraction']
+                        and quality >= self.config['proposal_min_quality']
+                        and all(mask[int(np.clip(round(y), 0, h-1)), int(np.clip(round(x), 0, w-1))] for x, y in positives)):
+                    candidates.append((mask, quality))
+        if candidates:
+            return max(candidates, key=lambda c: (c[1], c[0].sum()))
+        mask, quality = self.image_mask(image, points=xy, point_labels=signs)
+        return mask & ~hand_mask, quality
 
     def patch(self, image, mask):
         yy, xx = np.where(mask)
@@ -144,21 +196,21 @@ class Models:
             out.append((mask, quality, source))
         return out
 
-    def new_session(self, image, object_mask, hand_mask, frame_id):
+    def new_session(self, image, object_mask, hand_mask, frame_id, *, reverse=False, start_index=0):
         # Streaming keeps only a few processed CPU frames, avoiding 900*1024² FP32 RAM.
         session = self.vproc.init_video_session(inference_device=self.device, inference_state_device='cpu',
                     video_storage_device='cpu', processing_device='cpu', dtype=self.dtype)
         session.video_height, session.video_width = image.shape[:2]
-        session._hh_next_index = 1
+        session._hh_next_index = start_index + (-1 if reverse else 1)
         object_ids, masks = [1], [object_mask]
         if hand_mask is not None and hand_mask.any():
             object_ids.append(2)
             masks.append(hand_mask)
         # Processor assigns (rather than extends) obj_with_new_inputs. Add BOTH in
         # one call: two separate calls silently drop target's initial conditioning.
-        self.vproc.add_inputs_to_inference_session(session, frame_idx=0, obj_ids=object_ids,
+        self.vproc.add_inputs_to_inference_session(session, frame_idx=start_index, obj_ids=object_ids,
                                                   input_masks=masks, original_size=image.shape[:2])
-        self._forward(session, image, 0)
+        self._forward(session, image, start_index, reverse=reverse)
         return session
 
     def _forward(self, session, image, frame_id, *, reverse=False):
@@ -192,31 +244,29 @@ class Models:
         # Bundle ids are stable but sparse. SAM memory addresses temporal neighbours
         # by contiguous session index, never by the original recording frame id.
         frame_idx = session._hh_next_index
-        session._hh_next_index += 1
+        session._hh_next_index += -1 if reverse else 1
         if hand_mask is not None and hand_mask.any():
             self.vproc.add_inputs_to_inference_session(session, frame_idx=frame_idx, obj_ids=2,
                                       input_masks=hand_mask, original_size=image.shape[:2])
         obj, hand = self._forward(session, image, frame_idx, reverse=reverse)
         return session, obj, hand
 
-    def backward(self, images, anchor_object, anchor_hand):
+    def backward(self, images, anchor_object, anchor_hand, *, accept=None):
         """Native reverse, verified on installed transformers by the slow test.
 
         Separate streaming session between trusted anchors; no output is promoted into
         the main session or gallery. Only wholly accepted spans reach this method.
         """
-        session = self.vproc.init_video_session(inference_device=self.device, inference_state_device='cpu',
-                    processing_device='cpu', video_storage_device='cpu', dtype=self.dtype)
-        session.video_height, session.video_width = images[0].shape[:2]
-        ids, masks = [1], [anchor_object]
-        if anchor_hand is not None and anchor_hand.any():
-            ids.append(2)
-            masks.append(anchor_hand)
         last = len(images) - 1
-        self.vproc.add_inputs_to_inference_session(session, frame_idx=last, obj_ids=ids, input_masks=masks)
-        for index in range(last, -1, -1):
-            obj, hand = self._forward(session, images[index], index, reverse=True)
+        session = self.new_session(images[last], anchor_object, anchor_hand, last, reverse=True, start_index=last)
+        yield last, anchor_object, anchor_hand
+        for index in range(last - 1, -1, -1):
+            trial, obj, hand = self.trial(session, images[index], index, reverse=True)
+            accepted = accept(index, obj, hand) if accept is not None else True
             yield index, obj, hand
+            if not accepted:
+                break
+            session = trial
 
     def resources(self):
         return {'peak_vram_bytes': int(self.torch.cuda.max_memory_allocated()) if self.device == 'cuda' else 0,
@@ -268,16 +318,36 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
         raise ValueError('Use a job-local staging directory outside immutable masks')
     stage.mkdir(parents=True, exist_ok=True)
     tracker, committed = IdentityTracker(cfg), None
-    raw_masks, rows, anchors, warnings, events, timings = {}, [], [], [], [], []
+    raw_masks, rows_by_id, anchors, warnings, events, timings = {}, {}, [], [], [], []
+    identity_events = []
+    seed_index = next(i for i, f in enumerate(frames) if f['id'] == int(seed['frame_id']))
+    seed_tracker = None
     hand_found = False
     start = time.perf_counter()
-    for i, frame in enumerate(frames):
+    # Two independent directional sessions start at the immutable tap. The reverse
+    # branch inherits seed evidence only, never a future forward prediction.
+    order = [(i, False) for i in range(seed_index, len(frames))]
+    order += [(i, True) for i in range(seed_index - 1, -1, -1)]
+    for step, (i, reverse) in enumerate(order):
+        frame = frames[i]
+        if reverse and i == seed_index - 1:
+            tracker.finish()
+            identity_events.extend(tracker.events)
+            tracker = copy.deepcopy(seed_tracker)
+            tracker.events, tracker.rows = [], []
+            sfid = frames[seed_index]['id']
+            with Image.open(root / f'hh/track/f_{sfid:06d}.jpg') as im:
+                seed_rgb = np.array(im.convert('RGB'))
+            seed_obj, seed_hand, _ = raw_masks[sfid]
+            committed = (models.new_session(seed_rgb, seed_obj, seed_hand, sfid,
+                                           reverse=True, start_index=seed_index)
+                         if reconstruction_usable(rows_by_id[sfid]) else None)
         began = time.perf_counter()
         fid = frame['id']
         with Image.open(root / f'hh/track/f_{fid:06d}.jpg') as im:
             rgb = np.array(im.convert('RGB'))
         empty = np.zeros(rgb.shape[:2], bool)
-        obj, hand, quality, trial = empty.copy(), empty.copy(), 0., None
+        obj, hand, quality, trial = empty.copy(), empty.copy(), None, None
         prompts = _points(fid, corrections, seed, spaces, rgb.shape[:2], root)
         object_points = [p for p in prompts if p[2] == 'object']
         anchor = bool(object_points)
@@ -288,7 +358,7 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                 depth_args = {'depth': depth['depth'], 'valid': depth['valid'],
                               'timing_uncertainty_s': float(depth['t_unc_ms']) / 1000 if 't_unc_ms' in depth else 0.}
 
-        def observe(mask, q=0., box_ratio=None):
+        def observe(mask, q=None, box_ratio=None):
             obs = extract_observation(fid, frame['t'], rgb, mask, models.patch(rgb, mask),
                                       quality=q, config=cfg, **depth_args)
             return replace(obs, box_ratio=box_ratio)
@@ -304,10 +374,10 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
             return mask & refined
 
         is_excluded = excluded(fid, corrections)
-        if is_excluded or fid < int(seed['frame_id']):
+        if is_excluded:
             row = tracker.step([], frame_id=fid)
             row['excluded'] = is_excluded
-            row['scores']['reason'] = 'excluded_by_review' if is_excluded else 'before_seed'
+            row['scores']['reason'] = 'excluded_by_review'
             committed = None
         else:
             hand_points = [p for p in prompts if p[2] == 'occluder']
@@ -319,16 +389,29 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
             elif i < cfg['hand_detect_early_frames'] or i % cfg['hand_detect_every'] == 0 or anchor:
                 for box in models.detect(rgb, 'hand'):
                     hm, _ = models.image_mask(rgb, box=box)
+                    if tracker.status == 'tracking' and tracker.last is not None and hm.any():
+                        target_points = verified_target_points(observe(hm), tracker.last, cfg)
+                        if target_points:
+                            # Refine, never simply suppress a hand by overlap or model
+                            # confidence. Verified visible target pixels are negatives;
+                            # real occluding pixels have no such target correspondence.
+                            refined, _ = models.image_mask(rgb, box=box, points=target_points,
+                                                          point_labels=[0] * len(target_points))
+                            events.append({'event': 'hand_target_conflict', 'id': fid,
+                                           'verified_target_points': len(target_points),
+                                           'removed_hand_px': int((hm & ~refined).sum())})
+                            hm &= refined
                     hand |= hm
             hand_found |= bool(hand.any())
             if anchor:
-                obj, quality = models.image_mask(rgb, points=[p[:2] for p in prompts],
-                                                point_labels=[int(p[2] == 'object') for p in prompts])
+                obj, quality = models.seed_mask(rgb, points=[p[:2] for p in prompts],
+                                                point_labels=[int(p[2] == 'object') for p in prompts],
+                                                hand_mask=hand, prompt=request.get('prompt', ''))
                 # Hand pixels and conflicts are excluded from ALL identity features.
                 obs_mask = labels.compose(obj, hand, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
                 row = tracker.anchor(observe(obs_mask, quality), seed=(fid == int(seed['frame_id'])))
                 if reconstruction_usable(row):
-                    committed = models.new_session(rgb, obj, hand, fid)
+                    committed = models.new_session(rgb, obj, hand, fid, reverse=reverse, start_index=i if reverse else 0)
                     anchors.append(i)
                     # Build a negative crop bank from spatially disjoint proposals, never
                     # from uncertain/pending target predictions.
@@ -340,18 +423,20 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                 else:
                     committed = None
             elif committed is not None:
-                trial, obj, propagated_hand = models.trial(committed, rgb, fid, hand_mask=hand if hand.any() else None)
+                trial, obj, propagated_hand = models.trial(committed, rgb, fid, hand_mask=hand if hand.any() else None,
+                                                          reverse=reverse)
                 hand |= propagated_hand
                 obj = refine_negatives(obj)
                 # Video object_score_logits are NOT predicted IoU. Obtain an actual
                 # image-head IoU on the sparse memory-update cadence instead.
-                box_ratio = None
-                if obj.any() and i % cfg['memory_every'] == 0:
-                    quality, box_ratio = models.memory_quality(rgb, obj)
                 obs_mask = labels.compose(obj, hand, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
+                box_ratio = None
+                if obs_mask.any() and i % cfg['memory_every'] == 0:
+                    quality, box_ratio = models.memory_quality(rgb, obs_mask)
                 row = tracker.step([Candidate('propagation', observe(obs_mask, quality, box_ratio))] if obj.any() else [], frame_id=fid, ambiguous=True)
                 if reconstruction_usable(row):
-                    committed = models.new_session(rgb, obj, hand, fid) if prompts else trial
+                    committed = (models.new_session(rgb, obj, hand, fid, reverse=reverse, start_index=i if reverse else 0)
+                                 if prompts else trial)
                 else:
                     # End at the last accepted frame. Neither cached outputs nor memory
                     # from the failed frame are ever reused in a subsequent session.
@@ -378,14 +463,20 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                 row = tracker.step(candidates, frame_id=fid, ambiguous=True)
                 obj = masks.get(row.get('candidate'), empty)
                 if reconstruction_usable(row):
-                    committed = models.new_session(rgb, obj, hand, fid)
+                    committed = models.new_session(rgb, obj, hand, fid, reverse=reverse, start_index=i if reverse else 0)
                     anchors.append(i)
                     events.append({'event': 'session_start', 'id': fid, 'reason': 'confirmed_reacquisition'})
         raw_masks[fid] = (obj.copy(), hand.copy(), bool(hand.any()))
-        rows.append(row)
+        rows_by_id[fid] = row
+        row['direction'] = 'backward' if reverse else 'forward'
+        if i == seed_index:
+            seed_tracker = copy.deepcopy(tracker)
         timings.append(time.perf_counter() - began)
-        progress(.8 * (i + 1) / len(frames), f'Following target {i + 1}/{len(frames)}: {row["identity_status"]}')
+        progress(.8 * (step + 1) / len(frames), f'Following target {step + 1}/{len(frames)}: {row["identity_status"]}')
     tracker.finish()
+    identity_events.extend(tracker.events)
+    rows = [rows_by_id[f['id']] for f in frames]
+    anchors = sorted(set(anchors))
     # Check only contiguous accepted spans between trusted anchors. Never replay a
     # failed/pending interval, even in the reverse corroboration pass.
     disagreement = {}
@@ -399,10 +490,32 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
             with Image.open(root / f'hh/track/f_{f["id"]:06d}.jpg') as im:
                 images.append(np.array(im.convert('RGB')))
         end_obj, end_hand, _ = raw_masks[frames[right]['id']]
-        for offset, rev_obj, rev_hand in models.backward(images, end_obj, end_hand):
+        verifier = IdentityTracker(cfg)
+        def reverse_observe(offset, obj, hand):
+            f = frames[left + offset]
+            mask = labels.compose(obj, hand, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
+            depth_args = {}
+            path = root / f'hh/depth/f_{f["id"]:06d}.npz'
+            if path.exists():
+                with np.load(path, allow_pickle=False) as d:
+                    depth_args = {'depth': d['depth'], 'valid': d['valid'],
+                                  'timing_uncertainty_s': float(d['t_unc_ms'])/1000 if 't_unc_ms' in d else 0.}
+            return extract_observation(f['id'], f['t'], images[offset], mask, models.patch(images[offset], mask),
+                                       quality=None, config=cfg, **depth_args)
+        verifier.anchor(reverse_observe(right-left, end_obj, end_hand))
+        reverse_failed = set()
+        def accept_reverse(offset, obj, hand):
+            fid = frames[left + offset]['id']
+            check = verifier.step([Candidate('reverse', reverse_observe(offset, obj, hand))], frame_id=fid)
+            if not reconstruction_usable(check):
+                reverse_failed.add(fid)
+            return reconstruction_usable(check)
+        for offset, rev_obj, rev_hand in models.backward(images, end_obj, end_hand, accept=accept_reverse):
             fid = frames[left + offset]['id']
             obj, hand, _ = raw_masks[fid]
-            disagreement[fid] = (obj ^ rev_obj) | (hand ^ rev_hand)
+            disagreement[fid] = ((obj | rev_obj | hand | rev_hand) if fid in reverse_failed else
+                                 (obj ^ rev_obj) | (hand ^ rev_hand))
+        identity_events.extend(verifier.events)
         events.append({'event': 'bidirectional_check', 'from_id': frames[left]['id'], 'to_id': frames[right]['id'],
                        'mode': 'separate_native_reverse_session'})
     if not hand_found:
@@ -463,7 +576,7 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
     validate_report(report)
     atomic_json(stage / 'report.json', report)
     with (stage / 'events.jsonl').open('w', encoding='utf-8') as stream:
-        for event in [*tracker.events, *events]:
+        for event in [*identity_events, *events]:
             stream.write(json.dumps(event, allow_nan=False) + '\n')
     progress(1., f'Masks complete: {counts}; {resources["seconds_per_frame"]:.3f} s/frame')
     return report

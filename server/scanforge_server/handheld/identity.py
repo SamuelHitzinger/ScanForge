@@ -71,7 +71,7 @@ class Observation:
     descriptors: np.ndarray | None
     depth: float | None = None        # median of eroded, valid depth samples
     depth_spread: float | None = None  # interquartile range, metres
-    quality: float = 1.               # SAM image predicted IoU; video has no IoU
+    quality: float | None = None      # SAM image predicted IoU; None = not measured
     box_ratio: float | None = None    # mask / ALTERNATIVE bbox area; None = not measured
     image_size: tuple[int, int] = (1, 1)
     pixel_xy: np.ndarray | None = None
@@ -146,12 +146,12 @@ def extract_observation(frame_id, t, rgb, mask, patch=None, *, depth=None, valid
             z = float(np.median(samples))
             spread = float(np.percentile(samples, 75) - np.percentile(samples, 25))
     return Observation(int(frame_id), float(t), float(mask.mean()), patch, hist,
-                       (xy - lo) / span, desc, z, spread, float(quality),
+                       (xy - lo) / span, desc, z, spread, float(quality) if quality is not None else None,
                        None, (w, h), xy, float(timing_uncertainty_s),
                        (*lo, *(lo + span)) if len(xx) else None)
 
 
-def local_similarity(a, b, config=None):
+def local_similarity(a, b, config=None, *, return_points=False):
     cfg = config_with(config)
     insufficient = {'score': None, 'inliers': 0, 'status': 'insufficient'}
     if a.descriptors is None or b.descriptors is None or min(len(a.xy), len(b.xy)) < 8:
@@ -182,7 +182,10 @@ def local_similarity(a, b, config=None):
         spread &= hull >= cfg['sift_min_hull_fraction'] and len(cells) >= cfg['sift_min_grid_cells']
     if count < cfg['sift_min_inliers'] or not spread:
         return {**insufficient, 'inliers': count}
-    return {'score': float(count / len(good)), 'inliers': count, 'status': 'verified'}
+    result = {'score': float(count / len(good)), 'inliers': count, 'status': 'verified'}
+    if return_points:
+        result['points'] = np.asarray(pa[ia][keep], float).tolist()
+    return result
 
 
 def _pending_association(a, b, cfg):
@@ -191,7 +194,9 @@ def _pending_association(a, b, cfg):
     Repeated texture on a distant candidate must not extend another candidate's
     confirmation. Missing geometry is unknown and cannot extend confirmation.
     """
-    if not 0 < a.t - b.t <= cfg['pending_max_gap_s']:
+    # The driver is monotonic in either direction; a reverse session must use
+    # the same elapsed-time continuity bound, not fail every pending pair.
+    if not 0 < abs(a.t - b.t) <= cfg['pending_max_gap_s']:
         return False
     boxes = []
     for obs in (a, b):
@@ -208,6 +213,20 @@ def _pending_association(a, b, cfg):
     return (cosine(a.patch, b.patch) or 0) >= cfg['pending_patch_similarity'] and (
         colour_similarity(a.colour, b.colour) or 0) >= cfg['pending_colour_similarity'] and all(
         local_similarity(x, y, cfg)['status'] == 'verified' for x, y in ((a, b), (b, a)))
+
+
+def verified_target_points(candidate, trusted, config=None):
+    """Visible target support for negative prompts on a fresh hand proposal.
+
+    A semantic hand box is not identity proof. Only mutually verified local
+    matches with the same appearance, time and spatial-continuity requirements
+    used for pending association can protect target pixels. This never accepts
+    an identity, adds appearance memory, or deletes a hand on confidence alone.
+    """
+    cfg = config_with(config)
+    if not _pending_association(candidate, trusted, cfg):
+        return []
+    return local_similarity(candidate, trusted, cfg, return_points=True).get('points', [])
 
 
 class IdentityTracker:
@@ -266,11 +285,18 @@ class IdentityTracker:
         cfg = self.config
         pos = (*self.seeds, *self.gallery)
         modalities = {}
+        local_evidence = {}
+        for name, refs in (('positive', pos), ('negative', self.negatives)):
+            local_evidence[name] = [{'id': ref.frame_id, **local_similarity(obs, ref, cfg)} for ref in refs]
         for name, fn in [('patch', lambda a, b: cosine(a.patch, b.patch)),
                          ('colour', lambda a, b: colour_similarity(a.colour, b.colour)),
                          ('local', lambda a, b: local_similarity(a, b, cfg)['score'])]:
-            ps = [x for ref in pos if (x := fn(obs, ref)) is not None]
-            ns = [x for ref in self.negatives if (x := fn(obs, ref)) is not None]
+            if name == 'local':
+                ps = [r['score'] for r in local_evidence['positive'] if r['score'] is not None]
+                ns = [r['score'] for r in local_evidence['negative'] if r['score'] is not None]
+            else:
+                ps = [x for ref in pos if (x := fn(obs, ref)) is not None]
+                ns = [x for ref in self.negatives if (x := fn(obs, ref)) is not None]
             p, n = max(ps, default=None), max(ns, default=None)
             modalities[name] = {'positive': p, 'negative': n, 'margin': p - n if p is not None and n is not None else None}
         available = {k: v for k, v in modalities.items() if v['positive'] is not None}
@@ -291,10 +317,11 @@ class IdentityTracker:
         area_ok = abs(obs.area / max(median, 1e-12) - 1) <= cfg['area_tolerance']
         reason = ('depth_veto' if depth_veto else 'minimum_area' if obs.area < cfg['min_visible_fraction'] else
                   'negative_margin' if margin is not None and margin < cfg['negative_margin'] else
-                  'area_change' if not area_ok else 'insufficient_evidence' if len(available) < cfg['min_modalities'] else
+                  'insufficient_evidence' if len(available) < cfg['min_modalities'] else
                   'below_low' if accept < cfg['tau_lo'] else
                   'uncertain_band' if accept < cfg['tau_hi'] or absolute < cfg['tau_hi'] else 'accepted')
         return {'accept': float(accept), 'absolute': float(absolute), 'margin': margin, 'modalities': modalities,
+                'local_feature_count': len(obs.xy), 'local_evidence': local_evidence,
                 'area': obs.area, 'area_median': median, 'area_ok': bool(area_ok), 'depth_veto': bool(depth_veto),
                 'depth_available': obs.depth is not None, 'reason': reason,
                 'predicted_iou': obs.quality, 'alternative_box_ratio': obs.box_ratio}
@@ -349,6 +376,9 @@ class IdentityTracker:
                 self.areas.append(obs.area)
                 novelty = min((1 - (cosine(obs.patch, p.patch) or 0) for p in (*self.seeds, *self.gallery)), default=1.)
                 if (self.since_memory >= self.config['memory_every']
+                        # DAM4SAM's area stability is a gallery-update safeguard,
+                        # not an identity veto: rotating silhouettes change area.
+                        and scores['area_ok'] and obs.quality is not None
                         and obs.quality >= self.config['memory_quality'] and obs.box_ratio is not None
                         and obs.box_ratio < self.config['memory_box_ratio']
                         and novelty >= self.config['gallery_novelty']):

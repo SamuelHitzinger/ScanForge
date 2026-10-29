@@ -63,6 +63,26 @@ def test_reacquisition_requires_margin_and_consecutive_confirmation():
     assert row['tracklet_id'] != 't0'
 
 
+def test_reverse_reacquisition_requires_the_same_local_and_spatial_confirmation():
+    tr = IdentityTracker()
+    tr.anchor(textured_observation(9))
+    tr.step([], frame_id=8)
+    for fid in (7, 6, 5):
+        row = tr.step([Candidate('target', textured_observation(fid))], frame_id=fid)
+    assert row['identity_status'] == 'tracking'
+    assert tr.memory_ids == (9,)  # pending proposals never enter appearance memory
+
+
+def test_verified_target_points_require_local_support_and_spatial_continuity():
+    from scanforge_server.handheld.identity import verified_target_points
+    current, trusted = textured_observation(2), textured_observation(1)
+    points = verified_target_points(current, trusted)
+    assert len(points) == 50
+    assert np.allclose(points, current.pixel_xy)
+    assert verified_target_points(textured_observation(2, offset=300), trusted) == []
+    assert verified_target_points(observation(2), trusted) == []
+
+
 def test_reacquisition_without_local_evidence_never_confirms_alternating_candidates():
     tr = tracker()
     tr.step([], frame_id=1)
@@ -109,10 +129,33 @@ def test_ambiguous_disappearance_requires_review():
     assert tr.status == 'needs_review'
 
 
-def test_area_and_uncertain_frames_never_update_gallery():
-    tr = tracker()
-    row = tr.step([Candidate('target', observation(1, area=.23))], frame_id=1)
-    assert row['identity_status'] != 'tracking'
+def test_rotating_silhouette_area_only_blocks_gallery_not_identity():
+    from dataclasses import replace
+    tr = IdentityTracker({'memory_every': 1, 'gallery_novelty': .01})
+    tr.anchor(observation(0))
+    row = tr.step([Candidate('target', replace(observation(1, area=.23), patch=np.array([.98, .199])))], frame_id=1)
+    assert row['identity_status'] == 'tracking'
+    assert not row['scores']['area_ok']
+    assert tr.memory_ids == (0,)
+
+
+def test_local_evidence_diagnostics_distinguish_missing_features_from_verified_match():
+    tr = IdentityTracker()
+    tr.anchor(textured_observation(0))
+    verified = tr.score(textured_observation(1))
+    assert verified['local_evidence']['positive'][0]['status'] == 'verified'
+    assert verified['local_evidence']['positive'][0]['inliers'] >= 40
+    missing = tr.score(observation(2))
+    assert missing['local_feature_count'] == 0
+    assert missing['local_evidence']['positive'][0]['status'] == 'insufficient'
+
+
+def test_unmeasured_iou_never_updates_gallery():
+    from dataclasses import replace
+    tr = IdentityTracker({'memory_every': 1, 'gallery_novelty': .01})
+    tr.anchor(observation(0))
+    row = tr.step([Candidate('target', replace(observation(1, quality=None), patch=np.array([.98, .199])))], frame_id=1)
+    assert row['identity_status'] == 'tracking'
     assert tr.memory_ids == (0,)
 
 

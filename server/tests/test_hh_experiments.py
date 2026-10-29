@@ -13,6 +13,67 @@ def experiments():
     return gates, e1, e2, e3, aruco
 
 
+@pytest.mark.parametrize('module', ['e1', 'e2'])
+@pytest.mark.parametrize('gates_frozen', [False, True])
+def test_standalone_evaluation_rejects_unfrozen_eval_before_loading_results(tmp_path, module, gates_frozen):
+    gates, e1, e2, _, _ = experiments()
+    cfg = gates.load(); path = tmp_path / 'gates.json'; gates.save(cfg, path)
+    if gates_frozen:
+        gates.freeze_gates(dev_report(cfg), path)
+    gt = tmp_path / 'truth'; gt.mkdir()
+    (gt / 'meta.json').write_text(json.dumps({'split':'eval', 'scene_id':cfg['eval'][0]}))
+    out = tmp_path / 'report.json'
+    args = ([str(tmp_path/'missing-poses.json'), str(gt)] if module == 'e1' else
+            ['masks', str(tmp_path/'missing-masks'), str(gt), '--meta', str(gt/'meta.json')])
+    with pytest.raises(ValueError, match='frozen'):
+        (e1 if module == 'e1' else e2).main([*args, '--gates', str(path), '--out', str(out)])
+    assert not out.exists()
+
+
+def test_e1_claims_persistent_evaluation_ledger_even_if_pose_read_fails(tmp_path):
+    gates, e1, _, _, _ = experiments()
+    path = tmp_path/'gates.json'; cfg=gates.load(); gates.save(cfg,path)
+    gates.freeze_gates(dev_report(cfg),path)
+    gates.freeze_identity(dict(run_id='cal',split='dev',kind='synthetic',scenes=cfg['dev'],
+        selected_config=cfg['identity']['config'],false_acceptances=0,retained=.8,reacquired_share=1.,
+        candidates=[{}],calibration_method='full_route_reruns'),path)
+    gt=tmp_path/'truth';gt.mkdir()
+    (gt/'meta.json').write_text(json.dumps({'split':'eval','scene_id':cfg['eval'][0]}))
+    args=[str(tmp_path/'missing.json'),str(gt),'--gates',str(path),'--out',str(tmp_path/'report.json')]
+    from scanforge_server.handheld.poses.contract import PoseContractError
+    with pytest.raises(PoseContractError): e1.main(args)
+    assert len(list((tmp_path/'evaluation-ledger').glob('*.json'))) == 1
+    with pytest.raises(ValueError,match='already claimed'): e1.main(args)
+    assert not (tmp_path/'report.json').exists()
+
+
+@pytest.mark.parametrize('split', ['dev', 'eval'])
+def test_e1_cli_writes_report_and_eval_cannot_repeat_with_another_output(tmp_path, split):
+    gates, e1, _, _, _ = experiments()
+    path = tmp_path/'gates.json'; cfg = gates.load(); gates.save(cfg, path)
+    if split == 'eval':
+        gates.freeze_gates(dev_report(cfg), path)
+        gates.freeze_identity(dict(run_id='cal', split='dev', kind='synthetic', scenes=cfg['dev'],
+            selected_config=cfg['identity']['config'], false_acceptances=0, retained=.8,
+            reacquired_share=1., candidates=[{}], calibration_method='full_route_reruns'), path)
+    result, poses = pose_fixture()
+    result.write(tmp_path/'poses.json')
+    gt = tmp_path/'truth'; gt.mkdir()
+    (gt/'meta.json').write_text(json.dumps(dict(split=split, scene_id=cfg[split][0],
+        calibration_frames=[0, 1, 2], eval_frames=[3, 4, 5, 6, 7])))
+    (gt/'poses.json').write_text(json.dumps({'frames':[
+        {'id':fid, 'T_CO':T.ravel().tolist()} for fid, T in poses.items()]}))
+    args = [str(tmp_path/'poses.json'), str(gt), '--gates', str(path), '--out']
+    e1.main([*args, str(tmp_path/'report.json')])
+    assert json.loads((tmp_path/'report.json').read_text())['status'] == 'evaluated'
+    if split == 'eval':
+        with pytest.raises(ValueError, match='already claimed'):
+            e1.main([*args, str(tmp_path/'fresh-output.json')])
+        assert not (tmp_path/'fresh-output.json').exists()
+    else:
+        assert not (tmp_path/'evaluation-ledger').exists()
+
+
 def dev_report(cfg):
     return dict(run_id='first-dev', split='dev', kind='synthetic', quick=False,
                 complete=True, scenes=cfg['dev'],
