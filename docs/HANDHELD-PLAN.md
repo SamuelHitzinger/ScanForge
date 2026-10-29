@@ -688,4 +688,16 @@ dimensions and reports together.
     - calibration frames spread over the whole scan for scenes without transitions
       (strictly pre-event for transition scenes);
     - repeatability settings and feature-content digests for COLMAP extraction.
+- **Seed regression fixed (2026-10-29).** The stricter seed rules rejected objects resting
+  on a table with no hand: the point-only reference extent had remote islands, or was a
+  table/background hypothesis with depth IQR 0.28 m.
+  - Fix: reference hypotheses are cleaned of insignificant islands and must themselves pass
+    the connectivity and depth checks. No thresholds changed.
+  - Masks-only on all 10 dev scenes, candidate 0: retained target area 89–98 % on 8 scenes.
+    camera_orbit 95 %, setdown 97 %, same-depth distractor 96 %.
+  - Zero identity switches everywhere.
+  - Still low:
+    - **Clutter 21 %:** gallery admission stalls at box-IoU 0.88 vs 0.9, then the score
+      drifts below τ_hi.
+    - **Exit/re-entry 43 %:** the re-acquired viewpoint has no verified local matches.
 
