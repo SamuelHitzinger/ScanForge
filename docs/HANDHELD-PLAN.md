@@ -672,4 +672,20 @@ dimensions and reports together.
     Identity-threshold calibration on the development set is still to do.
   - **Limits:** whole-object extent depends on proposal recall (point fallback when no
     box is found).
+- **Measurement fragility found (2026-10-29, Sol, CPU-only on saved meshes):**
+  - **What happened:** the same oracle route on `dev_both` scored observable F-score@1 mm
+    0.90 in one run and 0.48 in another. No dense, mesh, pose or metric code changed between
+    them, and the ground-truth surfaces are byte-identical.
+  - **Cause, part 1:** COLMAP feature extraction varies between runs on identical inputs
+    (11 frames differ; likely GPU nondeterminism), so the initial pair and the gauge change.
+  - **Cause, part 2:** E1's single similarity alignment uses 5 calibration frames clustered
+    in the early scan arc, which turns small pose differences into a large surface offset.
+  - **Evidence:** through the other run's gauge the mesh scores 0.89. Shape-only ICP gives
+    0.95 vs 0.94.
+  - **Consequence:** the final benchmark's surface gates are noisy and may understate
+    surface quality. Its identity calibration doesn't depend on them.
+  - **Follow-up, needs a newly declared protocol:**
+    - calibration frames spread over the whole scan for scenes without transitions
+      (strictly pre-event for transition scenes);
+    - repeatability settings and feature-content digests for COLMAP extraction.
 
