@@ -415,3 +415,55 @@ conflict with §1–§10, §11 wins.
       fundamental-matrix RANSAC, and a minimum number of spatially spread inliers. Too few
       inliers = insufficient evidence.
     - Candidate recall is logged separately from acceptance.
+
+## 12. As built (2026-10-29): interface changes from reviews and diagnoses
+Recorded so this contract matches the code; the reasons are in plan §13.
+1. **Review gates.** The handheld runner pauses at up to three gates, all on
+   `POST /api/jobs/{id}/review`:
+   - `review` after masks;
+   - `review2` after the geometric check (`hh/geomcheck/report.json` `needs_review`);
+   - a component gate when a manual component choice can't be remapped unambiguously after
+     a mask correction (`poses/selection_required.json`). The candidate is pinned to the pose
+     revision **and** to a digest of the pose stage's inputs. It is never reused under other
+     inputs and never falls through to automatic selection.
+2. **Edit tokens.** `GET /api/jobs/{id}` → `handheld`:
+   - `mask_revision` is the token for `/review`.
+   - `result_revision` is the token for `/scale`, `/orient` and `/component`. It digests the
+     selected pose revision + component, `transform_model_to_output`,
+     `output_units_per_model_unit` and the exported mesh's sha256.
+   - A stale token, or any edit while queued or running, gets 409.
+3. **Provenance.** The pose stage is pinned to the pass-1 mask revision it consumed, so an
+   accepted pass 2 doesn't re-run it. It also includes the selected back-end's
+   implementation scripts and Docker image. `code_version()` = digest of all
+   `server/scanforge_server/**/*.py`.
+4. **Bundle reader.**
+   - Prefix hashes only for `frames.jsonl` and `motion.jsonl`; every other file needs a
+     whole-file hash.
+   - An interrupted recording requires `calibration.json` only once a checkpoint declared
+     it (`calibration_file`, or an entry in `metadata` / `checksums`).
+   - The phone writes calibration once, at the first depth frame, and checkpoints at every
+     finished segment, at each depth-stall flush (every 30 input frames), and immediately
+     when the seed is selected.
+5. **Segmentation.**
+   - The seed is a SAM box + tap + hand-negative prompt. The box comes from a proposal
+     containing the tap; point-only is the fallback.
+   - An independent reverse session tracks the pre-seed frames.
+   - The area-stability rule gates only gallery admission.
+   - Unmeasured IoU is `null`.
+   - Fresh hand proposals are refined with verified target negatives.
+6. **Poses.**
+   - Near-duplicate stationary views are deferred before mapping and then registered by
+     PnP (never a copied pose).
+   - Auto-selection prefers the component with the most triangulated points.
+   - BundleSDF and feed-forward recovery use the shared transition detector, skip unsampled
+     frames, and publish poses in the common working camera.
+   - Recovery candidates carry triangulated geometry, or are blocked.
+7. **Experiments.**
+   - The F-score gate uses the observable ground-truth surface (seen unoccluded in ≥2
+     frames), with full-surface reported alongside.
+   - The hand-proxy gate uses the off-surface metric over the union of the hand poses, with
+     the literal one reported.
+   - E1/E2 enforce the freezes and the evaluation ledger at every entry point.
+   - E2 `calibrate_reports` picks the identity config from full-route development reruns:
+     zero switches / wrong joins / absent-target false positives and leakage within limits
+     in every clip, then maximum retention, recovery, delay.
