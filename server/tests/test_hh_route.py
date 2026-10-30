@@ -573,3 +573,21 @@ def test_stage_selects_the_revision_and_reports_coverage(tmp_path, monkeypatch):
     ctx, _ = _ctx(root, {"input_type": "handheld", "hh_route": "bundlesdf"})
     with pytest.raises(ToolError, match="BundleSDF is not available"):
         bundlesdf_stage.st_bundlesdf(ctx)
+
+
+def test_route_orient_uses_provisional_tracking_poses_of_the_upright_phase(tmp_path, monkeypatch):
+    from scanforge_server.handheld import orient
+    root, _, _ = _publish_route(tmp_path)
+    table = json.loads((root / "hh/frames.json").read_text())
+    for f in table["frames"]:
+        f["phase"] = "upright" if f["id"] == 6 else "scan"  # 6 has only a tracking pose
+    (root / "hh/frames.json").write_text(json.dumps(table))
+    camera = json.loads((root / "hh/camera.json").read_text())
+    (root / "hh/camera.json").write_text(json.dumps({**camera, "camera_position": "back"}))
+    monkeypatch.setattr(orient, "gravity_in_camera", lambda frame, position: np.array([0., 1., 0.]))
+    ctx, _ = _ctx(root, {"input_type": "handheld", "hh_route": "bundlesdf"})
+    orient.st_orient(ctx)
+    report = json.loads((root / "orient.json").read_text())
+    assert report["status"] == "ok" and report["frames_used"] == [6]
+    np.testing.assert_allclose(report["up"], [0, -1, 0])
+    assert report["upright_pose_source"] == "refined_and_provisional_tracking"

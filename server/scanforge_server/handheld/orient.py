@@ -92,7 +92,16 @@ def st_orient(ctx):
         frames = {f["id"]: f for f in load_frame_table(root)["frames"]}
         position = camera(root).get("camera_position")
         vectors, ids = [], []
-        for pose in result.component_frames(component):
+        candidates = result.component_frames(component)
+        if result.component(component).diagnostics.get("route") == "bundlesdf":
+            # BundleSDF adds keyframes on motion, so the static upright phase rarely has a
+            # globally refined pose. Its online tracking poses (provisional, same gauge) are
+            # enough for a gravity direction; they never become valid poses.
+            candidates = candidates + [f for f in result.frames if not f.valid and f.component == component
+                                       and f.T_CO is not None
+                                       and f.diagnostics.get("reason") == "tracking_pose_provisional"]
+            report["upright_pose_source"] = "refined_and_provisional_tracking"
+        for pose in candidates:
             frame = frames.get(pose.id, {})
             if frame.get("phase") != "upright" or position not in ("front", "back"):
                 continue
