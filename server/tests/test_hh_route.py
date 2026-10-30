@@ -14,7 +14,7 @@ import textwrap
 import threading
 import types
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import numpy as np
@@ -473,6 +473,98 @@ def test_runner_collects_fail_reasons_and_route_frames(monkeypatch, tmp_path):
     assert frames[0]["valid"] and frames[1]["failed"] and frames[3]["reason"].endswith("mark as FAIL")
     assert frames[2] == {"id": 2, "valid": False, "tracking_T_CO": np.eye(4).ravel().tolist(),
                          "reason": "not_a_globally_refined_keyframe"}
+
+
+def test_runner_runs_upstream_in_scratch_and_exports_results_and_debug_tree(monkeypatch, tmp_path):
+    import tarfile
+    r = runner(monkeypatch)
+    native = tmp_path / "scratch/0"
+    (native / "ob_in_cam").mkdir(parents=True)
+    (native / "f_000001/nerf").mkdir(parents=True)
+    for name in ["textured_mesh.obj", "material.mtl", "material_0.png", "scanforge_track.json",
+                 "scanforge_refined.json", "ob_in_cam/f_000001.txt", "f_000001/f_000001_match_f_000000_BA_uvs.txt",
+                 "f_000001/nerf/config.yml"]:
+        (native / name).write_text(name)
+    dest = tmp_path / "output/0"
+    r.export_scratch(native, dest)
+    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()) == [
+        r.DEBUG_ARCHIVE, "material.mtl", "material_0.png", "ob_in_cam/f_000001.txt", "scanforge_refined.json",
+        "scanforge_track.json", "textured_mesh.obj"]
+    with tarfile.open(dest / r.DEBUG_ARCHIVE) as tar:   # the whole upstream tree, unchanged
+        assert tar.extractfile("0/f_000001/nerf/config.yml").read() == b"f_000001/nerf/config.yml"
+        assert "0/f_000001/f_000001_match_f_000000_BA_uvs.txt" in tar.getnames()
+    # A run that died before upstream created its folder still leaves an (empty) output dir.
+    r.export_scratch(tmp_path / "missing", tmp_path / "output/1")
+    assert (tmp_path / "output/1").is_dir()
+
+    # A failed archive (diagnostics only) is reported, leaves no partial file and keeps the results.
+    def broken_tar(*a, **k):
+        raise OSError("No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(tarfile, "open", broken_tar)
+        r.export_scratch(native, tmp_path / "output/2")
+    assert sorted(p.name for p in (tmp_path / "output/2").iterdir()) == [
+        "material.mtl", "material_0.png", "ob_in_cam", "scanforge_refined.json", "scanforge_track.json", "textured_mesh.obj"]
+
+    calls = []
+
+    def fake_run_checked(args, on_line=None, fail=None, **kwargs):
+        out = Path(args[args.index("--out_folder") + 1])
+        calls.append(out)
+        (out / "ob_in_cam").mkdir(parents=True)
+        np.savetxt(out / "ob_in_cam/f_000001.txt", np.eye(4))
+        (out / "scanforge_track.json").write_text(json.dumps({"frames": ["f_000000", "f_000001"], "failed": []}))
+        (out / "scanforge_refined.json").write_text(json.dumps({"frames": [{"name": "f_000000", "T_CO": np.eye(4).ravel().tolist()}]}))
+        if fail:
+            raise RuntimeError(fail)
+
+    def work_dir(name):
+        work = tmp_path / name
+        (work / "input").mkdir(parents=True)
+        (work / "input/manifest.json").write_text(json.dumps({"route": "bundlesdf", "components": [{"id": 0, "frame_ids": [0, 1]}]}))
+        return work
+    monkeypatch.setattr(r, "run_checked", fake_run_checked)
+    monkeypatch.setattr(r.re, "fullmatch", lambda *a: True)   # tmp_path is not a Linux path on Windows
+    # Success: upstream writes only to scratch; results, tracking poses and the archive are exported.
+    monkeypatch.setattr(r, "SCRATCH", tmp_path / "scratch_ok")
+    work = work_dir("work_ok")
+    r.run(work, "/opt/BundleSDF")
+    assert calls == [tmp_path / "scratch_ok/0"]
+    result = json.loads((work / "output/result.json").read_text())
+    assert [f.get("valid") for f in result["components"][0]["frames"]] == [True, False]
+    assert result["components"][0]["frames"][1]["tracking_T_CO"] == np.eye(4).ravel().tolist()
+    assert (work / "output/0" / r.DEBUG_ARCHIVE).is_file()
+    # Upstream failure: still exported (the debug tree is the diagnosis), upstream's error propagates.
+    monkeypatch.setattr(r, "SCRATCH", tmp_path / "scratch_fail")
+    monkeypatch.setattr(r, "run_checked", lambda args, **k: fake_run_checked(args, fail="worker died"))
+    work = work_dir("work_fail")
+    with pytest.raises(RuntimeError, match="worker died"):
+        r.run(work, "/opt/BundleSDF")
+    assert (work / "output/0/scanforge_track.json").is_file() and (work / "output/0" / r.DEBUG_ARCHIVE).is_file()
+    # Upstream AND export fail: upstream's error is the one raised, not the export's.
+    monkeypatch.setattr(r, "SCRATCH", tmp_path / "scratch_both")
+
+    def broken_export(native, dest):
+        raise OSError("disk full")
+    monkeypatch.setattr(r, "export_scratch", broken_export)
+    with pytest.raises(RuntimeError, match="worker died"):
+        r.run(work_dir("work_both"), "/opt/BundleSDF")
+    # The scratch root must not overlap the exported work dir.
+    work = work_dir("work_overlap")
+    monkeypatch.setattr(r, "SCRATCH", work / "scratch")
+    with pytest.raises(ValueError, match="must not overlap"):
+        r.run(work, "/opt/BundleSDF")
+
+
+def test_runner_scratch_path_must_be_shell_safe(monkeypatch):
+    r = runner(monkeypatch)
+    monkeypatch.setattr(r, "SCRATCH", PurePosixPath("/tmp/scratch; rm -rf x"))
+    with pytest.raises(ValueError, match="shell metacharacters"):
+        r.scratch_dir(PurePosixPath("/job"))
+    monkeypatch.setattr(r, "SCRATCH", PurePosixPath("/tmp/scanforge-route"))
+    assert r.scratch_dir(PurePosixPath("/job")) == PurePosixPath("/tmp/scanforge-route")
+    with pytest.raises(ValueError, match="must not overlap"):
+        r.scratch_dir(PurePosixPath("/tmp"))
 
 
 def test_route_patch_checks_exact_snippets_and_drift():

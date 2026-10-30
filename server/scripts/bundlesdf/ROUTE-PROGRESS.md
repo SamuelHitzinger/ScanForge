@@ -210,3 +210,76 @@ Next: diag GPU results (orbit, fastturn_hd) -> inflation root cause; image rebui
   test test_tool_log_shows_each_line_while_the_tool_runs fails without it).
 - Full suite (before the tools.py change): 1033 passed, 26 skipped.
 Next: full re-verification (lead, detached): see README / final report command.
+
+## step 10 — tracking speed (2026-10-30, task: speed up tracking without changing results)
+
+Findings (CPU, mem300 run.log, %TEMP%\sf-speed\analysis\framelog.py)
+- Tracking 2214 s / 299 frames: ransac->"OptimizerGPU begin" gap 1060 s (median 3.82 s, EVERY
+  frame), online-SDF sync wait on the 65 keyframes 725 s (median 11.5 s), the rest 411 s
+  (LoFTR, RANSAC, misc), saveNewframeResult 18 s.
+- The gap is debug output: Bundler::optimizeGPU calls SiftManager::vizCorresBetween(...,"BA") for
+  all 45 pairs of the 10 BA frames; at SPDLOG>=2 each writes `<frame>/*_match_*_BA_uvs.txt`
+  with one `std::endl` (= flush = write syscall) per correspondence: ~23k tiny writes per frame
+  onto /job, a Windows bind mount (Docker Desktop). Solver itself ~50 ms. Same for the
+  before/after_ransac dumps (in "rest").
+- Debug level is NOT output-only: global refinement reuses sc_factor/translation from the last
+  `f_*/nerf/config.yml` (bundlesdf.py "Reuse normalization"), which run_nerf writes only at
+  SPDLOG>=2. Level 1 would change the global normalisation -> results. Also level 2 gates
+  occ_mask/ (not read by ScanForge: global refinement gets a reader -> load_exclusion).
+- ScanForge reads from output/<cid>: scanforge_track.json, scanforge_refined.json, ob_in_cam/,
+  textured_mesh.obj + material.mtl + material_0.png (runner, convert_route_output).
+- Sync wait: sync_max_delay 0 (strict) -> on each keyframe tracking waits for the whole online
+  update: data prep, add_new_frames (octree debug PLYs to save_dir on /job), 500 train steps,
+  extract_mesh (only consumed by the GUI and a SPDLOG>=2 debug export), p_dict['mesh'] pickle.
+Decision: keep debug level 2 (identical computation); write upstream's out_folder to a
+container-local scratch dir and copy results back once. Profiling runs (timestamped harness
+%TEMP%\sf-speed\analysis\exp.py, 60-frame fastturn prefix inputs\ft60, refine 50): base1/base2.
+- base1/base2 (unchanged runner, 60 frames, refine 50): total 492/484 s, tracking 434/431 s,
+  frame median 3.79 s, ransac->opt gap median 2.40 s; 23 keyframes; sync frames 15.9 s median.
+  Upstream is NOT bit-reproducible run to run (ob_in_cam differ from frame 1: CUDA RANSAC /
+  atomics), so equivalence is judged against the run-to-run spread (analysis\compare.py):
+  base1 vs base2 tracking delta 0.06°/0.05 mm median, refined 0.07°/0.09 mm, mesh chamfer 1.0 mm.
+- Online-SDF sync wait (timestamped): "Start training"->"Training done" 11.8 s median of the
+  ~12.5 s; extract_mesh/hand-over/add_new_frames < 0.25 s together. py-spy (privileged
+  docker exec) on the SDF worker: CPU-bound Python/torch launch overhead spread over
+  render_rays/raw2outputs/sdf2weights/se3_exp_map/kaolin raytrace; GPU ~20 % utilised. Nothing
+  output-only to remove; faster training (torch.compile, CUDA graphs, fewer steps, async sync)
+  would change numerics or the method -> not adopted, reported.
+- Change: runner.py runs upstream with out_folder in container scratch (/tmp/scanforge-route/<cid>),
+  then copies top-level files + ob_in_cam/ to output/<cid>/ and tars the full tree
+  (bundlesdf_debug.tar), also after a failure. Debug level stays 2 -> identical computation.
+  No image rebuild (runner.py is bind-mounted; patcher hashes unchanged).
+- scr1/scr2 (scratch, same input): total 334/345 s, tracking 280/288 s, non-sync frame median
+  0.37 s, gap 0.021 s; export ~1.3 s (74 MB tar). Same 23 keyframes; tracking error vs GT
+  0.89°/2.70 mm median (base 0.91°/2.72); scr2 vs base within the base spread; scr1 refined
+  0.25°/0.24 mm off the others and mesh chamfer 1.4 mm (scr1 was py-spy-sampled; refine 50 only)
+  -> decide on the 2000-step verification.
+Running (detached): verify_route.py --root %TEMP%\scanforge-route-verify3 (default 4 cases),
+compare with %TEMP%\scanforge-route-verify2. Next: compare, full suite, docs, Sol review, commit.
+- verify3 scene3 (identical input, sha256 of route input dir equal to verify2): BundleSDF stage
+  711 -> 335 s, tracking 553 -> 175 s (frame median 4.63 -> 0.37 s, gap 2.65 -> 0.03 s; sync
+  frames 16.8 -> 12.3 s = training), refined 0.263°/0.63 mm -> 0.268°/0.60 mm, tracking
+  0.360°/1.03 -> 0.329°/1.18 mm, scale 0.9897 both, product mesh median 0.37 -> 0.36 mm,
+  >5 mm 1.9 -> 1.8 %, GT coverage 57.7 % both, 13 refined keyframes both, tracking memory
+  over baseline 5711 -> 5646 MiB.
+- Sol review (read-only): root cause and result-neutrality confirmed (sorted globs, worker
+  joined before global refinement, no new race; downstream files all present). Fixed: export
+  after an upstream failure is best effort and never masks upstream's error; the debug archive
+  is written as .part then renamed and a failed archive no longer invalidates a complete result;
+  SCANFORGE_SCRATCH validated (shell-safe, no overlap with /job). Tests: success path, both-fail,
+  archive failure, path validation. Not done (needs a BundleTrack C++ rebuild, gap now ~25 ms):
+  move vizCorresBetween's crop/vector prep behind the level-3 check, buffered newlines.
+- runner.py was edited while verify3 ran: fastturn used the first version, mem300/mem900 the
+  final one (same success-path behaviour).
+- verify3 done (all 4 cases, identical inputs; before = verify2; analysis\vcompare.py):
+  | case | stage s | tracking s | frame median s | refined rot/trans med | product mesh med, >5 mm, cov |
+  | scene3 | 711 -> 335 | 553 -> 175 | 4.63 -> 0.37 | 0.263/0.63 -> 0.268/0.60 | 0.37->0.36 mm, 1.9->1.8 %, 57.7 % |
+  | fastturn | 1032 -> 734 | 852 -> 552 | 4.39 -> 0.40 | 0.409/4.40 -> 0.403/4.38 | 2.97->2.92, 5.6->5.9 %, 85.5->85.6 % |
+  | mem300 | 2420 -> 1106 | 2214 -> 895 | 5.45 -> 0.44 | 0.396/4.42 -> 0.383/4.49 | 2.97->3.05, 5.4->5.7 %, 86.3->86.1 % |
+  | mem900 | 6226 -> 1622 | 5969 -> 1347 | 5.87 -> 0.48 | 0.353/4.48 -> 0.365/4.50 | 2.98->2.92, 4.9->5.4 %, 86.5->85.9 % |
+  Keyframes (13/44/65/72), tracked frames, 0 FAIL, free scale (1.015) identical; memory over
+  baseline per phase within ±0.8 GB (mem900 tracking 12776 -> 12679 MiB). Absolute board peak
+  mem900 15.0 GB (baseline desktop use was 0.5 GB higher than in verify2). Remaining tracking time
+  is the online-SDF training on keyframes (mem300 797 of 895 s, mem900 963 of 1347 s).
+- Full suite: 1037 passed, 26 skipped.
+Next: commit (local, explicit paths). Open: SDF training cost (method-level, not touched).

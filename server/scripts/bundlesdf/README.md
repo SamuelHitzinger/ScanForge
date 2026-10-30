@@ -40,6 +40,19 @@ from upstream are listed in the native result's `deviations`. The classic conten
 (`pose_backend=bundlesdf`) keeps its earlier values (FAIL raises, no texture, object-only rays,
 64 images, 512 rays, 65536 chunks) through `runner.CLASSIC_ENV`.
 
+Work dir: upstream runs with `--debug_level 2` (global refinement reuses the online SDF's
+normalisation from `<frame>/nerf/config.yml`, written only at that level) but its out_folder
+is container-local scratch (`runner.SCRATCH`, `/tmp/scanforge-route/<cid>`): at level 2
+BundleTrack flushes one line per correspondence into per-pair files, ~4 s/frame on the `/job`
+bind mount. After the run (also after a failure) the runner copies every top-level file and
+`ob_in_cam/` to `output/<cid>/` and archives the complete upstream tree as
+`output/<cid>/bundlesdf_debug.tar` (written as `.part`, then renamed; an archive failure is
+logged and does not invalidate the result; after an upstream failure the export is best effort
+and never replaces upstream's error). `SCANFORGE_SCRATCH` must be a shell-safe absolute path
+outside `/job`. A killed container (timeout/cancel) loses the scratch tree. The container layer
+needs room for the tree: ~1 GB at 900 frames (mem900: 63.7k files, 978 MiB), plus the archive
+on the host.
+
 Patches: `patch_occ.py` -> `patch_continual.py` -> `patch_route.py` (final Docker layer, copies
 `scanforge_route.py`). The probe checks all three patcher hashes; rebuild after changing any.
 

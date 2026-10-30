@@ -164,6 +164,20 @@ Deviations from the design above:
     attempt's run.log. `global_refinement` was null because upstream's unflushed
     "Start training" sat in the child's pipe buffer and `tools.run` did not flush run.log per
     line (now line-buffered).
+  - *Tracking speed (2026-10-30, ROUTE-PROGRESS step 10).* ~45 % of tracking was debug output:
+    at upstream's `--debug_level 2` BundleTrack writes per-pair correspondence dumps with one
+    flushed line per match (~23k writes/frame) into out_folder, which was the `/job` Windows
+    bind mount (~3.8 s/frame before every bundle adjustment). Level 2 must stay: global
+    refinement reuses the online SDF's normalisation from `<frame>/nerf/config.yml`, written only
+    at that level. The runner now gives upstream a container-local scratch out_folder and copies
+    the top-level files + `ob_in_cam/` back (full tree as `bundlesdf_debug.tar`): identical
+    computation. Same input, 2000 steps (BundleSDF stage / tracking): scene3 711 → 335 s /
+    553 → 175 s, fastturn 1032 → 734 s / 852 → 552 s, mem300 2420 → 1106 s / 2214 → 895 s,
+    mem900 6226 → 1622 s / 5969 → 1347 s (non-keyframe frame median 5.8 → 0.47 s); pose errors,
+    keyframes, mesh metrics and memory over baseline within run-to-run spread (upstream is not
+    bit-reproducible). What remains is the strict online-SDF
+    sync (`sync_max_delay` 0): ~12 s of SDF training per new keyframe, CPU/launch-bound
+    (GPU ~20 %); changing it changes numerics or the method, so it stays.
   - *Size bias (open; upstream origin is a hypothesis).* On every full-turn case the refined poses put the
     object a constant +4.2 ± 0.5 mm farther along each optical axis (free-scale fit 1.015) and
     the mesh is inflated to match (+3 mm on the side faces): a self-consistent offset-surface

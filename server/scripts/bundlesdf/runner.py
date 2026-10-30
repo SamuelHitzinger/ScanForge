@@ -186,10 +186,67 @@ def route_frames(dest, frame_ids, reasons):
     return frames, {"processed": len(track["frames"]), "first_frame_failed": first in failed}
 
 
+# Upstream's out_folder is also its debug tree. debug_level 2 must stay (global refinement reuses
+# the online SDF's normalisation from <frame>/nerf/config.yml, written only at level >= 2), but
+# at that level BundleTrack flushes one line per correspondence into per-pair files (~23k writes
+# per frame), which costs ~4 s/frame on the /job bind mount. The route therefore runs upstream in
+# a container-local scratch dir and copies the result back once.
+SCRATCH = Path(os.environ.get("SCANFORGE_SCRATCH", "/tmp/scanforge-route"))
+# What ScanForge and the run's diagnostics read: every top-level file (meshes, texture, configs,
+# scanforge_*.json) and the online tracking poses. Everything, these included, is also kept in
+# DEBUG_ARCHIVE as written by upstream.
+EXPORT_DIRS = ("ob_in_cam",)
+DEBUG_ARCHIVE = "bundlesdf_debug.tar"
+# Upstream interpolates paths unquoted into shell commands (rm -rf {out_folder} && mkdir -p ...).
+SHELL_SAFE_PATH = r"/[A-Za-z0-9_./-]+"
+
+
+def archive_debug_tree(native, dest):
+    """Diagnostics only: a failed archive is reported and never invalidates a complete result."""
+    import tarfile
+    part = dest / (DEBUG_ARCHIVE + ".part")
+    try:
+        # One sequential file instead of ~60 small files per frame on the bind mount.
+        with open(part, "wb", buffering=1 << 24) as stream, tarfile.open(fileobj=stream, mode="w") as tar:
+            tar.add(native, arcname=dest.name)
+        part.replace(dest / DEBUG_ARCHIVE)
+    except Exception as e:
+        print(f"ScanForge: could not archive the BundleSDF debug tree: {type(e).__name__}: {e}", flush=True)
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def export_scratch(native, dest):
+    """Copy upstream's result files from the scratch dir and archive its full debug tree."""
+    import shutil
+    native, dest = Path(native), Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    if not native.is_dir():
+        return
+    for path in sorted(native.iterdir()):
+        if path.is_file():
+            shutil.copyfile(path, dest / path.name)
+        elif path.name in EXPORT_DIRS:
+            shutil.copytree(path, dest / path.name, dirs_exist_ok=True)
+    archive_debug_tree(native, dest)
+
+
+def scratch_dir(work):
+    """Container-local out_folder root for the route: shell-safe and outside the exported work dir."""
+    scratch = SCRATCH
+    if ".." in scratch.parts or not re.fullmatch(SHELL_SAFE_PATH, scratch.as_posix()):
+        raise ValueError(f"scratch path {scratch} must be a Linux path without spaces/shell metacharacters")
+    if scratch == work or work in scratch.parents or scratch in work.parents:
+        raise ValueError(f"scratch path {scratch} must not overlap the work dir {work}")
+    return scratch
+
+
 def run(work, upstream):
     work = Path(work).resolve()
     # Upstream still uses unquoted shell commands internally; reject such paths.
-    if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(work)):
+    if not re.fullmatch(SHELL_SAFE_PATH, str(work)):
         raise ValueError("upstream requires a Linux work path without spaces/shell metacharacters; use Docker")
     manifest = json.loads((work / "input/manifest.json").read_text())
     output = work / "output"
@@ -203,19 +260,31 @@ def run(work, upstream):
             raise ValueError("the BundleSDF route runs exactly one video")
         options, deviations = route_environment(manifest.get("options", {}))
         result.update(route="bundlesdf", deviations=deviations)
+        scratch = scratch_dir(work)
     else:
-        options = dict(CLASSIC_ENV)
+        options, scratch = dict(CLASSIC_ENV), None
     env.update(options)
     for component in manifest["components"]:
         cid = component["id"]
         dest = output / str(cid)
+        native = scratch / str(cid) if route else dest
         args = [sys.executable, str(Path(upstream)/"run_custom.py"), "--mode", "run_video",
-                "--video_dir", str(work/"input"/str(cid)), "--out_folder", str(dest),
+                "--video_dir", str(work/"input"/str(cid)), "--out_folder", native.as_posix(),
                 "--use_segmenter", "0", "--use_gui", "0", "--debug_level", "2"]
         # run_video already invokes global refinement. Do not accidentally run it twice.
         reasons = FailReasons()
-        run_checked(args, on_line=reasons, cwd=upstream, env=env)
+        try:
+            run_checked(args, on_line=reasons, cwd=upstream, env=env)
+        except BaseException:
+            if route:  # the debug tree is the diagnosis, but never mask upstream's own error
+                try:
+                    export_scratch(native, dest)
+                except Exception as e:
+                    print(f"ScanForge: could not export the scratch dir after the failure: {type(e).__name__}: {e}",
+                          flush=True)
+            raise
         if route:
+            export_scratch(native, dest)
             frames, track = route_frames(dest, component["frame_ids"], reasons.reasons)
             result["components"].append({"id": cid, "geometry": f"{cid}/textured_mesh.obj", "frames": frames,
                                          "settings": options, **track})
