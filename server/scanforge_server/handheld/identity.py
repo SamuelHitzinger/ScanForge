@@ -218,6 +218,84 @@ def extract_observation(frame_id, t, rgb, mask, patch=None, *, depth=None, valid
                        (*lo, *(lo + span)) if len(xx) else None, silhouette(mask))
 
 
+def _aligned(a, b, cfg):
+    """Silhouette ``a`` moved by the translation that maximises its overlap with ``b``.
+
+    Searched within the pending-association displacement bound of ``a``'s extent.
+    Returns (extent of a, shift y, shift x, shifted a), in grid cells.
+    """
+    h, w = a.shape
+    ys, xs = np.nonzero(a)
+    size = np.array([np.ptp(xs) + 1, np.ptp(ys) + 1], float)
+    # Linear cross-correlation (zero padded): overlap[s] = sum_x a(x) b(x + s).
+    shape = (2 * h, 2 * w)
+    overlap = np.rint(np.fft.irfft2(np.conj(np.fft.rfft2(a.astype(float), shape)) *
+                                    np.fft.rfft2(b.astype(float), shape), shape))
+    dy, dx = np.r_[0:h, -h:0][:, None], np.r_[0:w, -w:0][None, :]
+    limit = cfg['pending_max_displacement_ratio'] * size
+    # Ties prefer the smallest motion; the penalty is always below one pixel of overlap.
+    overlap = np.where((np.abs(dx) <= limit[0]) & (np.abs(dy) <= limit[1]),
+                       overlap - 1e-7 * (dx ** 2 + dy ** 2), -np.inf)
+    iy, ix = np.unravel_index(np.argmax(overlap), overlap.shape)
+    sy, sx = int(dy[iy, 0]), int(dx[0, ix])
+    shifted = np.zeros_like(a)
+    shifted[max(sy, 0):h + min(sy, 0), max(sx, 0):w + min(sx, 0)] = \
+        a[max(-sy, 0):h - max(sy, 0), max(-sx, 0):w - max(sx, 0)]
+    return size, sy, sx, shifted
+
+
+def _to_image(grid, shape):
+    """A coarse silhouette at image resolution, eroded by one grid cell so that the
+    resampling never grows it."""
+    h, w = shape
+    mask = labels.resize_nearest(grid, (w, h))
+    cell = int(np.ceil(max(h / grid.shape[0], w / grid.shape[1])))
+    return cv2.erode(mask.astype(np.uint8), np.ones((2 * cell + 1, 2 * cell + 1), np.uint8)).astype(bool)
+
+
+def previous_extent(previous, mask, config=None):
+    """Where the last accepted (hand-free) target silhouette lies now, in image pixels.
+
+    The previous TRACKING silhouette is moved onto ``mask`` by the best-overlap translation
+    of the continuity guard; None without silhouettes. Its pixels were target one tracking
+    frame ago, so a hand box claiming them now is not, by itself, evidence of fingers. It
+    is never widened: pixels beside the target, where gripping fingers are, stay outside.
+    """
+    cfg = config_with(config)
+    current = silhouette(mask)
+    a = previous.silhouette if previous is not None else None
+    if a is None or a.shape != current.shape or not a.any() or not current.any():
+        return None
+    return _to_image(_aligned(a, current, cfg)[3], np.asarray(mask).shape)
+
+
+def exemplar_extent(match, shape, config=None):
+    """A trusted exemplar's own silhouette carried into this image by its verified matches.
+
+    ``match`` comes from exemplar_target_points(..., with_match=True). A similarity
+    transform (rotation, scale, translation) is fitted to the mutually verified
+    correspondences by RANSAC with a tolerance of 5 % of the matched extent (an
+    implementation tolerance). At least half of them, and never fewer than
+    ``sift_min_inliers``, must agree, else there is no extent: a view change a similarity
+    cannot explain is no evidence of where the target ends. Never widened.
+    """
+    cfg = config_with(config)
+    exemplar = match.get('exemplar')
+    if exemplar is None or exemplar.silhouette is None or not exemplar.silhouette.any():
+        return None
+    dst = np.asarray(match['points'], np.float32)
+    src = np.asarray(match['exemplar_points'], np.float32)
+    if len(dst) < cfg['sift_min_inliers']:
+        return None
+    tolerance = max(.05 * float(np.max(np.ptp(dst, axis=0))), 1.)
+    M, inliers = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=tolerance)
+    if M is None or inliers is None or inliers.sum() < max(cfg['sift_min_inliers'], len(dst) / 2):
+        return None
+    h, w = shape
+    source = _to_image(exemplar.silhouette, (exemplar.image_size[1], exemplar.image_size[0]))
+    return cv2.warpAffine(source.astype(np.uint8), M, (w, h), flags=cv2.INTER_NEAREST).astype(bool)
+
+
 def continuity(previous, current, config=None):
     """Frame-to-frame merge guard for propagation while tracking.
 
@@ -236,22 +314,7 @@ def continuity(previous, current, config=None):
             or not a.any() or not b.any()):
         return {'measured': False, 'ok': True, 'novel_fraction': None}
     h, w = a.shape
-    ys, xs = np.nonzero(a)
-    size = np.array([np.ptp(xs) + 1, np.ptp(ys) + 1], float)
-    # Linear cross-correlation (zero padded): overlap[s] = sum_x a(x) b(x + s).
-    shape = (2 * h, 2 * w)
-    overlap = np.rint(np.fft.irfft2(np.conj(np.fft.rfft2(a.astype(float), shape)) *
-                                    np.fft.rfft2(b.astype(float), shape), shape))
-    dy, dx = np.r_[0:h, -h:0][:, None], np.r_[0:w, -w:0][None, :]
-    limit = cfg['pending_max_displacement_ratio'] * size
-    # Ties prefer the smallest motion; the penalty is always below one pixel of overlap.
-    overlap = np.where((np.abs(dx) <= limit[0]) & (np.abs(dy) <= limit[1]),
-                       overlap - 1e-7 * (dx ** 2 + dy ** 2), -np.inf)
-    iy, ix = np.unravel_index(np.argmax(overlap), overlap.shape)
-    sy, sx = int(dy[iy, 0]), int(dx[0, ix])
-    shifted = np.zeros_like(a)
-    shifted[max(sy, 0):h + min(sy, 0), max(sx, 0):w + min(sx, 0)] = \
-        a[max(-sy, 0):h - max(sy, 0), max(-sx, 0):w - max(sx, 0)]
+    size, sy, sx, shifted = _aligned(a, b, cfg)
     band = cfg['continuity_band_ratio'] * size.max()
     novel = b & (cv2.distanceTransform((~shifted).astype(np.uint8), cv2.DIST_L2, 5) > band)
     fraction = float(novel.sum() / b.sum())
@@ -309,6 +372,7 @@ def local_similarity(a, b, config=None, *, return_points=False):
     result = {'score': float(count / len(good)), 'inliers': count, 'status': 'verified'}
     if return_points:
         result['points'] = np.asarray(pa[ia][keep], float).tolist()
+        result['ref_points'] = np.asarray(pb[ib][keep], float).tolist()
     return result
 
 
@@ -353,24 +417,29 @@ def verified_target_points(candidate, trusted, config=None):
     return local_similarity(candidate, trusted, cfg, return_points=True).get('points', [])
 
 
-def exemplar_target_points(candidate, exemplars, config=None):
+def exemplar_target_points(candidate, exemplars, config=None, *, with_match=False):
     """Target support inside a fresh hand proposal while no session is committed.
 
     During re-acquisition there is no recent accepted frame, so the trusted target evidence
     is the exemplars: the immutable seeds and the gallery, both built from tracking frames
     only. Returns the candidate-image inlier points of the exemplar with the most verified
-    local correspondences (fundamental-matrix RANSAC with spatially spread inliers, the
-    re-acquisition evidence), else []. Like verified_target_points this only keeps pixels
-    from being claimed by an unverified hand box; it never accepts an identity, adds
-    appearance memory, or deletes a hand on confidence alone.
+    local correspondences, else []. As for gallery corroboration the geometry must be
+    MUTUAL: candidate->exemplar AND exemplar->candidate ratio-test matches verified by
+    fundamental-matrix RANSAC with spread inliers. One-way matches (repeated texture, a
+    hand box over half the image while the target is absent) are no target evidence. The
+    hand proposal contains the hand, so its appearance cannot gate this. Like
+    verified_target_points this only keeps pixels from being claimed by an unverified hand
+    box; it never accepts an identity, adds appearance memory, or deletes a hand on
+    confidence alone. ``with_match`` returns {'points', 'exemplar_points', 'exemplar'}.
     """
     cfg = config_with(config)
-    best = []
+    best = {'points': [], 'exemplar_points': [], 'exemplar': None}
     for exemplar in exemplars:
         result = local_similarity(candidate, exemplar, cfg, return_points=True)
-        if result['status'] == 'verified' and len(result['points']) > len(best):
-            best = result['points']
-    return best
+        if (result['status'] == 'verified' and len(result['points']) > len(best['points'])
+                and local_similarity(exemplar, candidate, cfg)['status'] == 'verified'):
+            best = {'points': result['points'], 'exemplar_points': result['ref_points'], 'exemplar': exemplar}
+    return best if with_match else best['points']
 
 
 def gallery_corroboration(current, previous, exemplars, config=None):
@@ -458,9 +527,11 @@ class IdentityTracker:
         self.gallery.append(_owned(obs))
         self.gallery = self.gallery[-self.config['gallery_size']:]
 
-    def anchor(self, obs, *, seed=True):
+    def anchor(self, obs, *, seed=True, remember=True):
         # A trusted prompt says WHICH object, not that its mask is plausible: the same
         # depth-spread veto as every tracked frame applies (e.g. a seed grown into the table).
+        # remember=False tracks a review anchor without adding its view to the gallery (its
+        # mask had a hand/target conflict, so it is no whole-object view).
         spread_veto = obs.depth_spread is not None and obs.depth_spread > self.config['depth_max_spread_m']
         if obs.area < self.config['min_visible_fraction'] or spread_veto:
             row = self.step([], frame_id=obs.frame_id, ambiguous=True)
@@ -469,7 +540,7 @@ class IdentityTracker:
             return row
         if seed:
             self.seeds = (*self.seeds, _owned(obs))
-        else:
+        elif remember:
             self._remember(obs)
         self.tracklet_id = f't{obs.frame_id}'
         self.status, self.pending, self.pending_count, self.ambiguous = 'tracking', None, 0, False
@@ -484,7 +555,8 @@ class IdentityTracker:
                           'depth_available': obs.depth is not None, 'depth_veto': False,
                           'modalities': {}, 'reason': 'trusted_anchor'}, 'candidate': 'anchor'}
         self.rows.append(row)
-        self.events.append({**row, 'event': 'anchor', 'memory_change': 'immutable_seed' if seed else 'review_anchor'})
+        self.events.append({**row, 'event': 'anchor', 'memory_change': ('immutable_seed' if seed else
+                            'review_anchor' if remember else None)})
         return row
 
     def score(self, obs):

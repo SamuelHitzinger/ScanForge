@@ -384,3 +384,58 @@ def test_confirmed_reacquisition_view_still_needs_the_gallery_safeguards():
                                          {'route': 'blocked'}))
     assert row['identity_status'] == 'tracking'
     assert tr.memory_ids == (0,)  # blocked admission evidence: tracked, not remembered
+
+
+def test_exemplar_target_points_need_mutual_geometry():
+    # Opus identity-1: one-way matches to any exemplar released a hand box's pixels. Repeated
+    # texture matches the exemplar from the candidate's side only (each exemplar feature has
+    # two equally good partners), so it is no target evidence for a hand proposal.
+    from dataclasses import replace
+    from scanforge_server.handheld.identity import exemplar_target_points
+    exemplar, base = textured_observation(0), textured_observation(1)
+    assert len(exemplar_target_points(base, [exemplar])) >= IDENTITY_CONFIG['sift_min_inliers']
+    pixels = np.vstack([base.pixel_xy, base.pixel_xy + [0., 40.]])
+    repeated = replace(base, pixel_xy=pixels, xy=(pixels - pixels.min(0)) / np.ptp(pixels, axis=0),
+                       descriptors=np.vstack([base.descriptors] * 2))
+    assert local_similarity(repeated, exemplar)['status'] == 'verified'
+    assert local_similarity(exemplar, repeated)['status'] == 'insufficient'
+    assert exemplar_target_points(repeated, [exemplar]) == []
+
+
+def _partial_view(fid, angle_deg, visible):
+    """A view of one 100-feature target of which only ``visible`` features are in the mask."""
+    from dataclasses import replace
+    rng = np.random.default_rng(11)
+    xyz = rng.uniform([-.8, -.6, 2.], [.8, .6, 4.], (100, 3)) + [fid * .01, 0, 0]
+    descriptors = rng.normal(size=(100, 128)).astype(np.float32)
+    xy = (xyz[:, :2] / xyz[:, 2:] * 500 + [250, 250])[visible]
+    a = np.radians(angle_deg)
+    return replace(observation(fid), xy=(xy - xy.min(0)) / np.ptp(xy, axis=0), pixel_xy=xy,
+                   image_size=(1000, 500), descriptors=descriptors[visible],
+                   patch=np.array([np.cos(a), 0., np.sin(a)]), colour=np.array([1., 0., 0.]), box_ratio=None)
+
+
+def test_associated_dip_without_verified_exemplar_evidence_still_resets_confirmation():
+    # Opus tests-docs-2: the pause also needs verified local evidence with a TRUSTED exemplar.
+    # Here the dip is associated with the pending frame (it shows the half of the target the
+    # seed never saw, which the pending frame also shows), so only that gate resets it.
+    from dataclasses import replace
+    tr = IdentityTracker()
+    tr.anchor(_partial_view(0, 0, slice(0, 60)))
+    tr.add_negative(replace(observation(0, other=True), patch=np.array([0., 1., 0.]),
+                            colour=np.array([0., 1., 0.])))
+    tr.step([], frame_id=1)
+    tr.step([Candidate('target', _partial_view(2, 40, slice(None)))], frame_id=2)
+    assert tr.pending_count == 1
+    dip = _partial_view(3, 60, slice(60, 100))
+    from scanforge_server.handheld.identity import _pending_association
+    assert _pending_association(dip, tr.pending, tr.config)  # the association gate holds
+    row = tr.step([Candidate('target', dip)], frame_id=3)
+    assert row['scores']['reason'] == 'uncertain_band'
+    assert row['scores']['runner_up_margin'] >= IDENTITY_CONFIG['runner_up_margin']
+    assert row['scores']['modalities']['local']['positive'] is None
+    assert 'confirmation' not in row['scores']
+    assert tr.pending_count == 0 and tr.pending is None
+    for fid in (4, 5):
+        row = tr.step([Candidate('target', _partial_view(fid, 40, slice(None)))], frame_id=fid)
+    assert row['identity_status'] == 'reacquire_pending'  # two clears after a reset: not yet

@@ -798,4 +798,36 @@ dimensions and reports together.
   - **Manifest:** `manifest-v4.json` still carries v3 selection text and run ids beside
     `changes_v4`. It is left as declared, because its hash is in the source lock.
     `changes_v4` and the v4 driver are authoritative.
+- **Hand/target conflict fix (2026-10-29/30).** Pixels a hand proposal releases for the
+  target may be fingers. The finding came from both reviews.
+  - **The leak:** these pixels reached identity features, gallery admission, review-anchor
+    seeds and SAM 2 session memory. At re-acquisition, the whole hand was released when the
+    refinement failed.
+  - **Release and resolution:**
+    - The release is now bounded by the target support.
+    - Pixels outside the verified region stay *unresolved*. The verified region is the hull
+      of mutual correspondences, plus an exemplar silhouette moved here or the last accepted
+      silhouette.
+    - Unresolved pixels are treated as hand everywhere.
+  - **Conflict frames:** they are UNCERTAIN where released. They never enter the gallery or
+    SAM memory.
+  - **Policy change, user-visible:**
+    - If the refinement can't separate hand and target at re-acquisition, the frame offers
+      no candidates. Re-acquisition then waits for a separable or absent hand.
+    - If a hand mask swallows a tapped seed or review object, the tap refuses to seed and asks
+      for review.
+    - This replaces part of e0a8191: a *separable* false hand box still re-acquires. Neither
+      case occurs on the 10 dev scenes.
+  - **Driver defects:** the v4 driver's defects are fixed. The as-run copy and the remaining
+    findings are in `final-gates-20261029/DRIVER-FIXES.md`.
+  - **Measured, masks only, candidate 0:**
+    - All 10 dev scenes, fix before the follow-up for SAM memory, non-separable
+      re-acquisition and taps:
+      - retention unchanged on every scene;
+      - zero identity switches and absent-target false positives;
+      - gallery admissions on conflict frames 12 → 0;
+      - exit/re-entry's 29 false conflicts (one-way matches) gone.
+    - A first, hull-only design was rejected: it cost camera_orbit 95 → 15 %.
+  - **Pending:** the follow-up's GPU check on the 4 conflict scenes, and Sol's review of the
+    fix.
 

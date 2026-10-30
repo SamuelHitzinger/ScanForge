@@ -616,11 +616,18 @@ def test_hand_proposal_over_the_seed_tap_is_refined_or_dropped(tmp_path, separab
     model = TapHand()
     report = run_masks(tmp_path, req, model)
     assert not model.seen[40, 50]  # the seed tap (tracking pixels) is never hand
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000000.png')
     if separable:
         assert model.seen[60, 80]  # real fingers remain the occluder
+        assert report['frames'][0]['identity_status'] == 'tracking'
     else:
         assert not model.seen.any()  # an unresolved conflict drops the proposal
-    assert report['frames'][0]['identity_status'] == 'tracking'
+        # 2026-10-30: a tap says which object, not which pixels under the hand are object. The
+        # dropped proposal swallowed the whole tapped object, so no seed (an immutable identity
+        # exemplar) may be taken from those pixels: the frame asks for review instead of
+        # seeding on what may be fingers. They are UNCERTAIN, never OBJECT.
+        assert report['frames'][0]['identity_status'] != 'tracking'
+        assert not (lab == labels.OBJECT).any() and lab[60, 80] == labels.UNCERTAIN
 
 
 def test_reacquisition_frames_detect_and_exclude_the_hand(tmp_path):
@@ -731,7 +738,8 @@ def test_false_hand_box_over_the_held_target_does_not_block_reacquisition(tmp_pa
     fingers = np.zeros((320, 400), bool); fingers[240:300, 200:260] = True  # below the target
     class FalseHand(TwoObjectVideo):
         def detect(self, image, prompt):
-            return [[190, 70, 290, 310]] if prompt == 'hand' else []
+            # A non-separable box at the seed tap refuses the seed (see the seed-tap test).
+            return [[190, 70, 290, 310]] if prompt == 'hand' and (separable or self.commits) else []
         def image_mask(self, image, **kwargs):
             if kwargs.get('box') is not None:
                 if kwargs.get('point_labels'):  # verified target points as negatives
@@ -741,20 +749,34 @@ def test_false_hand_box_over_the_held_target_does_not_block_reacquisition(tmp_pa
             return super().image_mask(image, **kwargs)
     models = FalseHand(fail_frame=1)
     report = run_masks(tmp_path, req, models)
-    assert models.commits == [0, 4]
-    assert [r['identity_status'] for r in report['frames']][1:] == [
-        'lost', 'reacquire_pending', 'reacquire_pending', 'tracking', 'tracking']
-    frame, hand, obj = models.session_hands[-1]
-    assert frame == 4 and obj[120:240, 120:280].all() and not (obj & hand).any()
     events = [json.loads(line) for line in
               (tmp_path / req['staging'] / 'events.jsonl').read_text(encoding='utf-8').splitlines() if line]
     conflicts = [e for e in events if e['event'] == 'hand_target_conflict']
     assert conflicts and all(e['mode'] == 'reacquisition' and e['resolved'] is separable for e in conflicts)
+    if not separable:
+        # 2026-10-30: when the refinement cannot tell the hand box from the target, even the
+        # verified region may hold fingers lying across it, so re-acquisition waits for a frame
+        # with a separable or absent hand (here: never, so the clip asks for review). The real
+        # hand stays the occluder and nothing under the box is OBJECT.
+        assert models.commits == [0] and 'tracking' not in [r['identity_status'] for r in report['frames']][1:]
+        assert [e['id'] for e in events if e['event'] == 'reacquisition_deferred'] == [2, 3, 4, 5]
+        lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000004.png')
+        assert lab[295, 230] == labels.OCCLUDER and not (lab == labels.OBJECT).any()
+        return
+    assert models.commits == [0, 4]
+    assert [r['identity_status'] for r in report['frames']][1:] == [
+        'lost', 'reacquire_pending', 'reacquire_pending', 'tracking', 'tracking']
+    frame, hand, obj = models.session_hands[-1]
+    # The session object is the target pixels the verified correspondences resolve: never a
+    # finger, nor any released pixel outside their hull (2026-10-30: such pixels used to be
+    # trusted, which let fingers into the session; see test_hh_hand_conflict.py).
+    target = models.mask(np.zeros((320, 400, 3), np.uint8))
+    assert frame == 4 and obj[150:190, 170:230].all() and obj.sum() > .4 * target.sum()
+    assert not (obj & ~target).any() and not (obj & hand).any()
     lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000004.png')
-    if separable:
-        assert hand[270, 230] and lab[270, 230] == labels.OCCLUDER  # the real hand stays tracked
-    else:
-        assert not hand.any() and lab[270, 230] == labels.UNCERTAIN  # dropped: undecided, never OBJECT
+    # The release is bounded by the verified target support: the real hand beyond it stays
+    # tracked.
+    assert hand[295, 230] and lab[295, 230] == labels.OCCLUDER
 
 
 def test_pre_seed_span_is_corroborated_forward_from_its_left_anchor(tmp_path):

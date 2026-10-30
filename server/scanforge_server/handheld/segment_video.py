@@ -23,8 +23,8 @@ from PIL import Image
 
 from . import labels
 from .identity import (Candidate, IdentityTracker, calibration_status, config_with, depth_statistics,
-                       exemplar_target_points, extract_observation, gallery_corroboration,
-                       target_support, verified_target_points)
+                       exemplar_extent, exemplar_target_points, extract_observation, gallery_corroboration,
+                       previous_extent, target_support, verified_target_points)
 from .masks import (MODEL_REVISIONS, apply_review_corrections, excluded, native_to_tracking,
                     read_json, reconstruction_usable, validate_report, write_review_image)
 from .provenance import atomic_json
@@ -391,6 +391,14 @@ def _tap_region(mask, points, min_px, occluder=None, bridge_px=0.):
     return mask & (components == keep)
 
 
+def _verified_hull(points, shape):
+    """Filled convex hull of verified target correspondences (image pixels)."""
+    hull = np.zeros(shape, np.uint8)
+    if len(points) >= 3:
+        cv2.fillConvexPoly(hull, cv2.convexHull(np.round(np.asarray(points, np.float32)).astype(np.int32)), 1)
+    return hull.astype(bool)
+
+
 def _regions(mask, min_px, occluder=None, bridge_px=0.):
     """Significant connected regions of a mask. Pieces of one visible object split by fingers
     across it are joined through the occluder (dilated past the contact band)."""
@@ -435,6 +443,7 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
     tracker, committed = IdentityTracker(cfg), None
     raw_masks, rows_by_id, anchors, warnings, events, timings = {}, {}, [], [], [], []
     conflicts = {}  # pixels removed from a hand proposal: maybe fingers, so UNCERTAIN labels
+    unresolved_by_id = {}  # of those, pixels no verified target region covers (diagnostics)
     identity_events = []
     seed_index = next(i for i, f in enumerate(frames) if f['id'] == int(seed['frame_id']))
     seed_tracker = None
@@ -464,6 +473,7 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
             rgb = np.array(im.convert('RGB'))
         empty = np.zeros(rgb.shape[:2], bool)
         obj, hand, quality, trial = empty.copy(), empty.copy(), None, None
+        unresolved = empty
         prompts = _points(fid, corrections, seed, spaces, rgb.shape[:2], root)
         object_points = [p for p in prompts if p[2] == 'object']
         anchor = bool(object_points)
@@ -489,20 +499,32 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                                           point_labels=[1] + [0] * len(negative))
             return mask & refined
 
-        def protect_target(hm, box, target_points, support):
+        def protect_target(hm, box, target_points, support, extent=None):
             """A fresh hand proposal never keeps verified target pixels as hand.
 
-            Verified target correspondences are negatives for a refinement. With the
-            target's current extent (tracking), only pixels inside it may leave the hand and
-            they are UNCERTAIN (they may be fingers); a degenerate refinement (low quality or
-            mostly off the target) cannot tell fingers from target, so the whole extent leaves
-            the hand. Keeping it erased the target: the video tracker gave those pixels to the
-            hand object. Without an extent (re-acquisition) the refinement must release every
-            verified point, or the proposal is dropped for this frame, as for a seed tap; its
-            pixels are UNCERTAIN either way, never OBJECT. Returns (kept hand, released, event).
+            Verified target correspondences are negatives for a refinement. Only pixels
+            within the target's support may leave the hand: its last accepted extent widened
+            by the continuity band while tracking, else (re-acquisition) the verified target
+            region below widened by the same band. A degenerate refinement (low quality,
+            mostly off the target, or still claiming a verified point) cannot tell fingers
+            from target, so the whole support leaves the hand. Keeping it erased the target:
+            the video tracker gave those pixels to the hand object. The hand beyond the
+            support always stays hand.
+
+            Released pixels are claimed by the hand detector, so they may be fingers. Only
+            those in the verified target region are resolved as target: the hull of the
+            verified correspondences and ``extent`` (a trusted exemplar's own silhouette
+            carried here by those correspondences). While tracking, the caller also resolves
+            the last accepted silhouette moved onto the propagated mask. The rest stay
+            UNRESOLVED and never enter identity features, gallery evidence, the negative bank,
+            a seed or session object mask, or an OBJECT label. Every released pixel is
+            UNCERTAIN in this frame's labels. Returns (kept hand, released, unresolved, event).
             """
             refined, q = models.image_mask(rgb, box=box, points=target_points,
                                           point_labels=[0] * len(target_points))
+            verified = _verified_hull(target_points, hm.shape)
+            if extent is not None:
+                verified |= extent
             if support is not None:
                 dropped = hm & ~refined
                 inside = dropped & support
@@ -511,11 +533,26 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                 released = inside if reliable else hm & support
                 info = {'mode': 'tracking', 'reliable': bool(reliable), 'kept_off_target_px': int(outside.sum())}
             else:
+                ys, xs = np.nonzero(verified)
+                band = cfg['continuity_band_ratio'] * max(np.ptp(xs) + 1, np.ptp(ys) + 1) if len(xs) else 0.
+                support = cv2.distanceTransform((~verified).astype(np.uint8), cv2.DIST_L2, 5) <= band if len(xs) else verified
                 resolved = q >= cfg['proposal_min_quality'] and not any(_at(refined, target_points))
-                released = hm & ~refined if resolved else hm.copy()
-                info = {'mode': 'reacquisition', 'resolved': bool(resolved)}
-            return hm & ~released, released, {'verified_target_points': len(target_points),
-                                                'removed_hand_px': int(released.sum()), **info}
+                released = (hm & ~refined if resolved else hm) & support
+                info = {'mode': 'reacquisition', 'resolved': bool(resolved), 'exemplar_extent': extent is not None}
+            unresolved = released & ~verified
+            return hm & ~released, released, unresolved, {
+                'verified_target_points': len(target_points), 'removed_hand_px': int(released.sum()),
+                'unresolved_px': int(unresolved.sum()), 'kept_hand_px': int((hm & ~released).sum()), **info}
+
+        def resolve_tracking(open_, mask):
+            """While tracking, released pixels within the last accepted (hand-free) target
+            silhouette, moved onto this frame's target mask, are resolved as target."""
+            moved = previous_extent(tracker.last, mask, cfg)
+            resolved = open_ & moved if moved is not None else empty
+            events.append({'event': 'hand_target_resolution', 'id': fid, 'by': 'previous_extent',
+                           'measured': moved is not None, 'resolved_px': int(resolved.sum()),
+                           'unresolved_px': int((open_ & ~resolved).sum())})
+            return open_ & ~resolved
 
         is_excluded = excluded(fid, corrections)
         if is_excluded:
@@ -526,7 +563,11 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
         else:
             hand_points = [p for p in prompts if p[2] == 'occluder']
             taps = [p[:2] for p in object_points]
-            conflict = empty.copy()
+            # conflict: every pixel released from a hand proposal (UNCERTAIN in this frame);
+            # unresolved: the released pixels no verified target support covers. Those are
+            # excluded like the hand from every identity, memory and session input below.
+            conflict, unresolved = empty.copy(), empty.copy()
+            nonseparable = False  # a re-acquisition hand mask the refinement could not split
             # Fresh hand detections during early frames, periodically, at anchors, and on
             # every frame without a committed session: a re-acquisition never starts a
             # session without its hand track. Review occluder clicks always reseed it.
@@ -540,11 +581,17 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                     if taps and any(_at(hm, taps)):
                         # A tap is direct target evidence, so an unverified hand proposal over
                         # it is refined with the taps as negatives, or dropped if it still
-                        # claims a tap; it never deletes the tapped object from the seed.
+                        # claims a tap: it never deletes the tapped object from the seed. A tap
+                        # says WHICH object, not which pixels under the hand are object, so a
+                        # dropped proposal's pixels are UNRESOLVED (UNCERTAIN, and never in the
+                        # seed or session object) unless the tracked silhouette resolves them.
                         refined, q = models.image_mask(rgb, box=box, points=taps, point_labels=[0] * len(taps))
                         resolved = q >= cfg['proposal_min_quality'] and not any(_at(refined, taps))
                         events.append({'event': 'hand_tap_conflict', 'id': fid, 'resolved': bool(resolved),
                                        'removed_hand_px': int((hm & ~refined).sum() if resolved else hm.sum())})
+                        if not resolved:
+                            conflict |= hm
+                            unresolved |= hm
                         hm = hm & refined if resolved else np.zeros_like(hm)
                     elif tracker.status == 'tracking' and tracker.last is not None and hm.any():
                         target_points = verified_target_points(observe(hm), tracker.last, cfg)
@@ -552,40 +599,57 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                             # Refine, never simply suppress a hand by overlap or model
                             # confidence; nothing outside the last accepted target extent
                             # leaves the hand (protect_target).
-                            hm, released, info = protect_target(hm, box, target_points,
-                                                                target_support(tracker.last, hm.shape, cfg))
+                            hm, released, open_, info = protect_target(hm, box, target_points,
+                                                                       target_support(tracker.last, hm.shape, cfg))
                             events.append({'event': 'hand_target_conflict', 'id': fid, **info})
                             conflict |= released
+                            unresolved |= open_
                     elif committed is None and hm.any() and (tracker.seeds or tracker.gallery):
                         # Re-acquisition: every candidate excludes the hand, so a hand box
                         # that also covers the held target would block it forever. The
                         # trusted exemplars are the target evidence here.
-                        target_points = exemplar_target_points(observe(hm), (*tracker.seeds, *tracker.gallery), cfg)
+                        match = exemplar_target_points(observe(hm), (*tracker.seeds, *tracker.gallery), cfg,
+                                                       with_match=True)
+                        target_points = match['points']
                         if target_points:
-                            hm, released, info = protect_target(hm, box, target_points, None)
+                            hm, released, open_, info = protect_target(hm, box, target_points, None,
+                                                                       exemplar_extent(match, hm.shape, cfg))
                             events.append({'event': 'hand_target_conflict', 'id': fid, **info})
                             conflict |= released
+                            unresolved |= open_
+                            nonseparable |= not info['resolved']
                     hand |= hm
             hand_found |= bool(hand.any())
             if conflict.any():
                 conflicts[fid] = conflict
+            # Hand pixels and unresolved conflicts are excluded from ALL identity features.
+            occluded = hand | unresolved
+            # A frame whose hand proposal conflicted with the target is no whole-object
+            # view: it never enters the gallery, whichever branch accepts it.
+            blocked = {'route': 'blocked', 'reason': 'hand_target_conflict'} if conflict.any() else None
             if anchor:
                 obj, quality = models.seed_mask(rgb, points=[p[:2] for p in prompts],
                                                 point_labels=[int(p[2] == 'object') for p in prompts],
                                                 hand_mask=hand, prompt=request.get('prompt', ''),
                                                 depth=depth_args.get('depth'), valid=depth_args.get('valid'))
-                # Hand pixels and conflicts are excluded from ALL identity features.
-                obs_mask = labels.compose(obj, hand, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
-                row = tracker.anchor(observe(obs_mask, quality), seed=(fid == int(seed['frame_id'])))
+                if unresolved.any() and tracker.status == 'tracking':
+                    unresolved = resolve_tracking(unresolved, obj)
+                    occluded = hand | unresolved
+                obj = obj & ~unresolved  # a tap resolves its object, not the released hand pixels
+                obs_mask = labels.compose(obj, occluded, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
+                row = tracker.anchor(observe(obs_mask, quality), seed=(fid == int(seed['frame_id'])),
+                                     remember=blocked is None)
                 if reconstruction_usable(row):
-                    committed = models.new_session(rgb, obj, hand, fid, reverse=reverse, start_index=i if reverse else 0)
+                    # Unresolved pixels enter the session as hand, so they stay excluded later.
+                    committed = models.new_session(rgb, obj, hand | unresolved, fid, reverse=reverse,
+                                                   start_index=i if reverse else 0)
                     anchors.append(i)
                     # Build a negative crop bank from spatially disjoint proposals, never
-                    # from uncertain/pending target predictions.
+                    # from uncertain/pending target predictions or released hand pixels.
                     proposals = models.proposals(rgb, request.get('prompt', ''))
                     events.append({'event': 'proposals', 'id': fid, 'count': len(proposals), 'purpose': 'negative_bank'})
                     for mask, q, source in proposals:
-                        if not (mask & obj).any() and mask.any():
+                        if not (mask & (obj | conflict)).any() and mask.any():
                             tracker.add_negative(observe(mask, q))
                 else:
                     committed = None
@@ -593,37 +657,61 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                 trial, obj, propagated_hand = models.trial(committed, rgb, fid, hand_mask=hand if hand.any() else None,
                                                           reverse=reverse)
                 hand |= propagated_hand
+                if unresolved.any():
+                    unresolved = resolve_tracking(unresolved, obj)
+                occluded = hand | unresolved
                 obj = refine_negatives(obj)
                 # Video object_score_logits are NOT predicted IoU. Obtain an actual
                 # image-head IoU on the sparse memory-update cadence instead.
-                obs_mask = labels.compose(obj, hand, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
+                # The trial was not prompted with unresolved pixels as hand (they may be the
+                # target), so whatever it predicts there is excluded here instead, and its
+                # prediction never becomes memory (below).
+                obs_mask = labels.compose(obj, occluded, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
                 box_ratio = None
                 obs = observe(obs_mask)
                 admission = {}
                 if obs_mask.any() and i % cfg['memory_every'] == 0:
-                    quality, box_ratio = models.memory_quality(
-                        rgb, obs_mask, occluder=hand, observation=obs, previous=tracker.last,
-                        trusted=(*tracker.seeds, *tracker.gallery), diagnostics=admission)
+                    if blocked:
+                        admission = dict(blocked)  # unmeasured quality: never admitted
+                    else:
+                        quality, box_ratio = models.memory_quality(
+                            rgb, obs_mask, occluder=hand, observation=obs, previous=tracker.last,
+                            trusted=(*tracker.seeds, *tracker.gallery), diagnostics=admission)
                 obs = replace(obs, quality=quality, box_ratio=box_ratio)
                 row = tracker.step([Candidate('propagation', obs)] if obj.any() else [], frame_id=fid, ambiguous=True)
                 if admission:
                     row['scores']['memory_admission'] = admission
                 if reconstruction_usable(row):
-                    committed = (models.new_session(rgb, obj, hand, fid, reverse=reverse, start_index=i if reverse else 0)
-                                 if prompts else trial)
+                    if prompts:
+                        committed = models.new_session(rgb, obj & ~unresolved, hand | unresolved, fid,
+                                                       reverse=reverse, start_index=i if reverse else 0)
+                    elif not conflict.any():
+                        committed = trial
+                    # Otherwise the trial's prediction may hold released fingers: a conflict
+                    # frame never becomes SAM memory, and the next frame propagates from the
+                    # last frame without one (session indices stay contiguous).
                 else:
                     # End at the last accepted frame. Neither cached outputs nor memory
                     # from the failed frame are ever reused in a subsequent session.
                     committed, trial = None, None
                     events.append({'event': 'session_end', 'id': fid, 'reason': row['scores']['reason']})
             else:
-                proposed = models.proposals(rgb, request.get('prompt', ''))
+                if nonseparable:
+                    # The refinement could not tell the hand from the target here, so even the
+                    # verified region may hold fingers: no candidate (or session) starts in this
+                    # frame. A later frame with a separable or absent hand re-acquires.
+                    proposed = []
+                    events.append({'event': 'reacquisition_deferred', 'id': fid,
+                                   'reason': 'hand_target_not_separable'})
+                else:
+                    proposed = models.proposals(rgb, request.get('prompt', ''))
                 candidates, masks, obs_masks = [], {}, {}
                 for j, (mask, q, source) in enumerate(proposed):
-                    # The hand is never part of a candidate, its features or a new session.
-                    mask = refine_negatives(mask) & ~hand
+                    # The hand and unresolved conflicts are never part of a candidate, its
+                    # features or a new session (a hand+target proposal keeps only the target).
+                    mask = refine_negatives(mask) & ~occluded
                     key = f'{fid}:{j}'
-                    obs_mask = labels.compose(mask, hand, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
+                    obs_mask = labels.compose(mask, occluded, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
                     candidates.append(Candidate(key, observe(obs_mask, q), source))
                     masks[key] = mask
                     obs_masks[key] = obs_mask
@@ -642,6 +730,8 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
 
                 def measure(candidate):
                     """Gallery-admission evidence for the candidate that confirmed (lazy)."""
+                    if blocked:
+                        return replace(candidate.observation, box_ratio=None), dict(blocked)
                     admission = {}
                     q, ratio = models.memory_quality(rgb, obs_masks[candidate.key], occluder=hand,
                                                      observation=candidate.observation, previous=previous,
@@ -650,10 +740,13 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                 row = tracker.step(candidates, frame_id=fid, ambiguous=True, measure=measure)
                 obj = masks.get(row.get('candidate'), empty)
                 if reconstruction_usable(row):
-                    committed = models.new_session(rgb, obj, hand, fid, reverse=reverse, start_index=i if reverse else 0)
+                    committed = models.new_session(rgb, obj, hand | unresolved, fid, reverse=reverse,
+                                                   start_index=i if reverse else 0)
                     anchors.append(i)
                     events.append({'event': 'session_start', 'id': fid, 'reason': 'confirmed_reacquisition'})
-        raw_masks[fid] = (obj.copy(), hand.copy(), bool(hand.any()))
+        raw_masks[fid] = (obj & ~unresolved, hand.copy(), bool(hand.any()))
+        if unresolved.any():
+            unresolved_by_id[fid] = int(unresolved.sum())
         rows_by_id[fid] = row
         row['direction'] = 'backward' if reverse else 'forward'
         if i == seed_index:
@@ -742,6 +835,7 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
         row['bidirectional_checked'] = fid in disagreement
         row['disagreement_px'] = int(disagreement[fid].sum()) if fid in disagreement else None
         row['hand_conflict_px'] = int(conflicts[fid].sum()) if fid in conflicts else 0
+        row['hand_conflict_unresolved_px'] = int(unresolved_by_id.get(fid, 0))
         labels.save(stage / f'labels_track/f_{fid:06d}.png', lab)
         if frame.get('use', {}).get('pose'):
             with Image.open(root / f'images/f_{fid:06d}.jpg') as im:

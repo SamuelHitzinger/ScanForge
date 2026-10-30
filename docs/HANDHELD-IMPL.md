@@ -61,8 +61,10 @@ server/scanforge_server/handheld/
   merge_static.py  Phase 3 static-pass merge (scale sheet + base)                      [phase3]
   refine.py        Phase 3 2DGS / PGSR refinement adapter (fixed validated poses)      [phase3]
   experiments/e1.py e2.py e3.py gates.py gates.json   §6 experiments and frozen gates  [experiments]
+  evaluation_frames.py  §6 E1 calibration/evaluation frame selection (whole-scan / pre-event) [experiments]
 server/benchmarks/make_handheld_scene.py   Blender handheld generator (§6)             [blender]
 server/benchmarks/run_handheld_bench.py    end-to-end synthetic benchmark -> gate report [experiments]
+server/benchmarks/simulated_review.py      reported-only simulated review tap            [experiments]
 server/scripts/bundlesdf/                  WSL2/Docker bring-up for BundleSDF           [bundlesdf]
 ScanForge/Handheld/                         phone handheld mode (§7) + Phase 2 live     [ios-*]
 web/app.js, web/styles.css                  handheld review UI + viewer (§9)            [web]
@@ -451,6 +453,41 @@ Recorded so this contract matches the code; the reasons are in plan §13.
    - The area-stability rule gates only gallery admission.
    - Unmeasured IoU is `null`.
    - Fresh hand proposals are refined with verified target negatives.
+   - **Gallery admission (cde4d7c).** A geometry route applies when only the box head
+     disagrees. It needs:
+     - two-way silhouette continuity;
+     - plausible depth;
+     - mutual F-RANSAC matches to a trusted exemplar.
+
+     A confirmed re-acquired view may enter the gallery. The gallery cadence counts sequence
+     frames.
+   - **Hand/target conflicts (2026-10-30).** `protect_target` returns
+     `(kept hand, released, unresolved, event)`.
+     - **Released:** pixels leaving a hand proposal, bounded by the target support. That is
+       the last extent while tracking, or the verified region widened by the continuity band
+       at re-acquisition.
+     - **Resolved:** released pixels inside the verified region. That region is the hull of
+       the mutual correspondences, plus `identity.exemplar_extent` (a trusted exemplar's
+       silhouette moved here by a RANSAC similarity) or `identity.previous_extent` (the last
+       accepted silhouette).
+     - **Unresolved:** all other released pixels. They count as hand for identity features,
+       gallery evidence, the negative bank, seed and session object masks and raw masks, and
+       they enter new sessions as hand.
+
+     How frames with a conflict are treated:
+     - A conflict frame is UNCERTAIN where it released pixels.
+     - It never enters the gallery: memory admission is `blocked`, and a review anchor uses
+       `anchor(remember=False)`.
+     - It never becomes SAM memory, because the committed session is not advanced.
+     - A non-separable re-acquisition frame offers no candidates (`reacquisition_deferred`).
+     - An unresolved seed/review-tap conflict leaves the dropped proposal's pixels unresolved,
+       so a hand mask that swallows the tapped object refuses the seed and asks for review.
+
+     New fields and helpers:
+     - `exemplar_target_points` requires mutual matches.
+     - Report rows carry `hand_conflict_px` and `hand_conflict_unresolved_px`.
+     - Events: `hand_target_conflict` (with `unresolved_px` and `kept_hand_px`),
+       `hand_target_resolution` and `reacquisition_deferred`.
 6. **Poses.**
    - Near-duplicate stationary views are deferred before mapping and then registered by
      PnP (never a copied pose).
@@ -469,7 +506,8 @@ Recorded so this contract matches the code; the reasons are in plan §13.
      - **Eligible:** zero identity switches and absent-target false positives in every
        clip, with leakage within the frozen limits.
      - **Wrong joins:** count only beyond the scene's oracle-mask control. Unknown E1
-       verdicts are reported, not blocking.
+       verdicts are reported, not blocking. A row with no E1 block, or a failed one, is
+       `E1 not evaluated` and blocks.
      - **Ambiguous clips:** an explicit pose refusal counts as abstention.
      - **Ranking:** clips meeting the frozen retention/transition floors first, then
        retention, recovery, delay.
