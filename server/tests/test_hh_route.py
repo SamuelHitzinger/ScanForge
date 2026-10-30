@@ -238,6 +238,20 @@ def test_prepare_route_input_scales_K_and_depth_to_max_side(tmp_path):
     assert np.array(Image.open(root / "hh/work/input/0/depth/f_000000.png")).shape == (2, 2)
 
 
+def test_prepare_route_refuses_a_stream_thinned_below_min_fps_by_omissions(tmp_path):
+    # Ingest accepted the recorded cadence; lost identity can still leave too few frames.
+    from scanforge_server.handheld.poses import bundlesdf_route as route
+    root = route_job(tmp_path)
+    report = root / "hh/masks/0123456789abcdef/report.json"
+    data = json.loads(report.read_text())
+    for f in data["frames"]:
+        if f["id"] in (1, 5):
+            f["identity_status"] = "lost"
+    report.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="needs at least 10 fps"):
+        route.prepare_route_input(root, root / "hh/work/input")
+
+
 def test_prepare_route_requires_track_labels(tmp_path):
     import shutil
     from scanforge_server.handheld.poses import bundlesdf_route as route

@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ...config import settings
 from .. import labels, transitions as transition_policy
 from ..provenance import atomic_json, mask_directory, sha256
 from .bundlesdf import (DEFAULT_IMAGE, UPSTREAM_COMMIT, EnvironmentBlocked, _code_hash, _command,
@@ -160,6 +161,12 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
     stream = {"tracking_frames": len(track_ids), "input_frames": len(used), "omitted": omitted,
               "duration_s": duration, "cadence_fps": (len(used) - 1) / duration if duration > 0 else None,
               "longest_gap_s": float(gaps.max()), "longest_gap_after": used[int(gaps.argmax())]}
+    # Ingest checked the recorded cadence; omitted frames (lost identity, mask edits, no depth)
+    # can thin it below what frame-to-frame tracking needs, so check what is actually fed.
+    if (stream["cadence_fps"] or 0) < settings.bundlesdf_min_fps:
+        raise ValueError(f"only {len(used)} of {len(track_ids)} tracking frames have the object with depth "
+                         f"({stream['cadence_fps'] or 0:.1f} fps over {duration:.1f} s); BundleSDF tracking needs "
+                         f"at least {settings.bundlesdf_min_fps:g} fps. Omitted: {omitted}")
     options = {k: cfg[k] for k in ("refine_steps", "n_train_image", "n_rand", "chunk", "netchunk", "texture", "tex_res")}
     manifest = dict(route="bundlesdf", intrinsics=inference,
                     track_intrinsics={"width": track_size[0], "height": track_size[1],
