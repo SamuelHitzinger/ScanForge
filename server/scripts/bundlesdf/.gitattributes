@@ -1,0 +1,4 @@
+# The image records sha256 of the patch scripts; the probe compares them with these files.
+*.py text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf

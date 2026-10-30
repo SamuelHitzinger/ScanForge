@@ -1,0 +1,146 @@
+# BundleSDF route — ScanForge runs the BundleSDF system end to end (draft 2026-10-30)
+
+User request (2026-10-30): "https://bundlesdf.github.io/ — work on having ScanForge use this exact
+system." Until now BundleSDF was only an experimental *pose contender* behind masked COLMAP
+(plan §3, `server/scripts/bundlesdf/BRINGUP.md`). This route makes BundleSDF the handheld
+reconstruction system: its tracking, pose graph and neural object field produce the poses
+**and** the textured mesh, the way upstream `run_custom.py` does.
+
+## What upstream does (NVlabs/BundleSDF @ ffa67d4, `run_custom.py`)
+1. Input: one RGB-D video (`rgb/`, `depth/` uint16 mm, `masks/`, `cam_K.txt`), every frame
+   (`--stride 1`), a per-frame object mask (the paper takes a first-frame mask and propagates it
+   with an off-the-shelf video segmenter, XMem). Mask eroded with a 3×3 kernel. Depth range 0.1–1 m.
+2. `run_video`: BundleTrack (LoFTR matches + RANSAC + keyframe memory pool + online pose graph)
+   tracks every frame; a neural SDF is trained concurrently on keyframes and feeds back.
+   A frame whose estimate fails (`Frame.FAIL`) is **dropped and tracking continues** from the
+   last good frame.
+3. Global refinement (`run_global_nerf`, 2000 steps) and `get_texture=True` → `textured_mesh.obj`
+   (+ material/texture) in the real-world metric frame; `ob_in_cam/<id>.txt` for every frame.
+
+## How ScanForge currently deviates (all in `server/scripts/bundlesdf/` and `poses/bundlesdf.py`)
+| # | ScanForge today | Upstream |
+|---|---|---|
+| D1 | Only pose keyframes (`use.pose`, ≤300, sparse) are fed | every frame of the video |
+| D2 | `patch_occ.py` raises on the first `Frame.FAIL` ("refusing an unverified connection") | FAIL frame skipped, tracking continues |
+| D3 | Texture disabled (`patch_continual.py` EXPORT_*: `get_texture=False`; Trimesh `remove_duplicate_faces` gone) | textured mesh |
+| D4 | Run split at tracklet changes, gaps > 0.5 s, unverified transitions → separate components/gauges | one run per video |
+| D5 | Only globally-refined keyframes count as valid poses | pose for every frame |
+| D6 | BundleSDF mesh used only as "sparse geometry"; scale/dense/mesh/evidence stages rebuild the surface from COLMAP-style MVS | the neural-SDF textured mesh *is* the result |
+
+ScanForge additions that stay because they are the equivalent of upstream inputs, not
+replacements of the method: tap-to-select + SAM 2.1 propagation with hand/occluder labels
+(≙ first-frame mask + XMem), and the occluder mask wired into tracking + SDF (the paper's
+occlusion handling; patch already verified). Phone capture is unchanged (rear LiDAR / ARKit
+sceneDepth RGB-D).
+
+## Design (revised after Sol's critique, 2026-10-30)
+**R1 — route.** New job field `hh_route`: `"bundlesdf"` (default for *new* handheld jobs) or
+`"classic"` (today's COLMAP → dense → mesh chain, unchanged). Jobs without the field are classic,
+so stored results and resume stay valid. The route selects the stage list:
+`ingest → masks → review → bundlesdf → orient → export`.
+Everything route-dependent must be route-aware, not just the list: `STAGE_NAMES` indexing in
+`clear_frame_overrides` (stages.py:108), `RESET_FROM` (scale → evidence does not exist in the new
+route; give the route its own reset table), the worker's `poses`/`identity` special cases
+(jobs.py:297, :329), provenance output declarations and resume fingerprints (the route and the
+BundleSDF implementation/image digest are inputs of the `bundlesdf` stage). The web UI reads the
+stage list the server sends; check that, no `web/` edits (another thread owns them).
+
+**R2 — input = a dense RGB-D stream (fixes D1, D4).** For the route, ingest selects frames for
+tracking density, not sparse coverage: every RGB frame that has paired depth, up to the recorded
+depth rate, capped at `hh_track_hard_cap` (1200; ≈40 s at 30 fps, ≈80 s at 15 fps). If the clip is
+longer, thin uniformly to the cap and report the resulting cadence; reject below 10 fps with a
+clear message rather than silently tracking across large motion. Input = `hh/track/*.jpg` +
+`labels_track/` + `hh/depth/*.npz`, in time order, as **one** upstream video, one component.
+The tracking grid has its own K: scale K from `hh/camera.json` (working grid) to the track grid
+exactly as adapter.py does for the track images (adapter.py:245), and re-register depth into that
+grid (poses/bundlesdf.py:55 already maps by K). Frames with no depth or no usable object pixels
+are omitted and counted; report actual post-filter cadence and the longest gap. Inference
+resolution: keep `max_side=640` (LiDAR is 256×192 upsampled — more pixels add no geometry).
+Keep upstream depth range 0.1–1 m (zfar 1 m) and the 3×3 erosion kernel.
+
+**R3 — upstream FAIL semantics (fixes D2).** Remove the raise: a FAIL frame is forgotten and
+tracking continues (upstream bundlesdf.py:647-657). Record FAIL ids + reason in the native result.
+Keep hard failures for: first-frame initialisation failure, worker traceback (runner.py guard),
+timeout, and fewer than 2 globally refined keyframes. Report registration coverage (refined
+keyframes / input frames, tracked / input) and the longest run of consecutive FAIL frames.
+
+**R4 — texture (fixes D3).** Restore `get_texture=True, tex_res=512`. Narrow compat patch for
+Trimesh (`remove_duplicate_faces` → `update_faces(unique_faces())`, both call sites:
+nerf_runner.py:1490, Utils.py:282), then exercise the whole texture path (xatlas unwrap,
+nvdiffrast projection) in the GPU run; fix the next failures the same way (exact-snippet patches).
+
+**R5 — upstream deviations that remain, deliberately.** Restore upstream where it is cheap:
+- *Free-space supervision.* The nerf_runner.py patch (patch_occ.py "Ensure online SDF…") zeroes
+  every ray outside the object mask, undoing upstream's dilated-mask free-space rays. Restore the
+  dilated mask and zero only the exclusion (occluder ∪ uncertain) pixels, so hands are never empty
+  space but background still is.
+- *Global training images* 64 vs upstream 500, and N_rand/chunk overrides: keep the upstream value
+  if the GPU memory gate passes, else the largest value that fits; record the value used.
+Everything kept is listed in the native result's `deviations` field.
+
+**R6 — outputs.** Poses: keep the current rule — only globally refined keyframes are *valid*
+poses (tracking poses are saved before global refinement moves keyframes and the mesh,
+upstream bundlesdf.py:771/889/927); tracking poses are kept as provisional diagnostics. Mesh: the
+textured mesh is the product. Publish the revision with the OBJ, its MTL and texture PNG under
+their original relative names (today convert_output re-exports PLY and publish keeps only
+geometry + native JSON, poses/bundlesdf.py:258/287). Units m, scale_source `metric_depth`,
+export_scale_status `depth_metric` (not "calibrated"; E3 remains the validation path).
+New stage `bundlesdf:st_bundlesdf` runs probe → prepare → run → convert → publish → select.
+`orient` and a textured branch of `export` consume that mesh: `model.glb` (texture embedded) and
+`model.usdz` for the phone (reuse whatever the static route uses to write USDZ, if anything; if
+none exists, GLB + OBJ only and say so), same transform/units in every format. The evidence
+contract stays classic-only.
+
+**R7 — memory gate.** The 20-frame geometry-only smoke sampled 15.6 GB board memory with other
+work on the GPU. Measure tracking, global refinement and texturing peaks separately on 300 and on
+900+ frames before calling the route usable; if it does not fit, lower the hard cap for the route
+and document it.
+
+**Not changed:** classic route, E1/E2/E3 framework and stored results, iOS app.
+
+## Verification
+1. CPU tests: route stage list, route-aware resets/resume/overrides, track-grid K scaling and depth
+   registration, cadence/gap reporting, FAIL-skip result conversion, textured OBJ/MTL/PNG round-trip
+   through publish → export (GLB/USDZ same transform), classic route unchanged (full suite green).
+2. Image rebuild (only the final patch layers change; compiled layers are cached).
+3. GPU, detached script launched by the lead, never polled inside an agent:
+   a. synthetic scene-3 job through the route: completes, textured mesh exported, held-out pose
+      errors vs ground truth, peak memory per phase;
+   b. the fast full-turn scene that failed at frame 16 under D1/D2, now fed densely;
+   c. a ~300- and ~900-frame synthetic memory run (R7).
+4. Real recording: the user's first iPhone handheld capture (short turn first).
+
+## As built (2026-10-30)
+Implementation log: `server/scripts/bundlesdf/ROUTE-PROGRESS.md`; usage: `server/scripts/bundlesdf/README.md`.
+Deviations from the design above:
+- **R1** New jobs get `hh_route` in `JobStore.create` (default from `settings.handheld_route`,
+  env `SCANFORGE_HH_ROUTE`), so `app.py` needed no change. E1–E3 benchmark jobs are pinned to
+  `classic`. The route stage function is `bundlesdf_stage:st_bundlesdf`; the classic tables are
+  unchanged and the route has its own `BUNDLESDF_STAGES/FUNCS/RESET_FROM` (edits of stages the
+  route lacks map to the stage that now owns that work: identity/dense/mesh → bundlesdf,
+  scale/evidence → export, component → orient). Classic jobs resolve stages exactly as before.
+- **R2** The route adapter is a new module `poses/bundlesdf_route.py`; `poses/bundlesdf.py`
+  (the classic contender) is unchanged. Identity-unusable tracking frames are omitted and
+  counted like missing depth. Transition events are recorded, not used to split.
+- **R3/R4/R5** Container changes live in a new final-layer patch `patch_route.py` (+ helper
+  `scanforge_route.py`) instead of editing `patch_occ.py`/`patch_continual.py`, so the compiled
+  layers stay cached and the classic contender keeps its validated behaviour via environment
+  switches (`runner.CLASSIC_ENV`). Two extra upstream fixes were needed: upstream's stray
+  `pdb.set_trace()` in the re-choose-reference branch (headless BdbQuit would abort a FAIL-skip
+  run) is removed, and Trimesh 5 also lacks `remove_degenerate_faces` (Utils.py:281). Route
+  defaults are upstream's (`n_train_image` 500, config.yml ray/chunk sizes) until the R7 gate
+  says otherwise; they are configurable per job (`bundlesdf_config`).
+- **R6** The server has no USDZ writer (USDZ exists only in the iOS app), so the export writes
+  GLB (texture embedded) + OBJ/MTL/PNG zip + STL (mm, Z-up, as in the classic export).
+  Provisional tracking poses are stored as invalid frames carrying `T_CO`.
+- **orient** For route revisions `st_orient` also uses the provisional online tracking poses
+  of upright-phase frames for the gravity direction: BundleSDF adds keyframes on motion, so the
+  static upright phase rarely has a refined pose (otherwise every route job needed a manual up).
+- **Verification status** CPU tests (`tests/test_hh_route.py`) and two short GPU runs
+  (`verify_route.py --cases debug,failskip --refine-steps 50`, 45 frames at 30 fps): both
+  produced a textured mesh and textured GLB/OBJ end to end; the FAIL-skip run skipped three
+  forced FAIL frames (reasons recorded) and continued. Short-run observation: mesh median
+  distance to the GT box <1 mm but ~24 % of vertices >5 mm outside it where the hand occludes
+  (unconstrained, never free space). Verification 3a–3c (2000 steps, 300/900 frames, memory per
+  phase) is `verify_route.py` with its defaults, launched by the lead; until it passes, the
+  upstream defaults (`n_train_image` 500, config.yml ray sizes) are unmeasured on 16 GB.

@@ -6,6 +6,49 @@ metre SDF export and immutable pose publication. Read `BRINGUP.md` and
 on the easy smoke split fails the E1 coverage gate, and the fast full-turn clip
 lost tracking. This remains an experimental contender, not a validated default.
 
+## BundleSDF route (default for new handheld jobs)
+
+Design: `docs/BUNDLESDF-ROUTE.md`; implementation log: `ROUTE-PROGRESS.md`. New handheld
+jobs get `hh_route="bundlesdf"` (`SCANFORGE_HH_ROUTE=classic` switches the default back;
+jobs without the field stay classic). Stages: `ingest -> masks -> review -> bundlesdf ->
+orient -> export`.
+
+* ingest (`adapter.select_route_frames`): every RGB frame with paired depth, one per depth
+  sample, thinned uniformly to `hh_track_hard_cap` (1200); below `bundlesdf_min_fps` (10)
+  the recording is refused.
+* bundlesdf (`handheld/bundlesdf_stage.py`, `poses/bundlesdf_route.py`): `hh/track` +
+  `labels_track/` + `hh/depth` as ONE upstream video (K scaled working -> tracking grid ->
+  `max_side` 640). Upstream FAIL semantics (failed frames skipped, ids and logged reasons
+  recorded); hard failures: first frame, worker traceback, timeout, <2 refined keyframes.
+  Publishes `poses/bundlesdf/<rev>/geometry/textured_mesh.obj` + `material.mtl` +
+  `material_0.png`; only globally refined keyframes are valid poses, other tracked frames keep
+  provisional tracking poses (invalid). Selects component 0.
+* export (`export.st_export_textured`): `model.glb` (texture embedded), `model_web.glb`,
+  `model_obj.zip` (OBJ/MTL/PNG), `model.stl` (mm, Z-up), all from one transform. Scale
+  `metric_depth` / `depth_metric` (not calibrated). No USDZ: the server has no USDZ writer.
+
+Job option `bundlesdf_config` (defaults `poses.bundlesdf_route.ROUTE_DEFAULTS`):
+`refine_steps` 2000, `n_train_image` 500, `n_rand`/`chunk`/`netchunk` None (= upstream
+config.yml), `texture` true, `tex_res` 512, `max_side` 640, `timeout_s` 10800. The runner passes
+them as `SCANFORGE_*` environment variables to `patch_route.py`'s hooks; values differing
+from upstream are listed in the native result's `deviations`. The classic contender run
+(`pose_backend=bundlesdf`) keeps its earlier values (FAIL raises, no texture, object-only rays,
+64 images, 512 rays, 65536 chunks) through `runner.CLASSIC_ENV`.
+
+Patches: `patch_occ.py` -> `patch_continual.py` -> `patch_route.py` (final Docker layer, copies
+`scanforge_route.py`). The probe checks all three patcher hashes; rebuild after changing any.
+
+GPU verification (detached; never polled from an agent), from `server/`:
+
+```text
+python scripts/bundlesdf/verify_route.py --root %TEMP%/scanforge-route-verify
+```
+
+Cases `scene3,fastturn,mem300,mem900` (add `debug`), `--refine-steps/--n-train-image/
+--n-rand/--chunk/--netchunk` override the config. Writes `summary.json` (per-phase sampled
+board memory, refined/tracking held-out pose errors vs GT, coverage, texture checks) after
+each case; reruns skip finished cases (`--force` reruns).
+
 Official source: https://github.com/NVlabs/BundleSDF, pinned to
 `ffa67d425240b5b76d2e387a7dd3d3735a7cf1a1`. Research/non-commercial upstream
 licensing applies, including its bundled dependencies and model weights.
