@@ -23,6 +23,11 @@ orient -> export`.
   Publishes `poses/bundlesdf/<rev>/geometry/textured_mesh.obj` + `material.mtl` +
   `material_0.png`; only globally refined keyframes are valid poses, other tracked frames keep
   provisional tracking poses (invalid). Selects component 0.
+  Honest surface (`poses/surface_support.py`): the product geometry is
+  `geometry/textured_mesh_supported.obj` — faces whose vertices lie farther than
+  3 mm + 10 mm/m x depth from the OBJECT-labelled depth (5x5-eroded masks, refined poses) are
+  removed, texture/MTL/UVs untouched; the unclipped `textured_mesh.obj` stays in the revision.
+  `surface_support` (removed area/face fraction) is in the diagnostics and export report.
 * export (`export.st_export_textured`): `model.glb` (texture embedded), `model_web.glb`,
   `model_obj.zip` (OBJ/MTL/PNG), `model.stl` (mm, Z-up), all from one transform. Scale
   `metric_depth` / `depth_metric` (not calibrated). No USDZ: the server has no USDZ writer.
@@ -44,10 +49,14 @@ GPU verification (detached; never polled from an agent), from `server/`:
 python scripts/bundlesdf/verify_route.py --root %TEMP%/scanforge-route-verify
 ```
 
-Cases `scene3,fastturn,mem300,mem900` (add `debug`), `--refine-steps/--n-train-image/
---n-rand/--chunk/--netchunk` override the config. Writes `summary.json` (per-phase sampled
-board memory, refined/tracking held-out pose errors vs GT, coverage, texture checks) after
-each case; reruns skip finished cases (`--force` reruns).
+Cases `scene3,fastturn,mem300,mem900` (add `debug`, `failskip`, `orbit`, `fastturn_hd`),
+`--refine-steps/--n-train-image/--n-rand/--chunk/--netchunk` override the config. Writes
+`summary.json` (per-phase sampled board memory, refined/tracking held-out pose errors vs GT,
+coverage, texture checks) after each case; reruns skip finished cases (`--force` reruns).
+Memory phases come from the route patch's flushed `SCANFORGE_PHASE <name>` markers, printed
+before each phase's setup; the sampler reads only the run.log of the attempt it started with.
+Pose errors align by the calibration rotations (centre-Umeyama under `*_umeyama`);
+`scale_free` is the free similarity scale (size bias check).
 
 Official source: https://github.com/NVlabs/BundleSDF, pinned to
 `ffa67d425240b5b76d2e387a7dd3d3735a7cf1a1`. Research/non-commercial upstream

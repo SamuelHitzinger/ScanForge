@@ -27,6 +27,7 @@ from .. import labels, transitions as transition_policy
 from ..provenance import atomic_json, mask_directory, sha256
 from .bundlesdf import (DEFAULT_IMAGE, UPSTREAM_COMMIT, EnvironmentBlocked, _code_hash, _command,
                         _depth_mm, _inside, _read, _usable, _wsl_path, probe_environment)
+from . import surface_support
 from .contract import Component, FramePose, PoseResult, backend_block, orthonormalize, write_revision
 
 __all__ = ["EnvironmentBlocked", "ROUTE_DEFAULTS", "route_config", "prepare_route_input",
@@ -205,7 +206,8 @@ def _rigid(T):
     return orthonormalize(T)
 
 
-def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = None) -> PoseResult:
+def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = None,
+                         input_dir: Path | None = None) -> PoseResult:
     """Native route result -> one metre component whose geometry is the textured OBJ.
 
     Only globally refined keyframes are valid poses: tracking poses are saved before global
@@ -213,6 +215,11 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
     frames keep their online tracking pose as an invalid, provisional diagnostic. FAIL frames
     carry the logged reason and no pose. Hard failures: first frame failed, <2 refined frames,
     an untextured or empty mesh.
+
+    Honest surface (surface_support.py): the product geometry is the textured mesh without the
+    surface that no OBJECT-labelled depth of the input video supports (refined poses); the
+    unclipped native mesh stays published as ``diagnostics["surface_support"]["unclipped"]``.
+    input_dir: the upstream input written by prepare_route_input (default: next to output_dir).
     """
     output_dir = Path(output_dir)
     native = _read(output_dir / "result.json")
@@ -271,19 +278,32 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
     dest.mkdir(exist_ok=True)
     for name in [obj.name, *texture]:
         shutil.copyfile(obj.parent / name, dest / name)
+    sequence = Path(input_dir if input_dir is not None else output_dir.parent / "input") / "0"
+    if not (sequence / "depth").is_dir():
+        raise ValueError(f"BundleSDF route input is missing ({sequence}); cannot check surface support")
+    supported_name = f"{obj.stem}_supported.obj"
+    if supported_name in texture:
+        raise ValueError(f"textured mesh file name clash: {supported_name}")
+    refined_poses = {fid: f.T_CO for fid, f in frames.items() if f.valid}
+    support = surface_support.clip_unsupported(dest / obj.name, dest / supported_name, sequence, refined_poses,
+                                               manifest["intrinsics"]["K"])
+    support["unclipped"] = f"geometry/{obj.name}"
+    geometry_file = f"geometry/{supported_name}" if support["status"] == "applied" else f"geometry/{obj.name}"
     n_input = len(known)
     coverage = {"input_frames": n_input, "refined_keyframes": refined, "tracked_frames": tracked_ok,
                 "failed_frames": len(failed), "refined_fraction": refined / n_input,
                 "tracked_fraction": tracked_ok / n_input, "longest_fail_run": longest_run}
     events = [e for e in manifest.get("transitions", []) if all(i in frames for i in e.get("frame_range", []))]
     comp = Component(0, units="m", scale={"status": "metric", "provisional_meters_per_unit": 1., "uncertainty": None},
-                     geometry={"file": f"geometry/{obj.name}", "units": "m"}, points=len(mesh.vertices),
+                     geometry={"file": geometry_file, "units": "m"},
+                     points=support.get("vertices_kept", len(mesh.vertices)),
                      diagnostics={"scale_source": "metric_depth", "export_scale_status": "depth_metric",
                                   "validation_status": "none", "route": "bundlesdf",
                                   "inference_intrinsics": manifest["intrinsics"],
                                   "track_intrinsics": manifest.get("track_intrinsics"),
                                   "texture_files": [f"geometry/{n}" for n in texture],
                                   "coverage": coverage, "stream": manifest.get("stream", {}), "failed_frames": failed,
+                                  "surface_support": support,
                                   "settings": nc.get("settings", {}), "deviations": native.get("deviations", []),
                                   "note": "Depth-derived metre gauge (device depth); not E3-calibrated.",
                                   "transitions": {"events": events, "verified_connections": [], "splits": []}})
@@ -297,6 +317,9 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
 def route_artifacts(result: PoseResult, output_dir: Path) -> dict:
     comp = result.component(0)
     names = [comp.geometry["file"], *comp.diagnostics["texture_files"]]
+    unclipped = (comp.diagnostics.get("surface_support") or {}).get("unclipped")
+    if unclipped and unclipped not in names:
+        names.append(unclipped)
     artifacts = {name: Path(output_dir) / name for name in names}
     artifacts["native_result.json"] = Path(output_dir) / "result.json"
     return artifacts
@@ -330,6 +353,8 @@ _PROCESS = re.compile(r"process frame (f_\d+)")
 _TRAIN = re.compile(r"train progress (\d+)/(\d+)")
 _TEXTURE = re.compile(r"project train_images (\d+)/(\d+)")
 _GLOBAL = "Start training"  # printed by run_global_nerf only
+# scripts/bundlesdf/scanforge_route.py: printed (flushed) before each phase's setup.
+PHASE_MARKER = "SCANFORGE_PHASE"
 
 
 def run_route(job_dir: Path, cfg: dict | None = None, *, progress=None, cancel=None) -> PoseResult:
@@ -356,7 +381,7 @@ def run_route(job_dir: Path, cfg: dict | None = None, *, progress=None, cancel=N
         if m and m.group(1) in order:
             say(.05 + .55 * (order[m.group(1)] + 1) / n, f"Tracking frame {order[m.group(1)] + 1}/{n}")
             return
-        if line.strip() == _GLOBAL:  # online SDF updates log "train progress" too
+        if line.strip() in (_GLOBAL, f"{PHASE_MARKER} global_refinement"):  # online SDF logs "train progress" too
             refining.append(True)
         m = _TRAIN.search(line) if refining else None
         if m:
@@ -383,6 +408,6 @@ def run_route(job_dir: Path, cfg: dict | None = None, *, progress=None, cancel=N
             raise RuntimeError(f"BundleSDF timed out after {cfg['timeout_s']} s; see {work / 'run.log'}") from e
         raise RuntimeError(f"BundleSDF failed: {e}; see {work / 'run.log'}") from e
     say(.98, "Publishing the textured model")
-    result = convert_route_output(manifest, work / "output", cfg)
+    result = convert_route_output(manifest, work / "output", cfg, input_dir=work / "input")
     publish_route_result(job_dir, manifest, work / "output", result)
     return result

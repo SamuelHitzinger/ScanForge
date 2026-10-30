@@ -17,8 +17,9 @@ Cases (all 30 fps, 640x480 RGB, 160x120 depth, no depth noise, oracle masks):
   mem300    turntable_hand, 300 frames (3c / R7 memory gate)
   mem900    turntable_hand, 900 frames (3c / R7 memory gate)
 
-Pose errors: one rigid alignment fitted on every third refined keyframe (calibration), errors on
-all other input frames (unregistered ones count against registration). "refined" uses only the
+Pose errors: one rigid alignment (rotation from the calibration rotations, see pose_metrics)
+fitted on every third refined keyframe (calibration), errors on all other input frames
+(unregistered ones count against registration). "refined" uses only the
 valid globally refined poses; "tracking" also counts provisional online tracking poses.
 """
 from __future__ import annotations
@@ -49,35 +50,54 @@ CASES = {
     "fastturn": dict(scenario="turntable_hand", scan_s=3.0),
     "mem300": dict(scenario="turntable_hand", scan_s=10.0 - .5),
     "mem900": dict(scenario="turntable_hand", scan_s=30.0 - .5),
+    # Diagnostics for the systematic pose/size bias (ROUTE-PROGRESS step 7): full turn without a
+    # hand (camera orbits a standing object), and the fast turn with depth at the RGB resolution.
+    "orbit": dict(scenario="camera_orbit", scan_s=3.0),
+    "fastturn_hd": dict(scenario="turntable_hand", scan_s=3.0, depth_size=(640, 480)),
 }
-PHASES = (("process frame", "tracking"), ("Start training", "global_refinement"), ("project train_images", "texturing"))
+PHASE_MARKER = "SCANFORGE_PHASE"   # scanforge_route.PHASE_MARKER, printed before each phase's setup
+PHASES = ("tracking", "global_refinement", "texturing")
+
+
+def marker_phase(line: str):
+    """The phase a native log line opens, or None (only the route patch's explicit markers)."""
+    parts = line.strip().split()
+    if len(parts) == 2 and parts[0] == PHASE_MARKER and parts[1] in PHASES:
+        return parts[1]
+    return None
 
 
 class MemorySampler(threading.Thread):
-    """nvidia-smi board memory every `interval` s, tagged with the phase the native log is in."""
+    """nvidia-smi board memory every `interval` s, tagged with the phase the native log is in.
+
+    Bound to the current attempt: only a route-* work dir created after the sampler was built
+    is read, so a retry/--force never starts on the previous attempt's run.log."""
 
     def __init__(self, job_dir: Path, csv_path: Path, interval=.5):
         super().__init__(daemon=True)
         self.job_dir, self.csv_path, self.interval = job_dir, csv_path, interval
         self.stop = threading.Event()
         self.phase, self.samples, self.offset, self.log = "startup", [], 0, None
+        self.previous = set(self._work_dirs())
+
+    def _work_dirs(self):
+        return sorted((self.job_dir / "hh/bundlesdf_work").glob("route-*"))
 
     def _advance_phase(self):
-        logs = sorted((self.job_dir / "hh/bundlesdf_work").glob("route-*/run.log"), key=lambda p: p.stat().st_mtime)
-        if not logs:
-            return
-        if self.log != logs[-1]:
-            self.log, self.offset, self.phase = logs[-1], 0, "startup"
-        with self.log.open("r", encoding="utf-8", errors="replace") as stream:
+        if self.log is None:
+            fresh = [d / "run.log" for d in self._work_dirs() if d not in self.previous and (d / "run.log").exists()]
+            if not fresh:
+                return
+            self.log = max(fresh, key=lambda p: p.stat().st_mtime)
+        with self.log.open("rb") as stream:
             stream.seek(self.offset)
-            text = stream.read()
-            self.offset = stream.tell()
-        for line in text.splitlines():
-            for marker, phase in PHASES:
-                if (line.strip() == marker if marker == "Start training" else marker in line):
-                    order = [p for _, p in PHASES]
-                    if self.phase == "startup" or order.index(phase) > order.index(self.phase):
-                        self.phase = phase
+            data = stream.read()
+        cut = data.rfind(b"\n") + 1   # a partial last line is read again next time
+        self.offset += cut
+        for line in data[:cut].decode("utf-8", errors="replace").splitlines():
+            phase = marker_phase(line)
+            if phase and (self.phase not in PHASES or PHASES.index(phase) > PHASES.index(self.phase)):
+                self.phase = phase
 
     def run(self):
         with self.csv_path.open("w", encoding="utf-8") as out:
@@ -99,7 +119,7 @@ class MemorySampler(threading.Thread):
     def summary(self, baseline):
         out = {"baseline_mib": baseline, "samples": len(self.samples), "interval_s": self.interval,
                "note": "board memory incl. desktop/other processes; sampled, not an instantaneous high-water mark"}
-        for phase in ["startup", *[p for _, p in PHASES], "after_native"]:
+        for phase in ["startup", *PHASES, "after_native"]:
             values = [s[1] for s in self.samples if s[3] == phase]
             out[phase] = {"peak_mib": max(values), "peak_over_baseline_mib": max(values) - baseline,
                           "samples": len(values)} if values else None
@@ -117,25 +137,68 @@ def board_memory():
 
 
 def pose_metrics(result, root: Path, input_ids):
-    from scanforge_server.handheld.poses.metrics import pose_errors
+    """Held-out pose errors. The alignment rotation comes from the calibration ROTATIONS (method
+    "rotations"): Umeyama on camera centres pivots near the cameras on a short arc, so its 1-degree
+    rotation slack shows up as ~4 mm object translation error (scene3: 4.3 mm vs 0.6 mm). The
+    centre-Umeyama numbers are kept for comparison. scale_free: the similarity scale fitted on
+    every registered frame (1.0 = no size bias; >1 = estimated cameras farther from the object)."""
+    from scanforge_server.handheld.poses.metrics import fit_pose_similarity, pose_errors
     gt = json.loads((root / "gt/poses.json").read_text())
     truth = {f["id"]: np.array(f["T_CO"]).reshape(4, 4) for f in gt["frames"]}
     refined = [f.id for f in result.component_frames(0)]
     calib = refined[::3]
     evals = [i for i in input_ids if i not in calib and i in truth]
-    out = {"split": {"calibration": calib, "eval_count": len(evals), "rule": "every third refined keyframe"}}
-    try:
-        out["refined"] = pose_errors(result, truth, calib, evals, component=0, with_scale=False)["summary"]
-    except ValueError as e:
-        out["refined"] = {"error": str(e)}
+    out = {"split": {"calibration": calib, "eval_count": len(evals), "rule": "every third refined keyframe"},
+           "alignment": "rotations (centre-Umeyama under *_umeyama)"}
     tracking = copy.deepcopy(result)
     for f in tracking.frames:
         if not f.valid and f.T_CO is not None and f.component == 0:
             f.valid = True
-    try:
-        out["tracking"] = pose_errors(tracking, truth, calib, evals, component=0, with_scale=False)["summary"]
-    except ValueError as e:
-        out["tracking"] = {"error": str(e)}
+    for name, res in (("refined", result), ("tracking", tracking)):
+        for suffix, method in (("", "rotations"), ("_umeyama", "umeyama")):
+            try:
+                out[name + suffix] = pose_errors(res, truth, calib, evals, component=0, with_scale=False,
+                                                 method=method)["summary"]
+            except ValueError as e:
+                out[name + suffix] = {"error": str(e)}
+        poses = res.poses(0)
+        ids = [i for i in poses if i in truth]
+        if len(ids) >= 3:
+            sim, _ = fit_pose_similarity([poses[i] for i in ids], [truth[i] for i in ids], with_scale=True)
+            out[name]["scale_free"] = float(sim.s) if isinstance(out[name], dict) else None
+    return out
+
+
+def geometry_checks(result, root: Path):
+    """Mesh vs the GT object (object.ply, incl. the key tab), unclipped and supported, in the GT
+    frame via a rigid alignment of ALL refined poses (rotation from rotations). Also how much of
+    the GT surface the mesh covers (GT samples within 5 mm)."""
+    import open3d as o3d
+    import trimesh
+    from scipy.spatial import cKDTree
+    from scanforge_server.handheld.poses.contract import revision_path
+    from scanforge_server.handheld.poses.metrics import fit_pose_similarity
+    gt = json.loads((root / "gt/poses.json").read_text())
+    truth = {f["id"]: np.array(f["T_CO"]).reshape(4, 4) for f in gt["frames"]}
+    poses = result.poses(0)
+    ids = [i for i in poses if i in truth]
+    sim, _ = fit_pose_similarity([poses[i] for i in ids], [truth[i] for i in ids], with_scale=False, method="rotations")
+    obj = trimesh.load(root / "gt/object.ply", force="mesh", process=False)
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(o3d.core.Tensor(np.asarray(obj.vertices, np.float32)), o3d.core.Tensor(np.asarray(obj.faces, np.uint32)))
+    samples = obj.sample(50000, seed=0)
+    folder = revision_path(root / "job/poses", result.backend["name"], result.revision).parent
+    comp = result.component(0)
+    support = comp.diagnostics.get("surface_support") or {}
+    out = {"alignment": "rigid, all refined poses, rotation from rotations", "surface_support": support}
+    for name, rel in (("unclipped", support.get("unclipped") or comp.geometry["file"]), ("product", comp.geometry["file"])):
+        mesh = trimesh.load(folder / rel, force="mesh", process=False)
+        V = (np.asarray(mesh.vertices) - sim.t) @ sim.R
+        d = np.abs(scene.compute_signed_distance(o3d.core.Tensor(V.astype(np.float32))).numpy()) * 1000
+        covered = cKDTree(V).query(samples)[0] * 1000 < 5
+        out[name] = {"file": rel, "vertices": len(V), "median_mm": float(np.median(d)), "p90_mm": float(np.percentile(d, 90)),
+                     "over_5mm": float((d > 5).mean()), "over_20mm": float((d > 20).mean()),
+                     "gt_surface_covered_5mm": float(covered.mean())}
     return out
 
 
@@ -193,7 +256,7 @@ def run_case(name, args, root: Path):
     scene = root / name
     job_dir = scene / "job"
     spec = SceneSpec(scenario=case["scenario"], fps=30, settle_s=.2, upright_s=.3, scan_s=case["scan_s"],
-                     rgb_size=(640, 480), depth_size=(160, 120), noise="none")
+                     rgb_size=(640, 480), depth_size=case.get("depth_size", (160, 120)), noise="none")
     from scanforge_server.handheld.synthetic import _half
     gt_extents = sorted(2000 * v for v in _half(spec))
     if not (job_dir / "hh/masks/current.json").exists():
@@ -233,7 +296,8 @@ def run_case(name, args, root: Path):
             "revision": result.revision, "coverage": d["coverage"], "stream": d["stream"],
             "failed_frames": d["failed_frames"], "settings": d["settings"], "deviations": d["deviations"],
             "memory": sampler.summary(baseline), "poses": pose_metrics(result, scene, input_ids),
-            "texture": texture_checks(job_dir, gt_extents), "orientation": json.loads((job_dir / "orient.json").read_text()),
+            "texture": texture_checks(job_dir, gt_extents), "geometry": geometry_checks(result, scene),
+            "orientation": json.loads((job_dir / "orient.json").read_text()),
             "warnings": ctx.warnings}
 
 

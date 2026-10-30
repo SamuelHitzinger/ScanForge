@@ -10,6 +10,9 @@ upstream's, and the classic contender's runner sets the previous ScanForge value
   SCANFORGE_TEXTURE      1 (upstream get_texture=True) | 0;  SCANFORGE_TEX_RES (512)
   SCANFORGE_FREE_SPACE   dilated (upstream dilated-mask free space, exclusions zeroed) | object_only
   SCANFORGE_N_TRAIN_IMAGE (upstream 500); SCANFORGE_N_RAND / _CHUNK / _NETCHUNK (unset = config.yml)
+
+Phase markers (``SCANFORGE_PHASE tracking|global_refinement|texturing``, flushed) are printed
+before each phase's setup for the memory gate and the server's progress.
 """
 import hashlib
 import json
@@ -47,7 +50,17 @@ PATCHES = [
   with open(f'{out_folder}/scanforge_track.json', 'w') as stream:
     json.dump({'frames': scanforge_frames, 'failed': scanforge_failed}, stream)
 
+  phase('global_refinement')
   run_one_video_global_nerf(out_folder=out_folder)"""),
+    # Memory phases: explicit flushed markers BEFORE each phase's setup (scanforge_route.phase).
+    ("run_custom.py",
+     "  tracker = BundleSdf(cfg_track_dir=cfg_track_dir, cfg_nerf_dir=cfg_nerf_dir, start_nerf_keyframes=5, use_gui=use_gui)",
+     "  from scanforge_route import phase\n  phase('tracking')\n"
+     "  tracker = BundleSdf(cfg_track_dir=cfg_track_dir, cfg_nerf_dir=cfg_nerf_dir, start_nerf_keyframes=5, use_gui=use_gui)"),
+    ("bundlesdf.py",
+     "    if get_texture:\n      mesh = nerf.mesh_texture_from_train_images(",
+     "    if get_texture:\n      from scanforge_route import phase\n      phase('texturing')\n"
+     "      mesh = nerf.mesh_texture_from_train_images("),
     # R4: texture on by default (upstream), resolution selectable.
     ("run_custom.py",
      "  tracker.run_global_nerf(reader=reader, get_texture=False, tex_res=512)",

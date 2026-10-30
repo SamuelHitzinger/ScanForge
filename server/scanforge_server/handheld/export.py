@@ -259,6 +259,19 @@ def _route_scale(ctx):
 @tracked(inputs=["orient.json", "poses", "hh/seg/thumbs", "hh/review", "images"], outputs=["output"],
          config=lambda ctx: {"route": "bundlesdf", "manual_scale": ctx.job.get("manual_scale"),
                              "orient_override": ctx.job.get("orient_override")})
+def _support_report(support):
+    """The honest-surface clip of the route mesh (poses/surface_support.py) for the report."""
+    if not support:
+        return None
+    keys = ("status", "removed_area_fraction", "removed_face_fraction", "faces", "faces_removed", "vertices",
+            "vertices_supported", "frames", "pose_source", "observed_points", "params", "unclipped")
+    out = {k: support.get(k) for k in keys}
+    out["note"] = ("Surface no observed object depth supports was removed; the unclipped mesh is kept in the "
+                   "pose revision." if support.get("status") == "applied" else
+                   "Too little of the mesh is supported by observed object depth; the unclipped mesh was exported.")
+    return out
+
+
 def st_export_textured(ctx):
     """GLB (texture embedded), OBJ + MTL + PNG zip and STL, all from one transformed mesh."""
     from .poses.contract import revision_path
@@ -304,6 +317,7 @@ def st_export_textured(ctx):
                   "pose_backend": poses.backend, "pose_revision": poses.revision,
                   "coverage": diagnostics.get("coverage"), "stream": diagnostics.get("stream"),
                   "texture": {"files": diagnostics.get("texture_files"), "source": component.geometry["file"]},
+                  "surface_support": _support_report(diagnostics.get("surface_support")),
                   "files": files, "file_hashes": file_hashes, "output_units": "m", "stl_units": "mm",
                   "stl_note": "Geometry only, Z-up, millimetres; GLB/OBJ are metres, Y-up, textured.",
                   "usdz": None, "usdz_note": "The server has no USDZ writer; GLB and OBJ carry the texture.",

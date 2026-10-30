@@ -40,7 +40,9 @@ def summary(result) -> dict:
     comp = result.component(0)
     d = comp.diagnostics
     return {"revision": result.revision, "coverage": d["coverage"], "stream": d["stream"],
-            "failed_frames": d["failed_frames"][:50], "settings": d["settings"], "vertices": comp.points}
+            "failed_frames": d["failed_frames"][:50], "settings": d["settings"], "vertices": comp.points,
+            "surface_support": {k: (d.get("surface_support") or {}).get(k)
+                                for k in ("status", "removed_area_fraction", "removed_face_fraction")}}
 
 
 def warnings_for(result) -> list[str]:
@@ -53,6 +55,10 @@ def warnings_for(result) -> list[str]:
     if omitted:
         text = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in sorted(omitted.items()))
         out.append(f"Frames left out of the BundleSDF video: {text}.")
+    support = d.get("surface_support") or {}
+    if support.get("status") == "insufficient_support":
+        out.append(f"Only {1 - support['removed_area_fraction']:.0%} of the BundleSDF surface is supported by "
+                   "observed object depth; the unclipped mesh is used. Check the result for guessed surface.")
     if (stream.get("longest_gap_s") or 0) > .5:
         out.append(f"The RGB-D video has a {stream['longest_gap_s']:.1f} s gap; tracking may not bridge it.")
     return out

@@ -487,7 +487,7 @@ def test_route_patch_checks_exact_snippets_and_drift():
     occ = script("patch_occ")
     produced = "\n".join(after for _, _, after in occ.PATCHES) + script("patch_continual").EXPORT_AFTER
     for before in [b for n, b, _ in patch.PATCHES if "tracker.run(" in b or "N_rand" in b or "n_train_image" in b
-                   or "get_texture" in b or "self.masks[frame_id]" in b]:
+                   or "get_texture=False" in b or "self.masks[frame_id]" in b]:
         assert before.strip().splitlines()[-1].strip() in produced
 
 
@@ -605,3 +605,102 @@ def test_route_orient_uses_provisional_tracking_poses_of_the_upright_phase(tmp_p
     assert report["status"] == "ok" and report["frames_used"] == [6]
     np.testing.assert_allclose(report["up"], [0, -1, 0])
     assert report["upright_pose_source"] == "refined_and_provisional_tracking"
+
+
+# ----------------------------------------------------------------------------- memory phases (verify_route)
+
+def test_phase_markers_precede_each_phase_setup(capsys):
+    from scanforge_server.handheld.poses import bundlesdf_route as route
+    helper, patch, verify = script("scanforge_route"), script("patch_route"), script("verify_route")
+    assert helper.PHASE_MARKER == route.PHASE_MARKER == verify.PHASE_MARKER
+    assert helper.PHASES == verify.PHASES == ("tracking", "global_refinement", "texturing")
+    helper.phase("texturing")
+    assert capsys.readouterr().out == "SCANFORGE_PHASE texturing\n"
+    with pytest.raises(ValueError):
+        helper.phase("other")
+    setups = {"tracking": "tracker = BundleSdf(cfg_track_dir=cfg_track_dir, cfg_nerf_dir=cfg_nerf_dir, start_nerf_keyframes=5, use_gui",
+              "global_refinement": "run_one_video_global_nerf(out_folder=out_folder)",
+              "texturing": "mesh = nerf.mesh_texture_from_train_images("}
+    for name, setup in setups.items():
+        after = next(a for _, _, a in patch.PATCHES if f"phase('{name}')" in a)
+        assert after.index(f"phase('{name}')") < after.index(setup)
+        assert verify.marker_phase(f"SCANFORGE_PHASE {name}\n") == name
+    # upstream's own messages come after the setup and no longer switch phases
+    assert verify.marker_phase("Start training") is None and verify.marker_phase("project train_images 0/5") is None
+
+
+def test_memory_sampler_reads_only_the_current_attempts_log(tmp_path):
+    verify = script("verify_route")
+    work = tmp_path / "hh/bundlesdf_work"
+    (work / "route-old").mkdir(parents=True)
+    (work / "route-old/run.log").write_text("SCANFORGE_PHASE texturing\n")
+    sampler = verify.MemorySampler(tmp_path, tmp_path / "memory.csv")
+    sampler._advance_phase()
+    assert sampler.phase == "startup" and sampler.log is None   # previous attempt ignored
+    (work / "route-new").mkdir()
+    log = work / "route-new/run.log"
+    log.write_bytes(b"process frame f_000000\nSCANFORGE_PHASE tracking\nSCANFORGE_PHASE glob")
+    sampler._advance_phase()
+    assert sampler.phase == "tracking" and sampler.log == log
+    with log.open("ab") as out:
+        out.write(b"al_refinement\nStart training\n")
+    sampler._advance_phase()
+    assert sampler.phase == "global_refinement"
+    with log.open("ab") as out:
+        out.write(b"SCANFORGE_PHASE tracking\n")          # never moves backwards
+    sampler._advance_phase()
+    assert sampler.phase == "global_refinement"
+
+
+# ----------------------------------------------------------------------------- honest surface wiring
+
+def test_route_conversion_reports_insufficient_support_and_keeps_the_native_mesh(tmp_path):
+    from scanforge_server.handheld import bundlesdf_stage
+    from scanforge_server.handheld.poses import bundlesdf_route as route
+    root = route_job(tmp_path)
+    manifest = route.prepare_route_input(root, root / "hh/work/input")
+    out = root / "hh/work/output"
+    native_route(manifest, out)
+    result = route.convert_route_output(manifest, out, {})   # 4x3 frames: nothing survives erosion
+    support = result.component(0).diagnostics["surface_support"]
+    assert support["status"] == "insufficient_support" and support["unclipped"] == "geometry/textured_mesh.obj"
+    assert result.component(0).geometry["file"] == "geometry/textured_mesh.obj"
+    assert any("supported by observed object depth" in w for w in bundlesdf_stage.warnings_for(result))
+    import shutil
+    shutil.rmtree(root / "hh/work/input/0/depth")
+    with pytest.raises(ValueError, match="input is missing"):
+        route.convert_route_output(manifest, out, {})
+
+
+def test_route_publishes_the_supported_mesh_and_keeps_the_unclipped_one(tmp_path, monkeypatch):
+    import shutil
+    from scanforge_server.handheld import export
+    from scanforge_server.handheld.poses import bundlesdf_route as route, contract, surface_support
+    calls = {}
+
+    def fake_clip(obj_path, destination, sequence, poses, K, params=None):
+        calls.update(sequence=sequence, poses=sorted(poses), K=K)
+        lines = obj_path.read_text().splitlines()
+        shutil.copyfile(obj_path, destination)
+        return {"status": "applied", "file": destination.name, "removed_area_fraction": .25,
+                "removed_face_fraction": .3, "faces": sum(l.startswith("f ") for l in lines), "faces_removed": 0,
+                "vertices": 8, "vertices_supported": 8, "vertices_kept": 8, "frames": len(poses),
+                "pose_source": "global_refinement", "observed_points": 10, "params": {}}
+    monkeypatch.setattr(surface_support, "clip_unsupported", fake_clip)
+    root, path, result = _publish_route(tmp_path)
+    assert calls["poses"] == [0, 5] and calls["sequence"] == root / "hh/work/input/0"
+    assert calls["K"] == result.component(0).diagnostics["inference_intrinsics"]["K"]
+    comp = result.component(0)
+    assert comp.geometry["file"] == "geometry/textured_mesh_supported.obj"
+    assert comp.diagnostics["surface_support"]["unclipped"] == "geometry/textured_mesh.obj"
+    assert sorted(p.name for p in (path.parent / "geometry").iterdir()) == [
+        "material.mtl", "material_0.png", "textured_mesh.obj", "textured_mesh_supported.obj"]
+    published = contract.read_revision(root / "poses", "bundlesdf", result.revision)
+    assert published.component(0).geometry["file"] == "geometry/textured_mesh_supported.obj"
+    ctx, _ = _ctx(root)
+    export.st_export_textured(ctx)
+    report = json.loads((root / "output/report.json").read_text())
+    assert report["texture"]["source"] == "geometry/textured_mesh_supported.obj"
+    assert report["surface_support"]["status"] == "applied"
+    assert report["surface_support"]["removed_area_fraction"] == .25
+    assert report["surface_support"]["unclipped"] == "geometry/textured_mesh.obj"
