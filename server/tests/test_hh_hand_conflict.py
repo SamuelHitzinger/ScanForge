@@ -229,6 +229,47 @@ def test_conflict_frame_prediction_never_becomes_session_memory(tmp_path):
     assert not set(gallery_adds(events)) & {5}
 
 
+@pytest.mark.parametrize('anchor_kind', ['seed', 'review'])
+def test_unresolved_tap_refuses_anchor_even_when_other_target_pixels_remain(tmp_path, anchor_kind):
+    # An unresolved hand proposal covers the tap but only the lower target. Merely
+    # subtracting it leaves enough upper-target pixels to pass anchor's area gate;
+    # those pixels do not resolve the selected point, so they cannot seed a session.
+    req = fake_job(tmp_path, 5, textured=True)
+    req['identity'].update(hand_detect_early_frames=0, hand_detect_every=100)
+    fid = 0 if anchor_kind == 'seed' else 2
+    if anchor_kind == 'seed':
+        req['seed'].update(nx=.5, ny=.6)
+    else:
+        # A resolved upper tap must not override an unresolved lower tap.
+        req['corrections'] = {'points': {'2': [[.5, .27, 'object'], [.5, .6, 'object']]}}
+    lower = region((150, 240), (120, 280))
+
+    class PartialTap(Conditioned):
+        def detect(self, image, prompt):
+            return ([[120, 150, 280, 310]] if prompt == 'hand'
+                    and (anchor_kind == 'seed' or self.commits) else [])
+
+        def box_mask(self, image):
+            return lower | FINGERS
+
+        def refined(self, image):
+            return lower | FINGERS, .9  # still claims the tapped pixel
+
+        def seed_mask(self, image, *, hand_mask, **kwargs):
+            return (TARGET | FINGERS) & ~hand_mask, .95
+
+    models = PartialTap(fail_frame=1 if anchor_kind == 'review' else None)
+    report = run_masks(tmp_path, req, models)
+    assert report['frames'][fid]['identity_status'] != 'tracking'
+    assert report['frames'][fid]['scores']['reason'] == 'unresolved_tap_conflict'
+    assert fid not in models.commits
+    assert not (label(tmp_path, req, fid) == labels.OBJECT).any()
+    assert label(tmp_path, req, fid)[192, 200] == labels.UNCERTAIN
+    events = events_of(tmp_path, req)
+    assert not [e for e in events if e.get('event') == 'anchor' and e['id'] == fid]
+    assert any(e['event'] == 'hand_tap_conflict' and e['id'] == fid and not e['resolved'] for e in events)
+
+
 @pytest.mark.parametrize('separable', [True, False])
 def test_reacquired_hand_and_target_proposal_never_tracks_the_hand_as_target(tmp_path, separable):
     # Opus identity-1 / tests-docs-1 (review-20261029/identity/check_hand_merge.py): while

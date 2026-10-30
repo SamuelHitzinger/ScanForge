@@ -809,8 +809,10 @@ dimensions and reports together.
       of mutual correspondences, plus an exemplar silhouette moved here or the last accepted
       silhouette.
     - Unresolved pixels are treated as hand everywhere.
-  - **Conflict frames:** they are UNCERTAIN where released. They never enter the gallery or
-    SAM memory.
+  - **Conflict frames:** they are UNCERTAIN where released and never enter the gallery.
+    Their unsanitized propagation trial is never committed as SAM memory. A trusted review
+    anchor or confirmed separable re-acquisition may start a new session from its sanitized
+    object mask, with unresolved pixels excluded and supplied as hand.
   - **Policy change, user-visible:**
     - If the refinement can't separate hand and target at re-acquisition, the frame offers
       no candidates. Re-acquisition then waits for a separable or absent hand.
@@ -828,6 +830,49 @@ dimensions and reports together.
       - gallery admissions on conflict frames 12 → 0;
       - exit/re-entry's 29 false conflicts (one-way matches) gone.
     - A first, hull-only design was rejected: it cost camera_orbit 95 → 15 %.
-  - **Pending:** the follow-up's GPU check on the 4 conflict scenes, and Sol's review of the
-    fix.
+  - **Follow-up GPU verification completed (2026-10-30, masks only):** camera_orbit and
+    setdown were completed before the checkpoint; clutter and co_motion completed after it.
+    Both references (`before.json`, the stopped v4 candidate-0 baseline, and
+    `results-agent-fix/`, the pre-follow-up fix) have the same retention/leakage values:
+
+    | Scene | Retained before → follow-up | Occluder leak px before → follow-up |
+    |---|---|---|
+    | camera_orbit | 94.9797 → 94.9372 % | 0 → 0 |
+    | setdown | 96.7719 → 96.5861 % | 4761 → 3541 |
+    | clutter | 44.5254 → 44.4999 % | 173 → 168 |
+    | co_motion | 92.9922 → 93.0017 % | 0 → 0 |
+
+    - Zero identity switches and absent-target false positives against both references;
+      evaluation frame IDs and candidate-0 configuration match. No hand or occluder leakage
+      increase. Largest retention drop: 0.186 percentage points (setdown), below 1 point.
+    - All-frame hand-as-OBJECT pixels: camera_orbit 0 → 0, setdown 4809 → 3589,
+      clutter 32 → 30, co_motion 0 → 0. This is a different frame set from the table's
+      evaluation-frame occluder metric. Residual leakage remains; it is not claimed zero.
+    - Camera-orbit distractor leakage rose slightly: 4077 → 4148 pixels,
+      0.025269 → 0.025710 %. This is recorded separately from hand/occluder acceptance.
+    - The other six scenes retain their existing fix results; they were not rerun.
+      Conflict-frame gallery admissions remain zero across all ten scenes (baseline: 12).
+    - Evidence: `handfix-20261029/comparison.{json,md}` and
+      `handfix-20261029/sol-review/two-reference-comparison.{json,md}` under the experiments
+      directory. No pose, dense, calibration or held-out run was performed.
+  - **Sol review completed (2026-10-30):** the tracking, re-acquisition, anchor, reverse-seed
+    and corroboration branches were inspected. Unresolved pixels are excluded from accepted
+    identity inputs and session object masks; resolved target support may still inform
+    identity. Gallery admission on conflict frames is blocked. Non-separable re-acquisition
+    deferral and refusing unresolved taps are conservative abstentions, not identity claims.
+    - Importing the two pre-fix modules from `2b0048a^` in memory, without rewriting the
+      checkout, makes nine regression cases fail (82 pass, 3 skip). The additional
+      confirmation-pause test covers a pre-existing gate: disabling that gate makes it fail.
+    - **Residual defect found and fixed:** a hand proposal covering only the tapped part
+      left enough target elsewhere to pass the anchor's area check. Any object tap still
+      unresolved after tracking resolution now refuses the entire anchor, with reason
+      `unresolved_tap_conflict`. No seed, gallery view or new session is created. New seed
+      and mixed-tap review cases fail on `2b0048a` and pass after the guard.
+    - One independent, read-only Opus review of this small follow-up found no blocking
+      findings and independently passed both new cases. The focused suite passes
+      (93 passed, 3 skipped). Full CPU suite after the follow-up: **990 passed, 26 skipped**.
+    - **Evidence limit:** all four GPU runs use the same guarded source digest `0099c2be…`
+      from `2b0048a`, before the final tap guard. Their traces have no hand/tap conflicts or
+      review taps, so the new guard is verified by CPU regressions, not a new GPU run.
+      Review/probe records are in `handfix-20261029/sol-review/`.
 

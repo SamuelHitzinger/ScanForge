@@ -637,8 +637,14 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                     occluded = hand | unresolved
                 obj = obj & ~unresolved  # a tap resolves its object, not the released hand pixels
                 obs_mask = labels.compose(obj, occluded, contact_band_px=cfg['contact_band_px']) == labels.OBJECT
-                row = tracker.anchor(observe(obs_mask, quality), seed=(fid == int(seed['frame_id'])),
-                                     remember=blocked is None)
+                if any(_at(unresolved, taps)):
+                    # A large residual mask elsewhere cannot stand in for a tap whose
+                    # hand/target conflict is still unresolved. Refuse the whole anchor.
+                    row = tracker.step([], frame_id=fid, ambiguous=True)
+                    row['scores']['reason'] = 'unresolved_tap_conflict'
+                else:
+                    row = tracker.anchor(observe(obs_mask, quality), seed=(fid == int(seed['frame_id'])),
+                                         remember=blocked is None)
                 if reconstruction_usable(row):
                     # Unresolved pixels enter the session as hand, so they stay excluded later.
                     committed = models.new_session(rgb, obj, hand | unresolved, fid, reverse=reverse,

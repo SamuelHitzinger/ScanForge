@@ -478,10 +478,14 @@ Recorded so this contract matches the code; the reasons are in plan §13.
      - A conflict frame is UNCERTAIN where it released pixels.
      - It never enters the gallery: memory admission is `blocked`, and a review anchor uses
        `anchor(remember=False)`.
-     - It never becomes SAM memory, because the committed session is not advanced.
+     - Its unsanitized propagation trial never becomes SAM memory: the committed session
+       is not advanced. Trusted anchors and confirmed separable re-acquisitions may start
+       a new session with unresolved pixels removed from the object and supplied as hand.
      - A non-separable re-acquisition frame offers no candidates (`reacquisition_deferred`).
      - An unresolved seed/review-tap conflict leaves the dropped proposal's pixels unresolved,
        so a hand mask that swallows the tapped object refuses the seed and asks for review.
+       If any object tap remains unresolved after tracking resolution, the whole anchor is
+       refused (`unresolved_tap_conflict`), even when other target pixels pass the area floor.
 
      New fields and helpers:
      - `exemplar_target_points` requires mutual matches.
