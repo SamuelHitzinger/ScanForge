@@ -199,7 +199,8 @@ def run_configuration(store, scene, scene_id, configuration, backend, cfg, *, fr
         # Whoever the caller is: held-out routes run only inside their claimed run, once
         # each, with the claimed frozen identity config and backends.
         gates.claim_heldout_route(cfg, scene_id, configuration, backend, store.root)
-    job = store.create(f'{scene_id}-{configuration}-{backend}', 'handheld', auto_confirm=True)
+    # E1-E3 evaluate the classic route's pose back-ends, whatever new jobs default to.
+    job = store.create(f'{scene_id}-{configuration}-{backend}', 'handheld', auto_confirm=True, hh_route='classic')
     # The effective config (defaults applied) is what runs, so it is what the job records.
     changes = {'pose_backend': backend, 'hh_identity_config': config_with(cfg['identity']['config']),
                'pose_config': backend_options(quick=quick), 'experiment': True}

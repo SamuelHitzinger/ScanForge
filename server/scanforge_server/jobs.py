@@ -42,8 +42,9 @@ STAGE_NAMES = [s[0] for s in STAGES]
 
 
 def stages_for(job: dict) -> list[tuple[str, float, str]]:
-    """The job's stage list: handheld recordings have their own, everything else the static one."""
-    return hh_stages.HANDHELD_STAGES if job.get("input_type") == "handheld" else STAGES
+    """The job's stage list: handheld recordings have their own (per hh_route), everything
+    else the static one."""
+    return hh_stages.stage_list(job) if job.get("input_type") == "handheld" else STAGES
 
 
 def stage_names_for(job: dict) -> list[str]:
@@ -53,7 +54,9 @@ def stage_names_for(job: dict) -> list[str]:
 def stage_func(job: dict, name: str):
     """Looked up when the stage runs (handheld stage modules are imported lazily)."""
     if job.get("input_type") == "handheld":
-        return hh_stages.resolve(name)
+        if hh_stages.route(job) == hh_stages.CLASSIC:
+            return hh_stages.resolve(name)
+        return hh_stages.resolve(name, job)
     return STAGE_FUNCS[name]
 
 
@@ -136,7 +139,12 @@ class JobStore:
             return self.save(job)
 
     def create(self, name: str, input_type: str, prompt: str = "", quality: str = "high",
-               auto_confirm: bool = False) -> dict:
+               auto_confirm: bool = False, hh_route: str | None = None) -> dict:
+        if input_type == "handheld":
+            # Only new jobs get a route; stored jobs without the field stay classic.
+            hh_route = hh_route or settings.handheld_route
+            if hh_route not in hh_stages.ROUTES:
+                raise ValueError(f"Unknown handheld route {hh_route!r}")
         job_id = new_id()
         d = self.dir(job_id)
         (d / "upload").mkdir(parents=True)
@@ -144,6 +152,8 @@ class JobStore:
                "prompt": prompt[:200], "quality": quality if quality in ("high", "max") else "high",
                "auto_confirm": bool(auto_confirm), "status": "uploading", "stage": None, "progress": 0.0,
                "stage_text": "", "error": None, "warnings": [], "files": {}, "cache_dir": str(settings.models_cache)}
+        if input_type == "handheld":
+            job["hh_route"] = hh_route
         return self.save(job)
 
     def list(self) -> list[dict]:
@@ -326,7 +336,9 @@ class Worker:
                             directory = hh_provenance.mask_directory(job_dir)
                             if directory:
                                 provenance.declare(outputs=[directory.relative_to(job_dir).as_posix()])
-                        if name in ("poses", "identity"):
+                        # Classic poses/identity and the BundleSDF route stage publish an
+                        # immutable pose revision; the selected one is this stage's output.
+                        if name in ("poses", "identity", "bundlesdf"):
                             from .handheld.poses import contract
                             selected = job_dir / "poses/selected.json"
                             if selected.exists():

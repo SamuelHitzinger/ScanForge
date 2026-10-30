@@ -3,7 +3,12 @@
 Stage functions are named "module:function" inside this package and imported only when the
 stage runs, so a part that isn't built yet fails its stage with a clear message instead of
 breaking the server. RESET_FROM says where each kind of edit restarts processing; `prepare`
-is the bundle check that POST /start and the CLI run before a job is queued."""
+is the bundle check that POST /start and the CLI run before a job is queued.
+
+Two routes (job field ``hh_route``, docs/BUNDLESDF-ROUTE.md): "classic" (the tables below;
+also every job without the field) and "bundlesdf" (BUNDLESDF_*: BundleSDF tracks the dense
+RGB-D stream and its neural SDF yields the textured mesh). Route-dependent callers use
+stage_list / stage_funcs / reset_table / pose_stage with the job, never the classic tables."""
 from __future__ import annotations
 
 import importlib
@@ -47,6 +52,28 @@ RESET_FROM = {
     "component": "identity", "scale": "evidence", "review2": "masks", "orient": "export", "dense": "dense",
     "mesh": "mesh", "evidence": "export",
 }
+CLASSIC, BUNDLESDF = "classic", "bundlesdf"
+ROUTES = (CLASSIC, BUNDLESDF)
+BUNDLESDF_STAGES = [
+    ("ingest", 0.04, "Unpacking the recording"),
+    ("masks", 0.20, "Following the object in every frame"),
+    ("review", 0.0, "Waiting for you to confirm the object"),
+    ("bundlesdf", 0.68, "Tracking the object and building its surface"),
+    ("orient", 0.01, "Finding which way is up"),
+    ("export", 0.07, "Exporting the textured model"),
+]
+BUNDLESDF_FUNCS = {
+    "ingest": "ingest:st_ingest", "masks": "masks:st_masks", "bundlesdf": "bundlesdf_stage:st_bundlesdf",
+    "orient": "orient:st_orient", "export": "export:st_export_textured",
+}
+# Same edit keys as RESET_FROM (the API names edits, not stages). Stages that do not exist in
+# this route map to the route stage that now owns their work: BundleSDF produces poses, the
+# component and the surface; the export alone applies manual scale and orientation.
+BUNDLESDF_RESET_FROM = {
+    "ingest": "ingest", "review": "masks", "poses": "bundlesdf", "identity": "bundlesdf",
+    "component": "orient", "scale": "export", "review2": "masks", "orient": "export",
+    "dense": "bundlesdf", "mesh": "bundlesdf", "evidence": "export", "bundlesdf": "bundlesdf",
+}
 # Manual corrections made on an earlier result (POST /scale, /orient). They refer to that
 # result's pose frame, so they are dropped when poses are estimated again (poses, identity).
 FRAME_OVERRIDES = ("manual_scale", "orient_override")
@@ -59,9 +86,38 @@ REVIEW_GATES = ("review", "review2")
 PREPARE_LOCK = threading.Lock()
 
 
-def resolve(name: str):
+def route(job: dict | None) -> str:
+    """The job's handheld route; a job without the field (stored before routes) is classic."""
+    value = (job or {}).get("hh_route") or CLASSIC
+    if value not in ROUTES:
+        raise ToolError(f"Unknown handheld route {value!r}")
+    return value
+
+
+def stage_list(job: dict | None) -> list[tuple[str, float, str]]:
+    return BUNDLESDF_STAGES if route(job) == BUNDLESDF else HANDHELD_STAGES
+
+
+def stage_names(job: dict | None) -> list[str]:
+    return [s[0] for s in stage_list(job)]
+
+
+def stage_funcs(job: dict | None) -> dict:
+    return BUNDLESDF_FUNCS if route(job) == BUNDLESDF else STAGE_FUNCS
+
+
+def reset_table(job: dict | None) -> dict:
+    return BUNDLESDF_RESET_FROM if route(job) == BUNDLESDF else RESET_FROM
+
+
+def pose_stage(job: dict | None) -> str:
+    """The stage that publishes the selected pose revision (and so the object frame)."""
+    return "bundlesdf" if route(job) == BUNDLESDF else "poses"
+
+
+def resolve(name: str, job: dict | None = None):
     """The function for stage `name`, imported now. ToolError if this version doesn't have it."""
-    spec = STAGE_FUNCS[name]
+    spec = stage_funcs(job)[name]
     module, _, func = spec.partition(":")
     path = f"{__package__}.{module}"
     try:
@@ -97,7 +153,7 @@ def review_report(job_dir: Path, gate="review") -> Path:
 
 def invalidate(store, job_id: str, edit: str) -> str:
     """Forget the stages an edit makes stale (RESET_FROM) and return the stage that runs next."""
-    stage = RESET_FROM[edit]
+    stage = reset_table(store.get(job_id))[edit]
     store.reset_from(job_id, stage)
     clear_frame_overrides(store, job_id, stage)
     return stage
@@ -105,7 +161,9 @@ def invalidate(store, job_id: str, edit: str) -> str:
 
 def clear_frame_overrides(store, job_id: str, stage: str) -> None:
     """A newly computed pose frame invalidates manual measurements, including on resume."""
-    if STAGE_NAMES.index(stage) <= STAGE_NAMES.index("poses"):
+    job = store.get(job_id)
+    names = stage_names(job)
+    if names.index(stage) <= names.index(pose_stage(job)):
         # A changed producer invalidates its pending candidate as well. Restore
         # the original manual intent so a new run must remap it or ask again.
         from .poses import contract
@@ -117,7 +175,9 @@ def clear_frame_overrides(store, job_id: str, stage: str) -> None:
                                     pass_number=previous["pass"], manual=True)
             (poses / "selection_required.json").unlink()
             store.update(job_id, {"review_gate": None})
-    if STAGE_NAMES.index(stage) <= STAGE_NAMES.index("identity"):
+    # Classic: identity may still replace the pose frame; the route has no later producer.
+    last_pose_producer = "identity" if route(job) == CLASSIC else pose_stage(job)
+    if names.index(stage) <= names.index(last_pose_producer):
         def drop(job):
             dropped = [k for k in FRAME_OVERRIDES if job.pop(k, None) is not None]
             note = ("Your manual scale or up direction was cleared because the object is tracked again; "

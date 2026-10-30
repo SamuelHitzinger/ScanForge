@@ -233,3 +233,92 @@ def st_export(ctx):
         ctx.job["orient_override"] = update["orient_override"]
     ctx.update_job(update)
     ctx.progress(1, "Measured model exported")
+
+
+# ---------------------------------------------------------------------------------------------
+# BundleSDF route (docs/BUNDLESDF-ROUTE.md R6): the selected revision's textured neural-SDF mesh
+# is the product. The evidence contract is classic-only; this branch never claims evidence.
+
+ROUTE_SCALE_NOTE = "Metric from the phone's depth sensor via BundleSDF; size accuracy is not validated."
+
+
+def _route_scale(ctx):
+    manual = ctx.job.get("manual_scale")
+    if manual is not None:
+        value = float(manual["meters_per_unit"])
+        if not np.isfinite(value) or value <= 0:
+            raise ValueError("Manual scale must be finite and positive")
+        info = {**manual, "scale_source": "manual", "scale_status": "metric",
+                "validation_status": "manual_single_length", "meters_per_unit": value}
+        return info, value
+    return {"scale_source": "metric_depth", "scale_status": "metric", "validation_status": "none",
+            "export_scale_status": "depth_metric", "meters_per_unit": 1.0, "note": ROUTE_SCALE_NOTE,
+            "uncalibrated_estimate": None, "consistency": {}}, 1.0
+
+
+@tracked(inputs=["orient.json", "poses", "hh/seg/thumbs", "hh/review", "images"], outputs=["output"],
+         config=lambda ctx: {"route": "bundlesdf", "manual_scale": ctx.job.get("manual_scale"),
+                             "orient_override": ctx.job.get("orient_override")})
+def st_export_textured(ctx):
+    """GLB (texture embedded), OBJ + MTL + PNG zip and STL, all from one transformed mesh."""
+    from .poses.contract import revision_path
+    root = Path(ctx.job_dir)
+    selection = read_selected(root / "poses")
+    poses = resolve_selected(root / "poses")
+    component = poses.component(selection["component"])
+    if component.geometry is None or component.diagnostics.get("route") != "bundlesdf":
+        raise ValueError("The selected pose revision has no BundleSDF textured mesh; run the bundlesdf stage again")
+    source = revision_path(root / "poses", poses.backend["name"], poses.revision).parent / component.geometry["file"]
+    mesh = trimesh.load(source, force="mesh", process=False)
+    if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
+        raise ValueError("The BundleSDF mesh is empty")
+    if getattr(mesh.visual, "kind", None) != "texture":
+        raise ValueError("The BundleSDF mesh has no texture")
+    scale, meters = _route_scale(ctx)
+    orient, up = _orientation(ctx)
+    T, units = _transform(mesh, up, meters)
+    ctx.progress(.1, "Writing the textured model")
+    _check_cancel(ctx.cancel)
+    staging = Path(tempfile.mkdtemp(prefix=".handheld-export-", dir=root))
+    try:
+        mesh.export(staging / "model.glb")
+        shutil.copyfile(staging / "model.glb", staging / "model_web.glb")
+        _write_obj_zip(mesh, staging / "model_obj.zip", "model")
+        zup = trimesh.Trimesh(vertices=mesh.vertices.copy(), faces=mesh.faces.copy(), process=False)
+        M = np.eye(4)
+        M[:3, :3] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]
+        M[:3, :3] *= 1000
+        zup.apply_transform(M)
+        zup.export(staging / "model.stl")
+        _thumbnail(root, staging / "thumbnail.jpg", mesh)
+        _check_cancel(ctx.cancel)
+        file_hashes = {p.name: sha256(p) for p in staging.iterdir() if p.is_file()}
+        files = sorted([p.name for p in staging.iterdir()] + ["report.json"])
+        diagnostics = component.diagnostics
+        report = {"capture_mode": "handheld", "route": "bundlesdf", "scaled": True, "scale": scale,
+                  "meters_per_unit": meters, "output_units_per_model_unit": units,
+                  "transform_model_to_output": T.tolist(), "dimensions": dimensions_mm(mesh),
+                  "faces": len(mesh.faces), "vertices": len(mesh.vertices), "mesh_engine": "bundlesdf_neural_sdf",
+                  "mesh_kind": "textured_neural_sdf", "orientation": orient,
+                  "components": [asdict(c) for c in poses.components], "selected_component": selection["component"],
+                  "pose_backend": poses.backend, "pose_revision": poses.revision,
+                  "coverage": diagnostics.get("coverage"), "stream": diagnostics.get("stream"),
+                  "texture": {"files": diagnostics.get("texture_files"), "source": component.geometry["file"]},
+                  "files": files, "file_hashes": file_hashes, "output_units": "m", "stl_units": "mm",
+                  "stl_note": "Geometry only, Z-up, millimetres; GLB/OBJ are metres, Y-up, textured.",
+                  "usdz": None, "usdz_note": "The server has no USDZ writer; GLB and OBJ carry the texture.",
+                  "evidence": None, "evidence_note": "Per-face evidence belongs to the classic route only.",
+                  "real_size_ar": True}
+        atomic_json(staging / "report.json", report)
+        _publish(staging, root / "output")
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    update = {"result": {k: report[k] for k in ("capture_mode", "dimensions", "scaled", "scale", "faces", "files")},
+              "scale": scale}
+    override = ctx.job.get("orient_override")
+    if override and override.get("frame") == "output" and override.get("up_model") is None:
+        update["orient_override"] = {**override, "up_model": up.tolist()}
+        ctx.job["orient_override"] = update["orient_override"]
+    ctx.update_job(update)
+    ctx.progress(1, "Textured model exported")

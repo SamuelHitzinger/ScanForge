@@ -25,8 +25,17 @@ from .bundle import Bundle, BundleError, extract_zip, find_root
 from .provenance import StageProvenance, atomic_json, declare, sha256, tracked
 
 
+def _route(ctx):
+    from .stages import route
+    return route(ctx.job)
+
+
 def _config(ctx):
-    return {k: v for k, v in vars(settings).items() if k.startswith('hh_')}
+    config = {k: v for k, v in vars(settings).items() if k.startswith('hh_')}
+    if _route(ctx) == 'bundlesdf':
+        # Classic jobs keep their stored fingerprint: route keys appear only for the route.
+        config.update(hh_route='bundlesdf', bundlesdf_min_fps=settings.bundlesdf_min_fps)
+    return config
 
 
 def _inputs(ctx):
@@ -203,7 +212,8 @@ def st_ingest(ctx):
         if not cam['rectified']:
             warnings.append('Lens rectification unavailable (no LUT, e.g. ARKit); PINHOLE resampling uses reported intrinsics, residual distortion is uncorrected.')
         frames, interval = _analyse(bundle, cam, sp, ctx, warnings)
-        frames, budget = a.select_frames(frames, bundle.seed['frame_id'])
+        select = a.select_route_frames if _route(ctx) == 'bundlesdf' else a.select_frames
+        frames, budget = select(frames, bundle.seed['frame_id'])
         warnings.extend(budget['warnings'])
         selected = {f['id']: f for f in frames if f['use']['track']}
         coordinates = a.CoordinateSpaces(sp)

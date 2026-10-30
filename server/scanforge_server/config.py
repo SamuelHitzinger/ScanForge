@@ -38,6 +38,13 @@ class Settings:
     hh_max_dense_frames: int = 120
     hh_max_decoded_bytes: int = 8 * 1024**3
     hh_clock_bound_ms: float = 2.0
+    # Reconstruction route of NEW handheld jobs: "bundlesdf" (docs/BUNDLESDF-ROUTE.md) or
+    # "classic". Stored jobs keep theirs; a job without hh_route is classic. Route settings
+    # are deliberately not hh_-prefixed: ingest's provenance hashes every hh_* setting, so a
+    # new hh_ name would invalidate the ingest of every stored job.
+    handheld_route: str = os.environ.get("SCANFORGE_HH_ROUTE", "bundlesdf")
+    # BundleSDF tracks frame to frame; below this RGB-D cadence it is refused, not run.
+    bundlesdf_min_fps: float = 10.0
 
     @property
     def data(self) -> Path:

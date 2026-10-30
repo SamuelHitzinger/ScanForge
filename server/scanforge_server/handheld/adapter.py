@@ -515,6 +515,101 @@ def _roi_iou(a, b):
     return intersection/union if union > 0 else 0.
 
 
+def _pose_subset(fs, times, chosen, mandatory_pose, cfg):
+    """Pose frames (working images) and the dense hint, chosen among the tracking frames."""
+    if len(mandatory_pose) > cfg.hh_max_pose_frames:
+        raise ToolError(f'Seed and upright phase require {len(mandatory_pose)} pose frames, exceeding pose budget {cfg.hh_max_pose_frames}')
+    pose = set(mandatory_pose)
+    candidates = sorted(chosen-pose)
+    slots = min(cfg.hh_max_pose_frames-len(pose), len(candidates))
+    # Time bins (not ID bins); one quality/overlap-ranked choice in each bin.
+    edges = np.linspace(times[0], times[-1]+1e-9, slots+1) if slots else []
+    for lo, hi in zip(edges, edges[1:]):
+        pool = [i for i in candidates if lo <= times[i] < hi]
+        if pool:
+            best = max(pool, key=lambda i: (fs[i].get('sharpness', 0)*(0.5+0.5*_roi_iou(fs[i].get('roi'), fs[max(0, i-1)].get('roi'))), -abs(times[i]-(lo+hi)/2)))
+            pose.add(best)
+    # Empty bins are filled by farthest temporal support, with sharpness as tie-break.
+    while len(pose) < min(cfg.hh_max_pose_frames, len(chosen)):
+        remaining = chosen-pose
+        best = max(remaining, key=lambda i: (min(abs(times[i]-times[j]) for j in pose), fs[i].get('sharpness', 0)))
+        pose.add(best)
+    sorted_pose = sorted(pose)
+    dense = {sorted_pose[i] for i in np.linspace(0, len(sorted_pose)-1, min(len(pose), cfg.hh_max_dense_frames), dtype=int)}
+    return pose, dense
+
+
+def select_route_frames(frames, seed_id, cfg=settings):
+    """BundleSDF route (docs/BUNDLESDF-ROUTE.md R2): a dense RGB-D stream, not sparse coverage.
+
+    Tracking frames are every RGB frame with paired depth, at most one per depth sample (the
+    nearest in time, so the stream never exceeds the recorded depth rate), thinned uniformly
+    to hh_track_hard_cap if longer. The seed frame is always kept (masks start there). Below
+    bundlesdf_min_fps of RGB-D the recording is refused: BundleSDF tracks frame to frame and
+    would otherwise silently bridge large motions. Pose/dense subsets are chosen as in the
+    classic route, among the tracking frames.
+    """
+    fs = [dict(f) for f in sorted(frames, key=lambda f: (f['t'], f['id']))]
+    ids = [f['id'] for f in fs]
+    if not fs or seed_id not in ids:
+        raise ToolError('The tapped frame could not be decoded')
+    cap = cfg.hh_track_hard_cap
+    if min(cap, cfg.hh_max_pose_frames, cfg.hh_max_dense_frames) < 1:
+        raise ToolError('Handheld frame budgets must be positive')
+    if any(b <= a for a, b in zip(ids, ids[1:])):
+        raise ToolError('Frame ids must increase with time for the BundleSDF video')
+    times = np.array([f['t'] for f in fs])
+    nearest = {}
+    for i, f in enumerate(fs):
+        d = f.get('depth')
+        if d is None:
+            continue
+        key = (d.get('chunk'), d.get('chunk_frame')) if 'chunk' in d else ('t', d.get('t'))
+        if key not in nearest or abs(d.get('dt_ms', 0)) < abs(fs[nearest[key]]['depth'].get('dt_ms', 0)):
+            nearest[key] = i
+    paired = sorted(nearest.values())
+    if len(paired) < 2:
+        raise ToolError('The BundleSDF route needs an RGB-D video, but fewer than two frames have paired depth.')
+    seed = ids.index(seed_id)
+    chosen, thinned = list(paired), len(paired) > cap
+    if thinned:
+        chosen = [paired[k] for k in np.unique(np.round(np.linspace(0, len(paired)-1, cap)).astype(int))]
+    if seed not in chosen:
+        if len(chosen) >= cap:
+            chosen.remove(min(chosen, key=lambda i: (abs(times[i]-times[seed]), i)))
+        chosen = sorted(chosen + [seed])
+    rgbd = [i for i in chosen if fs[i].get('depth') is not None]
+    span = float(times[rgbd[-1]]-times[rgbd[0]])
+    cadence = (len(rgbd)-1)/span if span > 0 else 0.
+    gaps = np.diff(times[rgbd])
+    longest = float(gaps.max()) if len(gaps) else 0.
+    if cadence < cfg.bundlesdf_min_fps:
+        raise ToolError(f'BundleSDF tracking needs at least {cfg.bundlesdf_min_fps:g} RGB-D frames per second, '
+                        f'but this recording gives {cadence:.1f} fps ({len(rgbd)} frames with depth over {span:.1f} s). '
+                        'Record again with depth enabled for the whole scan.')
+    chosen = set(chosen)
+    mandatory_pose = {seed} | {i for i in chosen if fs[i].get('phase') == 'upright'}
+    # Bound the mandatory working images by the pose budget, keeping the seed.
+    if len(mandatory_pose) > cfg.hh_max_pose_frames:
+        upright = sorted(mandatory_pose - {seed})
+        keep = ([upright[k] for k in np.linspace(0, len(upright)-1, cfg.hh_max_pose_frames-1, dtype=int)]
+                if cfg.hh_max_pose_frames > 1 else [])
+        mandatory_pose = {seed, *keep}
+    pose, dense = _pose_subset(fs, times, chosen, mandatory_pose, cfg)
+    for i, f in enumerate(fs):
+        f['use'] = dict(track=i in chosen, pose=i in pose, dense=i in dense)
+    warnings = []
+    if thinned:
+        warnings.append(f'Recording longer than the BundleSDF budget: {len(paired)} RGB-D frames thinned uniformly to '
+                        f'{len(chosen)} ({cadence:.1f} fps).')
+    actual = sorted(chosen)
+    return fs, dict(route='bundlesdf', track=len(chosen), pose=len(pose), dense_hint=len(dense), stride=None,
+                    overflow=False, rgbd_frames=len(paired), unpaired_rgb=len(fs)-len(paired), thinned=thinned,
+                    hard_cap=cap, cadence_fps=cadence, min_fps=cfg.bundlesdf_min_fps, longest_gap_s=longest,
+                    observed_max_gap_s=float(max(np.diff(times[actual]), default=0)),
+                    mandatory_ids=[fs[i]['id'] for i in sorted(mandatory_pose)], warnings=warnings)
+
+
 def select_frames(frames, seed_id, cfg=settings):
     """Whole-duration stride, mandatory event neighbours; pose subset by time,
     sharpness and ROI overlap. Capture gaps are reported separately from sampling
@@ -570,25 +665,7 @@ def select_frames(frames, seed_id, cfg=settings):
     # long recordings retain the time/sharpness/ROI policy below.
     if n <= min(cfg.hh_max_track_frames, cfg.hh_track_hard_cap, cfg.hh_max_pose_frames):
         chosen, stride = set(range(n)), 1
-    if len(mandatory_pose) > cfg.hh_max_pose_frames:
-        raise ToolError(f'Seed and upright phase require {len(mandatory_pose)} pose frames, exceeding pose budget {cfg.hh_max_pose_frames}')
-    pose = set(mandatory_pose)
-    candidates = sorted(chosen-pose)
-    slots = min(cfg.hh_max_pose_frames-len(pose), len(candidates))
-    # Time bins (not ID bins); one quality/overlap-ranked choice in each bin.
-    edges = np.linspace(times[0], times[-1]+1e-9, slots+1) if slots else []
-    for lo, hi in zip(edges, edges[1:]):
-        pool = [i for i in candidates if lo <= times[i] < hi]
-        if pool:
-            best = max(pool, key=lambda i: (fs[i].get('sharpness', 0)*(0.5+0.5*_roi_iou(fs[i].get('roi'), fs[max(0, i-1)].get('roi'))), -abs(times[i]-(lo+hi)/2)))
-            pose.add(best)
-    # Empty bins are filled by farthest temporal support, with sharpness as tie-break.
-    while len(pose) < min(cfg.hh_max_pose_frames, len(chosen)):
-        remaining = chosen-pose
-        best = max(remaining, key=lambda i: (min(abs(times[i]-times[j]) for j in pose), fs[i].get('sharpness', 0)))
-        pose.add(best)
-    sorted_pose = sorted(pose)
-    dense = {sorted_pose[i] for i in np.linspace(0, len(sorted_pose)-1, min(len(pose), cfg.hh_max_dense_frames), dtype=int)}
+    pose, dense = _pose_subset(fs, times, chosen, mandatory_pose, cfg)
     for i, f in enumerate(fs):
         f['use'] = dict(track=i in chosen, pose=i in pose, dense=i in dense)
     warnings = []
