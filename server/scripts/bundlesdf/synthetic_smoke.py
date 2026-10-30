@@ -2,6 +2,8 @@
 
 Usage from server: python scripts/bundlesdf/synthetic_smoke.py --root <fresh folder>
 Add --run only to execute real GPU tracking/refinement and report pose metrics.
+--route prepares a BundleSDF-route job instead (dense RGB-D ingest, oracle labels_track for
+every tracking frame); verify_route.py runs such jobs end to end.
 """
 import argparse
 import json
@@ -22,7 +24,7 @@ from scanforge_server.handheld.synthetic import SceneSpec, make_scene
 from scanforge_server.pipeline.stages import Context
 
 
-def prepare_scene(root, spec=None):
+def prepare_scene(root, spec=None, route=False):
     root = Path(root).resolve()
     if root.exists():
         raise ValueError("synthetic scene destination must be fresh")
@@ -31,11 +33,16 @@ def prepare_scene(root, spec=None):
     make_scene(root, spec)
     job = root / "job"
     shutil.copytree(root / "recording", job / "bundle/recording")
-    ctx = Context(job, {"input_type": "handheld", "recording": {"root": "bundle/recording"}},
+    job_fields = {"input_type": "handheld", "recording": {"root": "bundle/recording"}}
+    if route:
+        job_fields["hh_route"] = "bundlesdf"
+    ctx = Context(job, job_fields,
                   threading.Event(), lambda *args: None, lambda patch: None)
     st_ingest(ctx)
     source = job / "hh/oracle_masks"
     (source / "labels").mkdir(parents=True)
+    if route:
+        (source / "labels_track").mkdir()
     spaces = adapter.spaces(job)
     report = {"frames": [], "source": "synthetic_oracle"}
     tracklet = 0
@@ -50,15 +57,17 @@ def prepare_scene(root, spec=None):
         # Identity continuity includes frames not selected as pose keyframes.
         report["frames"].append({"id": fid, "identity_status": "tracking" if visible else "lost",
                                   "tracklet_id": tracklet})
-        if not frame["use"]["pose"]:
-            continue
-        mx, my = spaces.remap(fid)
-        truth = cv2.remap(truth, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=255)
-        lab = np.zeros(truth.shape, np.uint8)
-        lab[truth == 1] = labels.OBJECT
-        lab[np.isin(truth, [2, 4])] = labels.OCCLUDER
-        lab[truth == 255] = labels.UNCERTAIN
-        labels.save(source / f"labels/f_{fid:06d}.png", lab)
+        targets = [("working", "labels")] if frame["use"]["pose"] else []
+        if route and frame["use"]["track"]:
+            targets.append(("tracking", "labels_track"))
+        for target, folder in targets:
+            mx, my = spaces.remap(fid, target)
+            grid = cv2.remap(truth, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=255)
+            lab = np.zeros(grid.shape, np.uint8)
+            lab[grid == 1] = labels.OBJECT
+            lab[np.isin(grid, [2, 4])] = labels.OCCLUDER
+            lab[grid == 255] = labels.UNCERTAIN
+            labels.save(source / f"{folder}/f_{fid:06d}.png", lab)
     atomic_json(source / "report.json", report)
     (source / "events.jsonl").write_text("")
     publish_masks(job, source, {"inputs": {}, "config": {"oracle": True},
@@ -74,10 +83,11 @@ if __name__ == "__main__":
     parser.add_argument("--scenario", default="turntable_hand")
     parser.add_argument("--scan-seconds", type=float, default=3.)
     parser.add_argument("--fps", type=float, default=10.)
+    parser.add_argument("--route", action="store_true", help="prepare a BundleSDF-route job (no --run)")
     args = parser.parse_args()
     job = prepare_scene(args.root, SceneSpec(scenario=args.scenario, fps=args.fps,
                         settle_s=.2, upright_s=.3, scan_s=args.scan_seconds,
-                        rgb_size=(640, 480), depth_size=(160, 120), noise="none"))
+                        rgb_size=(640, 480), depth_size=(160, 120), noise="none"), route=args.route)
     print(f"Prepared real decoded synthetic job: {job}")
     if args.run:
         from scanforge_server.handheld.poses.bundlesdf import run_bundlesdf

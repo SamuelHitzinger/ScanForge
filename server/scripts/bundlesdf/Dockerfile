@@ -61,3 +61,7 @@ RUN python -m pip install pandas==2.2.3
 COPY patch_continual.py /opt/scanforge-setup/
 RUN python /opt/scanforge-setup/patch_continual.py /opt/BundleSDF
 WORKDIR /opt/BundleSDF
+# BundleSDF route (docs/BUNDLESDF-ROUTE.md): upstream FAIL semantics, texture, free space,
+# training-image/ray settings and Trimesh 5 compatibility. Last layer: compiled layers stay cached.
+COPY patch_route.py scanforge_route.py /opt/scanforge-setup/
+RUN python /opt/scanforge-setup/patch_route.py /opt/BundleSDF

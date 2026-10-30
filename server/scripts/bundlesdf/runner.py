@@ -16,12 +16,14 @@ import time
 from patch_occ import UPSTREAM_COMMIT
 
 
-def run_checked(args, **kwargs):
+def run_checked(args, on_line=None, **kwargs):
     """Upstream can hang forever after an SDF worker dies; abort that process group."""
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, bufsize=1, start_new_session=True, **kwargs) as child:
         for line in child.stdout:
             print(line, end='', flush=True)
+            if on_line is not None:
+                on_line(line)
             if line.startswith('Traceback (most recent call last):'):
                 time.sleep(.1)  # Allow Python to flush the exception's final cause.
                 if os.name == 'posix':
@@ -65,6 +67,8 @@ def environment(upstream):
         raise RuntimeError("environment has an outdated ScanForge patch; rebuild the image")
     if patch.get("continual_patcher_sha256") != hashlib.sha256(Path(__file__).with_name("patch_continual.py").read_bytes()).hexdigest():
         raise RuntimeError("environment lacks the continual-update occlusion fix; rebuild the image")
+    if patch.get("route_patcher_sha256") != hashlib.sha256(Path(__file__).with_name("patch_route.py").read_bytes()).hexdigest():
+        raise RuntimeError("environment lacks the current BundleSDF route patch; rebuild the image")
     for name, digest in patch["files"].items():
         if hashlib.sha256((upstream / name).read_bytes()).hexdigest() != digest:
             raise RuntimeError(f"patched upstream file changed: {name}")
@@ -105,6 +109,83 @@ def environment(upstream):
                 packages=packages, extension_sha256=binaries, patch=patch, weights_sha256=hashlib.sha256(weights.read_bytes()).hexdigest())
 
 
+# The classic route's sparse pose contender keeps the values it was validated with
+# (BRINGUP.md); patch_route.py defaults are upstream's, used by the BundleSDF route.
+CLASSIC_ENV = {"SCANFORGE_FAIL_POLICY": "raise", "SCANFORGE_TEXTURE": "0", "SCANFORGE_FREE_SPACE": "object_only",
+               "SCANFORGE_N_TRAIN_IMAGE": "64", "SCANFORGE_N_RAND": "512", "SCANFORGE_NETCHUNK": "65536",
+               "SCANFORGE_CHUNK": "65536"}
+UPSTREAM = {"n_train_image": 500, "n_rand": 2048, "chunk": 99999999999, "netchunk": 6553600, "refine_steps": 2000}
+FIXED_DEVIATIONS = [
+    "masks: SAM 2.1 propagation from the user's tap with hand/occluder labels instead of XMem",
+    "occlusion: occluder, uncertain and invalid-depth pixels are excluded from tracking, the online SDF "
+    "and global refinement; free space still uses upstream's dilated mask",
+    "input: frames without paired depth or usable object pixels are omitted; images resized to max_side",
+    "hard failures: failed first frame, worker traceback, timeout, fewer than 2 refined keyframes",
+    "removed upstream's stray pdb.set_trace() in the re-choose-reference branch (headless BdbQuit)",
+    "Trimesh 5: remove_duplicate_faces/remove_degenerate_faces replaced by update_faces(...)",
+]
+
+
+def route_environment(options):
+    """Environment for patch_route.py from the manifest's route options, plus what differs
+    from upstream (recorded as deviations in the native result)."""
+    env = {"SCANFORGE_FAIL_POLICY": "skip", "SCANFORGE_FREE_SPACE": "dilated",
+           "SCANFORGE_TEXTURE": "1" if options.get("texture", True) else "0",
+           "SCANFORGE_TEX_RES": str(int(options.get("tex_res", 512))),
+           "SCANFORGE_REFINE_STEPS": str(int(options.get("refine_steps", UPSTREAM["refine_steps"]))),
+           "SCANFORGE_N_TRAIN_IMAGE": str(int(options.get("n_train_image", UPSTREAM["n_train_image"])))}
+    deviations = list(FIXED_DEVIATIONS)
+    for key, name in (("n_rand", "SCANFORGE_N_RAND"), ("chunk", "SCANFORGE_CHUNK"), ("netchunk", "SCANFORGE_NETCHUNK")):
+        if options.get(key) is not None:
+            env[name] = str(int(options[key]))
+    for key, upstream in UPSTREAM.items():
+        value = options.get(key)
+        if value is not None and int(value) != upstream:
+            deviations.append(f"{key}={int(value)} (upstream {upstream})")
+    if not options.get("texture", True):
+        deviations.append("texture disabled (upstream get_texture=True)")
+    return env, deviations
+
+
+_FRAME = re.compile(r"process frame (f_\d+)")
+
+
+class FailReasons:
+    """The last upstream/BundleTrack log line mentioning FAIL while each frame was processed."""
+
+    def __init__(self):
+        self.current, self.reasons = None, {}
+
+    def __call__(self, line):
+        m = _FRAME.search(line)
+        if m:
+            self.current = m.group(1)
+        elif self.current and "FAIL" in line:
+            self.reasons[self.current] = line.strip()[-300:]
+
+
+def route_frames(dest, frame_ids, reasons):
+    """Per input frame: refined pose (valid), FAIL with reason, or provisional tracking pose."""
+    import numpy as np
+    track = json.loads((dest / "scanforge_track.json").read_text())
+    failed = set(track["failed"])
+    refined = {f["name"]: f["T_CO"] for f in json.loads((dest / "scanforge_refined.json").read_text())["frames"]}
+    frames = []
+    for fid in frame_ids:
+        name = f"f_{fid:06d}"
+        if name in failed:
+            frames.append({"id": fid, "failed": True, "reason": reasons.get(name, "Frame.FAIL")})
+        elif name in refined:
+            frames.append({"id": fid, "valid": True, "T_CO": refined[name]})
+        else:
+            path = dest / "ob_in_cam" / f"{name}.txt"
+            pose = np.loadtxt(path).reshape(-1).tolist() if path.is_file() else None
+            frames.append({"id": fid, "valid": False, "tracking_T_CO": pose,
+                           "reason": "not_a_globally_refined_keyframe"})
+    first = track["frames"][0] if track["frames"] else None
+    return frames, {"processed": len(track["frames"]), "first_frame_failed": first in failed}
+
+
 def run(work, upstream):
     work = Path(work).resolve()
     # Upstream still uses unquoted shell commands internally; reject such paths.
@@ -113,9 +194,18 @@ def run(work, upstream):
     manifest = json.loads((work / "input/manifest.json").read_text())
     output = work / "output"
     output.mkdir(exist_ok=False)
+    route = manifest.get("route") == "bundlesdf"
     result = {"upstream_commit": UPSTREAM_COMMIT, "units": "m", "components": []}
     env = dict(os.environ, PYOPENGL_PLATFORM="egl", MPLBACKEND="Agg",
                PYTHONPATH=os.pathsep.join([str(upstream), str(Path(upstream)/"BundleTrack/build"), str(Path(upstream)/"mycuda")]))
+    if route:
+        if len(manifest["components"]) != 1:
+            raise ValueError("the BundleSDF route runs exactly one video")
+        options, deviations = route_environment(manifest.get("options", {}))
+        result.update(route="bundlesdf", deviations=deviations)
+    else:
+        options = dict(CLASSIC_ENV)
+    env.update(options)
     for component in manifest["components"]:
         cid = component["id"]
         dest = output / str(cid)
@@ -123,7 +213,13 @@ def run(work, upstream):
                 "--video_dir", str(work/"input"/str(cid)), "--out_folder", str(dest),
                 "--use_segmenter", "0", "--use_gui", "0", "--debug_level", "2"]
         # run_video already invokes global refinement. Do not accidentally run it twice.
-        run_checked(args, cwd=upstream, env=env)
+        reasons = FailReasons()
+        run_checked(args, on_line=reasons, cwd=upstream, env=env)
+        if route:
+            frames, track = route_frames(dest, component["frame_ids"], reasons.reasons)
+            result["components"].append({"id": cid, "geometry": f"{cid}/textured_mesh.obj", "frames": frames,
+                                         "settings": options, **track})
+            continue
         refined = json.loads((dest / "scanforge_refined.json").read_text())
         poses = {int(f["name"].removeprefix("f_")): f["T_CO"] for f in refined["frames"]}
         result["components"].append({"id": cid, "geometry": f"{cid}/textured_mesh.obj", "frames": [
