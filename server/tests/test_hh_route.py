@@ -704,3 +704,18 @@ def test_route_publishes_the_supported_mesh_and_keeps_the_unclipped_one(tmp_path
     assert report["surface_support"]["status"] == "applied"
     assert report["surface_support"]["removed_area_fraction"] == .25
     assert report["surface_support"]["unclipped"] == "geometry/textured_mesh.obj"
+
+
+def test_tool_log_shows_each_line_while_the_tool_runs(tmp_path):
+    """The memory sampler follows run.log during the run: a quiet phase after a marker must not
+    leave the marker in a file buffer (verify_route saw no global_refinement samples)."""
+    from scanforge_server.pipeline.tools import run
+    log = tmp_path / "run.log"
+    seen = []
+
+    def on_line(line):
+        if line.startswith("SCANFORGE_PHASE"):
+            seen.append(line.strip() in log.read_text(encoding="utf-8").splitlines())
+    run([sys.executable, "-u", "-c", "import time; print('SCANFORGE_PHASE global_refinement'); time.sleep(.3); print('x')"],
+        log, on_line=on_line)
+    assert seen == [True]

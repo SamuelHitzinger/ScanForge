@@ -124,3 +124,87 @@ PowerShell, from anywhere:
 - The resume fingerprint includes `docker image inspect` output: if Docker is not running when
   a finished route job is re-exported/re-oriented, the bundlesdf stage looks stale and reruns
   (failing with "BundleSDF is not available"). Fail-closed by design; start Docker first.
+
+## step 7 — verification follow-up: systematic pose error / excess surface (2026-10-30)
+
+Analysis scripts (CPU, existing outputs): %TEMP%\sf-analysis\{posecheck,metriccheck,scalecheck,
+fusecheck,inflate,edgecheck,excess,excess_est,where,mixcheck}.py.
+Findings so far
+- Inputs are consistent: input depth back-projected with cam_K and GT T_CO lies 0.39 mm (median)
+  from object.ply; synthetic depth_K/_depth_mm/_pixel_centre_scale all use the same pixel-centre
+  convention; BundleTrack depth_filtered == input on the mask (median diff 0).
+- scene3 (short 65° arc): the 4.3 mm is the METRIC. pose_errors fits the alignment by Umeyama on
+  camera centres; on a short arc the rotation is ill-conditioned and pivots near the cameras,
+  so centres match (1 mm) while the object origin swings (0.97° x 300 mm = 4.3 mm). Same data
+  with method="rotations": refined 0.28°/0.61 mm, tracking 0.35°/1.15 mm.
+- Turntable cases (fastturn, mem300, mem900): a real bias, not the metric. Even a fit on all
+  refined frames leaves 4.4 mm; residual is +4.4 mm along each camera's optical axis in every
+  frame (est object farther). Free-scale fit gives s = 1.015. The observed object depth fused
+  with the estimated poses is INFLATED: ICP to object.ply gives +2.9/+3.1/+1.0 mm on the x/y/z
+  faces (refined), +2.3/+2.9/+1.3 (tracking); with GT poses 0.0. The mesh agrees with that
+  fused cloud (signed median +0.19 mm), i.e. poses+mesh form a self-consistent inflated
+  solution (offset surface of a box ≈ gauge when every face is seen near-frontally).
+- Excess surface: object.ply is the keyed box (90x60x120 body + tab to y=-48); a bounding-box
+  distance (meshcheck.py) counts the real body faces beside the tab as up to 18 mm "off".
+  Against the observed object depth under the estimated poses (removes the inflation):
+  fastturn 39 % of vertices >5 mm (17 % >20 mm); 73 % of them are never seen as free space in
+  any view and all of those lie behind an exclusion (hand) in some view; with the alignment
+  consistent with the estimated poses, 97-100 % of the excess vertices are within 10 mm of the
+  hand surface (median 1-2 mm). = the static hand's visual hull: hand pixels are excluded (never
+  free space, by design), so the hand region is never carved and the SDF closes over it.
+  scene3: excess is mostly the unobserved far side (short arc).
+- Mixed edge depth (160x120 nearest-upsampled): 1.0-1.4 % of mask pixels >3 mm off the object
+  before erosion, 0.2 % after upstream's 3x3 erosion (0.04 % hand depth) — minor.
+Running (detached, short): verify_route.py --root %TEMP%\scanforge-route-diag --cases
+  orbit,fastturn_hd --refine-steps 50 (new diagnostic cases: no-hand camera orbit; fast turn
+  with depth at RGB resolution) to locate the inflation source.
+
+## step 8 — Task C (memory phases) + Task B (honest surface), CPU side
+
+Done
+- C2: scanforge_route.phase() prints flushed `SCANFORGE_PHASE tracking|global_refinement|texturing`;
+  patch_route hunks call it BEFORE `tracker = BundleSdf(... use_gui=use_gui)` (tracking setup),
+  before `run_one_video_global_nerf(...)` (global setup) and before
+  `nerf.mesh_texture_from_train_images(` (texture setup). Verified on pristine upstream
+  (git show HEAD:<file>) -> patch_occ -> patch_continual -> patch_route, applied twice
+  (idempotent). verify_route classifies samples only by these markers (never backwards);
+  bundlesdf_route progress also accepts the global marker. Needs an image rebuild.
+- C3: MemorySampler snapshots existing route-* dirs at construction and reads only a work dir
+  created afterwards (binary offsets, partial last line re-read).
+- verify_route pose metric: alignment rotation from calibration rotations (method="rotations"),
+  centre-Umeyama kept as *_umeyama; per pose set a free-scale fit `scale_free` (size bias).
+- B: poses/surface_support.py (new) + convert_route_output: faces kept when >=2/3 of their
+  vertices lie within tau = 3 mm + 10 mm/m * z of OBJECT depth (input/0, 5x5-eroded masks,
+  0.1-1 m) back-projected with the refined poses; OBJ filtered line-wise (texture/MTL/UVs
+  untouched); product geometry = geometry/textured_mesh_supported.obj, unclipped
+  geometry/textured_mesh.obj stays published; diagnostics/export report `surface_support`
+  (removed area/face fraction, params); <25 % area kept -> not applied + job warning.
+- Production clip on the existing verify outputs (GT distance, rotation-aligned; before -> after):
+  scene3 removed 60 % area: >5 mm 48.3 % -> 2.3 %, >20 mm 13.1 % -> 0 %, GT covered 70 -> 58 %
+  fastturn 35 %: >5 mm 38.4 -> 6.0 %, >20 mm 13.8 -> 0 %, median 3.19 -> 2.94 mm (inflation), cov 88 -> 85 %
+  mem300 37 %: 38.1 -> 5.7 %, 12.3 -> 0 %; mem900 37 %: 38.3 -> 5.4 %, 11.7 -> 0 %.
+- Tests: tests/test_surface_support.py (4), test_hh_route.py +4 (phases, sampler, support wiring).
+Next: diag GPU results (orbit, fastturn_hd) -> inflation root cause; image rebuild; full suite; commit.
+- Image rebuilt (only the patch_route layers ran; build-route-3.log): sha256:dffbb36543e2…,
+  markers present at run_custom.py:70/128 and bundlesdf.py:925, route_patcher_sha256 matches.
+- Refined-pose bias is constant over the whole mem300 run (camera-z +4.2 ± 0.5 mm from frame 0
+  to 293); tracking poses additionally drift ±6 mm → the inflated state is the global
+  refinement's equilibrium, not accumulated drift.
+
+## step 9 — GPU diagnostics (short) and conclusions
+
+- orbit (camera_orbit, no hand, object on the table, refine 50, old image, 995 s): refined
+  0.23°/4.68 mm, all-refined residual 4.7 mm, free scale 1.0151, fused cloud +3.3/+3.4/+0.4 mm
+  on x/y/z faces. fastturn_hd (depth 640x480 = RGB grid, refine 50, new image, 1012 s): scale
+  1.0155, +3.0/+3.4/+0.8 mm. => the size bias is not the hand, not the 160x120 depth / mixed
+  edges, not K/depth registration (inputs: 0.39 mm vs GT), and exists before global refinement
+  (50 steps). Upstream behaviour on this data; left alone (no hyper-parameter tuning).
+- Honest-surface clip on the diagnostics: orbit removed 27.5 % area, >20 mm 16.2 % -> 0 %,
+  >5 mm 28.5 -> 1.1 %; fastturn_hd 37.4 %, 20.1 -> 0 %, 45.4 -> 3.3 %.
+- New image: markers in run.log in order (tracking line 32, global_refinement 10261,
+  texturing 10330 before "project train_images 0/44"). The old sampler's null global phase:
+  upstream's "Start training" is an unflushed print (child pipe buffer) AND tools.run wrote
+  run.log through an 8 KB file buffer. Fix: tools.run opens the log line-buffered (regression
+  test test_tool_log_shows_each_line_while_the_tool_runs fails without it).
+- Full suite (before the tools.py change): 1033 passed, 26 skipped.
+Next: full re-verification (lead, detached): see README / final report command.

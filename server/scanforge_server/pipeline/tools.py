@@ -47,10 +47,11 @@ def run(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Path | 
         cancel: threading.Event | None = None, on_line: Callable[[str], None] | None = None,
         progress: ProgressFn | None = None, timeout: float | None = None) -> None:
     """Runs a command, appends its output to log_path, raises ToolError on failure and
-    Cancelled if `cancel` gets set (the whole process tree is killed)."""
+    Cancelled if `cancel` gets set (the whole process tree is killed). The log is line-buffered:
+    readers following it (memory/phase samplers, the UI) see each line as it arrives."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    with open(log_path, "a", encoding="utf-8", errors="replace") as log:
+    with open(log_path, "a", encoding="utf-8", errors="replace", buffering=1) as log:
         log.write(f"\n$ {' '.join(cmd)}\n")
         log.flush()
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0

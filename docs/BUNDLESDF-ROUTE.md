@@ -144,3 +144,32 @@ Deviations from the design above:
   (unconstrained, never free space). Verification 3a–3c (2000 steps, 300/900 frames, memory per
   phase) is `verify_route.py` with its defaults, launched by the lead; until it passes, the
   upstream defaults (`n_train_image` 500, config.yml ray sizes) are unmeasured on 16 GB.
+- **Verification 3a–3c follow-up (2026-10-30)** All four cases tracked every frame with 0 FAIL
+  and a textured GLB; mem900 peaked at 13.1 GB board memory (~100 min). Analysis of the outputs
+  (ROUTE-PROGRESS step 7–9):
+  - *Pose metric.* On the short scene-3 arc the 4.3 mm translation error was the metric:
+    centre-Umeyama alignment pivots near the cameras. `verify_route.py` now takes the alignment
+    rotation from the calibration rotations (scene3: 0.28°/0.61 mm) and reports a free
+    similarity scale.
+  - *Excess surface.* 97–100 % of the mesh surface that no object depth supports lies on the
+    static hand: excluded pixels are never free space, so the hand's visual hull stays closed
+    onto the object (scene 3 adds the never-seen far side). New honest-surface step
+    (`poses/surface_support.py`, in `convert_route_output`): faces farther than
+    3 mm + 10 mm/m × depth from OBJECT depth (refined poses) are removed; texture untouched; the
+    unclipped mesh stays in the revision; the removed fraction is in diagnostics and the export
+    report. On the four runs: 35–60 % of the area removed, vertices >20 mm from the GT object
+    11.7–13.8 % → 0 %, >5 mm 38–48 % → 2–6 %.
+  - *Memory phases.* The route patch prints flushed `SCANFORGE_PHASE` markers before each
+    phase's setup; `verify_route.py` classifies samples by them and reads only the current
+    attempt's run.log. `global_refinement` was null because upstream's unflushed
+    "Start training" sat in the child's pipe buffer and `tools.run` did not flush run.log per
+    line (now line-buffered).
+  - *Size bias (open, upstream behaviour).* On every full-turn case the refined poses put the
+    object a constant +4.2 ± 0.5 mm farther along each optical axis (free-scale fit 1.015) and
+    the mesh is inflated to match (+3 mm on the side faces): a self-consistent offset-surface
+    solution. Inputs are consistent (depth back-projected with GT poses: 0.39 mm from the GT
+    object). Short GPU diagnostics (`--cases orbit,fastturn_hd --refine-steps 50`) show the same
+    bias without any hand (camera orbit, scale 1.0151) and with depth at RGB resolution (1.0155),
+    and it is present before global refinement — not a ScanForge input, hand-exclusion or
+    depth-registration artefact. Not tuned (upstream hyper-parameters stay); E3 metric
+    validation remains the scale check.
