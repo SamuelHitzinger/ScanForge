@@ -197,8 +197,10 @@ Next: diag GPU results (orbit, fastturn_hd) -> inflation root cause; image rebui
   0.23°/4.68 mm, all-refined residual 4.7 mm, free scale 1.0151, fused cloud +3.3/+3.4/+0.4 mm
   on x/y/z faces. fastturn_hd (depth 640x480 = RGB grid, refine 50, new image, 1012 s): scale
   1.0155, +3.0/+3.4/+0.8 mm. => the size bias is not the hand, not the 160x120 depth / mixed
-  edges, not K/depth registration (inputs: 0.39 mm vs GT), and exists before global refinement
-  (50 steps). Upstream behaviour on this data; left alone (no hyper-parameter tuning).
+  edges, not K/depth registration (inputs: 0.39 mm vs GT). Correction after the Sol review: a
+  50-step refinement does not establish onset before global refinement, and all runs use the
+  patched route, so upstream origin is a hypothesis until a matched pristine-upstream control
+  runs. Left alone (no hyper-parameter tuning).
 - Honest-surface clip on the diagnostics: orbit removed 27.5 % area, >20 mm 16.2 % -> 0 %,
   >5 mm 28.5 -> 1.1 %; fastturn_hd 37.4 %, 20.1 -> 0 %, 45.4 -> 3.3 %.
 - New image: markers in run.log in order (tracking line 32, global_refinement 10261,

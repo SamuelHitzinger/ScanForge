@@ -164,12 +164,16 @@ Deviations from the design above:
     attempt's run.log. `global_refinement` was null because upstream's unflushed
     "Start training" sat in the child's pipe buffer and `tools.run` did not flush run.log per
     line (now line-buffered).
-  - *Size bias (open, upstream behaviour).* On every full-turn case the refined poses put the
+  - *Size bias (open; upstream origin is a hypothesis).* On every full-turn case the refined poses put the
     object a constant +4.2 ± 0.5 mm farther along each optical axis (free-scale fit 1.015) and
     the mesh is inflated to match (+3 mm on the side faces): a self-consistent offset-surface
     solution. Inputs are consistent (depth back-projected with GT poses: 0.39 mm from the GT
     object). Short GPU diagnostics (`--cases orbit,fastturn_hd --refine-steps 50`) show the same
     bias without any hand (camera orbit, scale 1.0151) and with depth at RGB resolution (1.0155),
-    and it is present before global refinement — not a ScanForge input, hand-exclusion or
-    depth-registration artefact. Not tuned (upstream hyper-parameters stay); E3 metric
-    validation remains the scale check.
+    so it is not the hand exclusion or the low-resolution depth. That points to upstream
+    behaviour but does not prove it: these runs all use the patched route, so ScanForge's other
+    modifications are not excluded. A 50-step refinement does not show the bias predates global
+    refinement either; raw online poses suggest an earlier onset, but vary considerably. A matched
+    pristine-upstream control is needed before attributing it definitively (Sol review,
+    2026-10-30). Not tuned (upstream hyper-parameters stay); E3 metric validation remains the
+    scale check.

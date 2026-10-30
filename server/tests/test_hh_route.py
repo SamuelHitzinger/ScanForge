@@ -719,3 +719,13 @@ def test_tool_log_shows_each_line_while_the_tool_runs(tmp_path):
     run([sys.executable, "-u", "-c", "import time; print('SCANFORGE_PHASE global_refinement'); time.sleep(.3); print('x')"],
         log, on_line=on_line)
     assert seen == [True]
+
+
+def test_textured_export_declares_its_own_provenance():
+    # The decorator once sat on a helper, so the stage inherited classic export inputs and a
+    # changed thumbnail source or pose revision could resume a stale export.
+    from scanforge_server.handheld import export
+    spec = export.st_export_textured.__provenance__
+    assert {"orient.json", "poses", "hh/seg/thumbs", "hh/review", "images"} <= set(spec["inputs"])
+    assert spec["outputs"] == ["output"]
+    assert not hasattr(export._support_report, "__provenance__")

@@ -256,9 +256,6 @@ def _route_scale(ctx):
             "uncalibrated_estimate": None, "consistency": {}}, 1.0
 
 
-@tracked(inputs=["orient.json", "poses", "hh/seg/thumbs", "hh/review", "images"], outputs=["output"],
-         config=lambda ctx: {"route": "bundlesdf", "manual_scale": ctx.job.get("manual_scale"),
-                             "orient_override": ctx.job.get("orient_override")})
 def _support_report(support):
     """The honest-surface clip of the route mesh (poses/surface_support.py) for the report."""
     if not support:
@@ -272,6 +269,9 @@ def _support_report(support):
     return out
 
 
+@tracked(inputs=["orient.json", "poses", "hh/seg/thumbs", "hh/review", "images"], outputs=["output"],
+         config=lambda ctx: {"route": "bundlesdf", "manual_scale": ctx.job.get("manual_scale"),
+                             "orient_override": ctx.job.get("orient_override")})
 def st_export_textured(ctx):
     """GLB (texture embedded), OBJ + MTL + PNG zip and STL, all from one transformed mesh."""
     from .poses.contract import revision_path
