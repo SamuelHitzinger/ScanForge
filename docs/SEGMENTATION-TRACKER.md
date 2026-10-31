@@ -104,6 +104,15 @@ Other measurements:
   39 GT frames for "purple rubber duck with a black witch hat", "rubber duck", "toy" and
   even "object", and also fires on the empty frame. A VLM-produced name therefore adds
   nothing measurable on this scene and text detection cannot serve as a presence check.
+- **More specific prompts** (`promptprobe.py`, GDINO threshold 0.2, 20 frames with the target
+  out of view): every phrase finds the whole duck on 39/39 GT frames, but descriptive
+  phrases score HIGHER on frames without the duck ('purple rubber duck' up to 0.75, 'rubber
+  duck' 0.63) than generic ones ('object' <= 0.39, 'toy' <= 0.43 against >= 0.61 with it).
+  For hands, 'hand' gives the fewest false detections on 37 hand-free frames (24, nearly all on
+  the duck itself) and finds the hand on all 28 sampled hand frames; 'human hand', "a person's
+  hand", 'fingers', 'hand holding a toy' and 'skin-coloured human hand and fingers' fire on
+  36-37 of 37. So the prompts stay 'hand' and the job's own prompt (else 'object'); a typed
+  or VLM-made description is not adopted. Text grounding scores categories, not instances.
 - **LiDAR depth.** At ~0.2 m the duck is only 4-5 cm nearer than the sheet next to it
   (median object 0.16-0.24 m vs ring 0.22-0.43 m): a soft guard, not a cutter.
 - **Colour.** The seed colour model covers 92-100 % of GT object pixels in every frame and
