@@ -1,0 +1,132 @@
+# Tracker-first handheld segmentation (`segmenter = "tracker"`)
+
+Status: default for NEW handheld jobs since 2026-10-31 (`settings.handheld_segmenter`,
+env `SCANFORGE_HH_SEGMENTER`). Stored jobs without a `segmenter` field keep the identity
+driver (`segment_video.run_masks`) and its provenance. Code: `server/scanforge_server/handheld/track_video.py`,
+tests: `server/tests/test_hh_tracker.py`.
+
+## Why
+
+The first real iPhone capture (job `20261031-012757-6ba849`, a purple rubber duck with a
+large black witch hat, first on a white bedsheet, then turned in the hand) gave usable
+masks for about a fifth of the frames, at 1.68 s/frame. The measured causes:
+
+1. **The identity layer vetoed correct tracking.** Every propagated frame was re-scored
+   against seed/gallery exemplars (DINOv2 patch cosine, HSV histogram, SIFT + fundamental
+   matrix RANSAC, depth, silhouette continuity). Below `tau_hi` the SAM session was ended
+   and re-acquisition needed a 4x4 SAM point grid + GroundingDINO proposals and three
+   confirmed frames. A smooth glossy toy turning to unseen sides rarely passes those
+   gates (reasons on the rerun: uncertain_band 237, negative_margin 102,
+   insufficient_local_evidence 45), so long correct intervals were discarded. The same
+   machinery (per-frame session deepcopy, DINO + SIFT per frame, 16 encoder passes per
+   lost frame, a second bidirectional pass) is where the time went.
+2. **SAM 2's real failure on this object is part-vs-whole drift.** Plain SAM 2.1-L
+   propagation from the seed keeps the duck, but at some views drops the black hat cone
+   (or the hat top). Its memory (the seed as the only conditioning frame plus the last
+   ~7 predicted masks) then stores the partial mask, and later frames copy it.
+3. Nothing told the segmenter what the object looks like *as a whole*. The identity
+   gallery only accepted/rejected frames; it never steered the mask.
+
+## Design
+
+- **One SAM 2.1-L video session per direction** from the seed tap; the hand is object 2
+  in the same session. Sessions are never ended on an appearance score.
+- **Whole-object feedback.** A discriminative Lab colour model (object histogram from the
+  seed and review taps; background histogram adapted on every accepted frame, so a hand
+  appearing later is learnt as background) marks object-coloured pixels. Object-coloured
+  regions connected to the propagated mask (within half its bbox on each side, never the
+  hand) that the mask leaves out are a *completion candidate*. SAM's image head, run on the
+  video frame's own cached embeddings (no second encoder pass), re-segments with a box over
+  mask + candidate and positive points in both. A result that keeps >= 85 % of the mask,
+  covers >= 50 % of the candidate and spills <= 10 % beyond them replaces the prediction
+  and is written into SAM memory as a **conditioning frame** (seed + 4 most recent kept).
+- **Hand gating.** GroundingDINO's "hand" fires on the dark glossy hat. A hand proposal
+  that overlaps the tracked target (> 20 % within 4 px) or is mostly object-coloured is the
+  target and is rejected. Hand detection runs on the seed frame, every 15 frames and on
+  review-tap frames.
+- **Guards decide `identity_status`; they never end the session.** `lost`: SAM's
+  object-presence logit <= 0 or a tiny mask (labels empty). `uncertain`: colour agreement
+  < 0.6, area jump > 2.5x of the recent median, more than one significant region (pieces
+  split by fingers count once), depth spread or depth jump beyond the identity driver's
+  motion bound. Acceptance and memory admission are separate: an `uncertain` prediction is
+  removed from SAM memory; an absent one stays so SAM keeps modelling the disappearance.
+  Pixels that both the target and the hand claim are UNCERTAIN.
+- **Review corrections:** tap frames re-resolve the object with the identity driver's
+  `seed_mask` (taps first, then the gated hand) and re-prompt the session; their colours
+  join the object model. Excluded / rejected frames never reach SAM, the colour model or
+  the guards. A new tracklet starts after every non-tracking run.
+- Unchanged contract: `report.json` (+ `segmenter: "tracker"`), `labels_track/`,
+  `labels/`, review assets, `reconstruction_usable`, `apply_review_corrections`.
+  `bidirectional_checked` is false and `disagreement_px` null (no second pass).
+
+## Evidence (job 20261031-012757-6ba849, 1200 tracking frames)
+
+Ground truth: 40 evenly spaced frames (`%TEMP%/sf-seg/gt`): 39 object masks made with SAM
+2.1's image head from hand-placed box + point prompts and inspected by eye frame by frame
+(three corrected), plus one empty frame; one lens-covered frame ignored. Caveat: SAM-made
+GT can favour SAM-based methods at the boundary; it is not a pixel-accurate manual tracing.
+Scores are on the published OBJECT labels (what reconstruction receives), which include the
+contact band and the 8 px "no hand in frame" uncertain band for every method.
+
+| Run | mean IoU | IoU >= 0.8 | accepted but wrong (IoU < 0.5) | frames `tracking` | s/frame |
+|---|---|---|---|---|---|
+| Identity driver, seed only (= the user's first run, same counts) | 0.234 | 10/40 | 0 | 271 | 1.68 (original job) |
+| Identity driver + the user's 27 review taps | 0.601 | 25/40 | 0 | 745 | ~1.0 (wall) |
+| **Tracker driver, seed only** | **0.925** | **39/40** | **0** | **1153** | **0.205** (median 0.17, p95 0.35) |
+| Tracker driver + the same 27 taps | 0.930 | 39/40 | 0 | 1153 | 0.25 (GPU shared) |
+
+Candidate study (`bench.py`, raw masks, seed mask from the old seed, no labels bands):
+
+| Candidate | mean IoU | IoU >= 0.8 | wrong | s/frame |
+|---|---|---|---|---|
+| SAM 2.1-L plain propagation | 0.873 | 32/40 | 3 | 0.084 |
+| + the 27 taps as point prompts | 0.910 | 36/40 | 3 | 0.111 |
+| + colour completion fed back as memory | 0.956 | 40/40 | 0 | 0.255* |
+| + hand as object 2 (ungated GDINO) | 0.893 | 35/40 | 4 | 0.324* |
+| + hand gating | 0.963 | 40/40 | 0 | 0.311* |
+
+\* GPU shared with another run; the completion check then still ran a second image encoder.
+
+Other measurements:
+- **Out of view.** Two 40-frame stretches replaced by an empty sheet: SAM 2 re-found the duck
+  on the first frame back in both cases (memory of the seed and conditioning frames), with
+  and without completion; plain propagation hallucinated a mask on 2 blank frames. With the
+  real driver (blank RGB and depth): 0 of the 80 blank frames accepted as `tracking`, and
+  `tracking` again on the first frame after each stretch.
+- **Text grounding.** GroundingDINO's top box covers the whole duck (box IoU >= 0.7) on all
+  39 GT frames for "purple rubber duck with a black witch hat", "rubber duck", "toy" and
+  even "object", and also fires on the empty frame. A VLM-produced name therefore adds
+  nothing measurable on this scene and text detection cannot serve as a presence check.
+- **LiDAR depth.** At ~0.2 m the duck is only 4-5 cm nearer than the sheet next to it
+  (median object 0.16-0.24 m vs ring 0.22-0.43 m): a soft guard, not a cutter.
+- **Colour.** The seed colour model covers 92-100 % of GT object pixels in every frame and
+  only 3-7 % of the sheet around the duck; with the seed-only background, 30-70 % around
+  the hand (skin), hence the adaptive background and the hand gating.
+- **Embedding reuse.** The image head on the video session's cached backbone features gives
+  the same mask (IoU 0.994) as a full image-model pass, in 0.023 s instead of 0.111 s.
+
+## Considered, not adopted (and why)
+
+- **SAM 3 / 3.1 tracker** (SA-V test 84.4 vs 78.4 J&F for SAM 2.1-L, LVOSv2 88.5 vs 79.6,
+  MOSEv2 60.3 vs 47.9; arXiv 2511.16719): gated on Hugging Face; the user chose ungated
+  models. `Sam3TrackerVideoModel` is in the installed transformers, so it would slot into
+  `TrackerModels` if access is granted later.
+- **EdgeTAM** (CVPR 2025, SA-V val 72.3 vs SAM 2.1-L ~78): speed-oriented, needs `timm`;
+  SAM 2.1-L already runs at 0.08 s/frame here.
+- **DAM4SAM / SAMURAI / SAM2Long** (memory-management variants of SAM 2): the completion
+  feedback is a targeted memory policy for this failure; their gains are on distractor and
+  long-occlusion benchmarks, which this capture does not exercise. Worth measuring on a
+  cluttered capture.
+- **VLM verification / naming** (Qwen3-VL, OWLv2): no measured need on this capture (see
+  text grounding). Sol's review notes a VLM should abstain rather than certify identity, and
+  text matches a category, not an instance.
+- Smaller SAM 2.1 checkpoints: not needed for speed at present.
+
+Limits: one capture, one object, one scene; 40 GT frames rank designs but cannot establish
+rare identity-switch safety. A cluttered scene with a same-coloured distractor is the
+obvious next test; the colour guard is weakest there.
+
+Resources of the tracker run (RTX 5080, bf16): 3.0 GB peak VRAM, 6.9 s model load; 40 lost
+frames are the lens-covered pre-roll before the duck enters the view. The one GT frame
+below 0.8 (0.74) is frame 82, where only the hat tip is in view at the image edge and the
+8 px no-hand band removes a large share of it.

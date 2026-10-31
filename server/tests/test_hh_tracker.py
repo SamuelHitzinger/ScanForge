@@ -1,0 +1,296 @@
+"""Tracker-first segmentation (track_video): colour completion, hand gating, guards, driver."""
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from scanforge_server.handheld import labels
+from scanforge_server.handheld.masks import reconstruction_usable, stage_config, validate_report
+from scanforge_server.handheld.track_video import (ColourModel, Guard, completion_candidate, hand_is_target,
+                                                   run_tracker, tracker_config, verify_completion)
+
+from test_hh_masks import fake_job
+
+WHITE, PURPLE, BLACK, SKIN = (235, 235, 230), (110, 40, 90), (20, 20, 25), (220, 170, 140)
+
+
+def duck(shape=(120, 160)):
+    """White sheet; purple body (rows 40-80, cols 40-80) with a black hat (rows 40-80, cols 80-100)."""
+    image = np.full((*shape, 3), WHITE, np.uint8)
+    body = np.zeros(shape, bool)
+    body[40:80, 40:80] = True
+    hat = np.zeros(shape, bool)
+    hat[40:80, 80:100] = True
+    image[body], image[hat] = PURPLE, BLACK
+    return image, body, hat
+
+
+def test_colour_completion_finds_the_dropped_part_and_verification_rejects_a_spill():
+    cfg = tracker_config()
+    image, body, hat = duck()
+    colour = ColourModel(image, body | hat, cfg)
+    grown, points, box = completion_candidate(body, colour.log_ratio(image), cfg)
+    assert grown[40:80, 83:100].all() and not grown[~(hat | body)].any()  # beyond a 2 px rim
+    assert len(points) == 2 and box[0] <= 40 and box[2] >= 99
+    assert verify_completion(body | hat, body, grown, cfg)[0]
+    spill = body | hat
+    spill[10:40, 40:100] = True  # beyond the grown extent: the box head took the sheet too
+    assert not verify_completion(spill, body, grown, cfg)[0]
+    assert not verify_completion(hat, body, grown, cfg)[0]  # lost the tracked part
+    # A whole mask leaves nothing to complete.
+    assert completion_candidate(body | hat, colour.log_ratio(image), cfg) is None
+
+
+def test_completion_never_grows_into_the_hand_or_beyond_its_window():
+    cfg = tracker_config()
+    image, body, hat = duck()
+    colour = ColourModel(image, body | hat, cfg)
+    assert completion_candidate(body, colour.log_ratio(image), cfg, hand=hat) is None
+    far = image.copy()
+    far[100:118, 0:20] = PURPLE  # object-coloured, but not connected to the target
+    far[40:80, 100:150] = BLACK    # connected, but the hat now reaches past the search window
+    grown, _, _ = completion_candidate(body, colour.log_ratio(far), cfg)
+    assert not grown[100:118, 0:20].any()
+    assert grown[40:80, 83:100].all() and not grown[:, 101:].any()
+
+
+def test_a_hand_detection_on_the_target_is_rejected_but_a_real_hand_is_kept():
+    cfg = tracker_config()
+    image, body, hat = duck()
+    image[85:120, 30:90] = SKIN
+    real = np.zeros(body.shape, bool)
+    real[85:120, 30:90] = True
+    ratio = ColourModel(image, body | hat, cfg).log_ratio(image)
+    assert hand_is_target(hat, body, ratio, cfg)            # the black hat beside the body
+    assert hand_is_target(hat, None, ratio, cfg)            # no target yet: it looks like the object
+    assert not hand_is_target(real, body | hat, ratio, cfg)  # skin below the object
+    assert hand_is_target(np.zeros_like(real), body, ratio, cfg)
+
+
+def test_guard_statuses_and_only_accepted_frames_move_its_references():
+    cfg = tracker_config()
+    image, body, hat = duck()
+    obj = body | hat
+    ratio = ColourModel(image, obj, cfg).log_ratio(image)
+    no_hand = np.zeros_like(obj)
+    guard = Guard(cfg)
+    assert guard.judge(obj, 2., ratio, no_hand, 0.)[:2] == ('tracking', 'accepted')
+    assert guard.judge(obj, -1., ratio, no_hand, .1)[:2] == ('lost', 'absent')
+    sheet = np.zeros_like(obj)
+    sheet[0:30, 0:100] = True  # white sheet: not object-coloured
+    assert guard.judge(sheet, 3., ratio, no_hand, .1)[:2] == ('uncertain', 'colour')
+    big = np.zeros_like(obj)
+    big[5:115, 5:155] = True
+    big_image = np.full_like(image, PURPLE)
+    assert guard.judge(big, 3., ColourModel(image, obj, cfg).log_ratio(big_image), no_hand, .1)[:2] == ('uncertain', 'area_jump')
+    split = np.zeros_like(obj)
+    split[40:80, 40:60] = split[40:80, 90:110] = True
+    image2 = image.copy()
+    image2[40:80, 60:90] = WHITE
+    image2[40:80, 90:110] = BLACK
+    assert guard.judge(split, 3., ColourModel(image, obj, cfg).log_ratio(image2), no_hand, .1)[1] == 'fragmented'
+    bridged = np.zeros_like(obj)
+    bridged[40:80, 61:89] = True  # fingers across the object join its pieces
+    assert guard.judge(split, 3., ColourModel(image, obj, cfg).log_ratio(image2), bridged, .1)[0] == 'tracking'
+    assert list(guard.areas) == [obj.mean(), split.mean()]
+    depth = np.full((120, 160), .3, np.float32)
+    assert guard.judge(obj, 3., ratio, no_hand, .2, depth=depth)[0] == 'tracking'
+    assert guard.judge(obj, 3., ratio, no_hand, .25, depth=depth + .5)[:2] == ('uncertain', 'depth_jump')
+
+
+class FakeTracker:
+    """Deterministic adapter. Propagation drops the right third of the target (the dark part
+    SAM forgets) unless a whole mask was conditioned; box_mask returns the whole target."""
+
+    def __init__(self, image, whole, *, absent=(), hand=None):
+        self.image, self.whole, self.absent = image, whole, set(absent)
+        self.hand = hand
+        self.prompts, self.propagated, self.conditioned, self.starts, self.forgotten = [], [], [], [], []
+        self.config = {}
+
+    def seed_mask(self, image, *, points, point_labels, hand_mask, **kwargs):
+        return self.whole & ~hand_mask, .95
+
+    def image_mask(self, image, **kwargs):
+        return self.hand if self.hand is not None else np.zeros(image.shape[:2], bool), .9
+
+    def hands(self, image):
+        return [self.hand] if self.hand is not None else []
+
+    def start(self, image_size, *, reverse=False):
+        self.starts.append(reverse)
+        return {'reverse': reverse, 'whole': False}
+
+    def prompt(self, session, index, masks, image_size):
+        self.prompts.append((session['reverse'], index, sorted(masks)))
+        if 1 in masks:
+            session['whole'] = bool((masks[1] == self.whole).all())
+
+    def propagate(self, session, image, index):
+        self.propagated.append((session['reverse'], index))
+        if index in self.absent:
+            return np.zeros(image.shape[:2], bool), None, -5.
+        obj = self.whole.copy()
+        if not session['whole']:
+            columns = np.nonzero(self.whole.any(0))[0]
+            obj[:, columns[0] + 2 * (columns[-1] - columns[0] + 1) // 3:] = False
+        hand = self.hand.copy() if self.hand is not None and session.get('hand') else None
+        return obj, hand, 4.
+
+    def box_mask(self, session, index, image, points, box):
+        return self.whole.copy()
+
+    def forget(self, session, index):
+        self.forgotten.append((session['reverse'], index))
+
+    def condition(self, session, index, image, mask):
+        self.conditioned.append((session['reverse'], index))
+        session['whole'] = bool((mask == self.whole).all())
+
+    def resources(self):
+        return {'peak_vram_bytes': 0, 'device': 'fake'}
+
+
+def duck_job(root, count=5, seed=2):
+    """The fake job's 80x100 frames: purple body (cols 20-50) and black hat (cols 50-80), rows 20-60."""
+    req = fake_job(root, count)
+    whole = np.zeros((80, 100), bool)
+    whole[20:60, 20:80] = True
+    image = np.full((80, 100, 3), WHITE, np.uint8)
+    image[20:60, 20:50], image[20:60, 50:80] = PURPLE, BLACK
+    from PIL import Image
+    for fid in range(count):
+        Image.fromarray(image).save(root / f'hh/track/f_{fid:06d}.jpg', quality=98)
+    req['seed'] = {'frame_id': seed, 'x': .3, 'y': .5}
+    req['tracker'] = tracker_config({'no_hand_band_px': 1.})
+    req['segmenter'] = 'tracker'
+    return req, image, whole
+
+
+def test_driver_completes_dropped_parts_into_memory_in_both_directions(tmp_path):
+    req, image, whole = duck_job(tmp_path)
+    models = FakeTracker(image, whole)
+    report = run_tracker(tmp_path, req, models)
+    validate_report(report)
+    assert report['counts'] == {'tracking': 5} and report['segmenter'] == 'tracker'
+    # Each direction primes from the seed; the backward one never reuses a forward prediction.
+    assert models.starts == [False, True]
+    assert models.propagated[:3] == [(False, 2), (False, 3), (False, 4)]
+    assert models.propagated[3:] == [(True, 2), (True, 1), (True, 0)]
+    # The seed conditions the whole object, so nothing is dropped and nothing completed.
+    assert models.conditioned == []
+    rows = {r['id']: r for r in report['frames']}
+    assert rows[2]['scores']['reason'] == 'trusted_anchor' and rows[2]['direction'] == 'forward'
+    assert {rows[i]['direction'] for i in (0, 1)} == {'backward'}
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000004.png')
+    assert (lab == labels.OBJECT)[25:55, 25:75].all()
+
+
+def test_driver_feeds_a_verified_whole_object_back_as_memory(tmp_path):
+    req, image, whole = duck_job(tmp_path)
+    models = FakeTracker(image, whole)
+    original = models.prompt
+    def partial_seed(session, index, masks, image_size):
+        original(session, index, masks, image_size)
+        session['whole'] = False  # SAM forgot the hat right after the seed
+    models.prompt = partial_seed
+    report = run_tracker(tmp_path, req, models)
+    # The first propagated frame in each direction is completed and becomes memory; later
+    # frames then propagate the whole object without another completion.
+    assert models.conditioned == [(False, 3), (True, 1)]
+    rows = {r['id']: r for r in report['frames']}
+    assert rows[3]['scores']['completion']['accepted'] and rows[3]['scores']['conditioned']
+    assert 'completion' not in rows[4]['scores']
+    assert all(reconstruction_usable(r) for r in report['frames'])
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000003.png')
+    assert (lab == labels.OBJECT)[25:55, 62:75].all()  # the completed part of the hat is OBJECT
+
+
+def test_absent_frames_are_lost_and_reacquisition_starts_a_new_tracklet(tmp_path):
+    req, image, whole = duck_job(tmp_path, count=6, seed=0)
+    models = FakeTracker(image, whole, absent={2, 3})
+    report = run_tracker(tmp_path, req, models)
+    rows = {r['id']: r for r in report['frames']}
+    assert [rows[i]['identity_status'] for i in range(6)] == ['tracking', 'tracking', 'lost', 'lost', 'tracking', 'tracking']
+    assert rows[1]['tracklet_id'] == 't0' and rows[4]['tracklet_id'] == rows[5]['tracklet_id'] == 't4'
+    assert report['status'] == 'needs_review'
+    assert not (labels.load(tmp_path / req['staging'] / 'labels_track/f_000002.png') == labels.OBJECT).any()
+    events = [json.loads(line) for line in (tmp_path / req['staging'] / 'events.jsonl').read_text().splitlines()]
+    assert {'event': 'reacquired', 'id': 4, 'direction': 'forward'} in events
+    kinds = {e['id']: e['kind'] for e in json.loads((tmp_path / 'hh/review/index.json').read_text())}
+    assert kinds[0] == 'seed' and kinds[4] == 'reacquire' and kinds[2] == 'uncertain'
+
+
+def test_excluded_frames_never_reach_the_tracker_and_review_taps_reprompt(tmp_path):
+    req, image, whole = duck_job(tmp_path, count=6, seed=0)
+    req['corrections'] = {'excluded_intervals': [{'from_id': 2, 'to_id': 3}],
+                          'points': {'5': [[.5, .5, 'object']]}}
+    models = FakeTracker(image, whole)
+    report = run_tracker(tmp_path, req, models)
+    assert all(index not in (2, 3) for _, index in models.propagated)
+    rows = {r['id']: r for r in report['frames']}
+    assert rows[2]['excluded'] and rows[3]['excluded'] and not reconstruction_usable(rows[3])
+    assert (False, 5, [1]) in models.prompts and rows[5]['candidate'] == 'anchor'
+
+
+def test_a_hand_box_over_the_target_never_becomes_the_hand_object(tmp_path):
+    req, image, whole = duck_job(tmp_path, count=3, seed=0)
+    hat_box = np.zeros((80, 100), bool)
+    hat_box[20:60, 50:80] = True
+    models = FakeTracker(image, whole, hand=hat_box)
+    report = run_tracker(tmp_path, req, models)
+    assert all(2 not in objs for _, _, objs in models.prompts)
+    events = [json.loads(line) for line in (tmp_path / req['staging'] / 'events.jsonl').read_text().splitlines()]
+    assert any(e['event'] == 'hand_rejected_as_target' for e in events)
+    assert report['counts'] == {'tracking': 3}
+
+
+def test_unresolvable_seed_tap_is_refused(tmp_path):
+    req, image, whole = duck_job(tmp_path, count=3, seed=0)
+    with pytest.raises(ValueError, match='seed tap'):
+        run_tracker(tmp_path, req, FakeTracker(image, np.zeros_like(whole)))
+
+
+def test_tracker_config_and_stage_config_selection():
+    with pytest.raises(ValueError, match='Unknown tracker'):
+        tracker_config({'nope': 1})
+    with pytest.raises(ValueError):
+        tracker_config({'area_jump': 1.})
+    stored = stage_config(SimpleNamespace(job={}))
+    assert 'segmenter' not in stored and 'tracker' not in stored  # stored jobs keep their provenance
+    new = stage_config(SimpleNamespace(job={'segmenter': 'tracker', 'hh_tracker_config': {'colour_tau': 2.}}))
+    assert new['segmenter'] == 'tracker' and new['tracker']['colour_tau'] == 2.
+    assert 'tracker' not in stage_config(SimpleNamespace(job={'segmenter': 'identity'}))
+    with pytest.raises(ValueError, match='segmenter'):
+        stage_config(SimpleNamespace(job={'segmenter': 'nope'}))
+
+
+def test_new_handheld_jobs_get_the_segmenter_setting(tmp_path, monkeypatch):
+    from scanforge_server import jobs
+    monkeypatch.setattr(jobs.settings, 'handheld_segmenter', 'tracker')
+    store = jobs.JobStore(tmp_path)
+    assert store.create('hh', 'handheld')['segmenter'] == 'tracker'
+    assert 'segmenter' not in store.create('p', 'photos')
+
+
+def test_uncertain_frames_never_become_memory_and_contested_pixels_are_uncertain(tmp_path):
+    req, image, whole = duck_job(tmp_path, count=4, seed=0)
+    models = FakeTracker(image, whole)
+    propagate = models.propagate
+    def odd(session, image, index):
+        obj, hand, logit = propagate(session, image, index)
+        if index == 2:
+            obj = np.zeros_like(obj)
+            obj[0:10, 0:30] = True  # a white-sheet region: the colour guard rejects it
+        if index == 3:
+            hand = np.zeros_like(obj)
+            hand[50:70, 20:80] = True  # a hand prediction overlapping the target's lower rows
+        return obj, hand, logit
+    models.propagate = odd
+    report = run_tracker(tmp_path, req, models)
+    rows = {r['id']: r for r in report['frames']}
+    assert rows[2]['identity_status'] == 'uncertain' and rows[2]['scores']['reason'] == 'colour'
+    assert models.forgotten == [(False, 2)]
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000003.png')
+    assert (lab[52:58, 25:75] == labels.UNCERTAIN).all() and (lab[62:70, 25:75] == labels.OCCLUDER).all()

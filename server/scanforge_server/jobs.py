@@ -154,6 +154,7 @@ class JobStore:
                "stage_text": "", "error": None, "warnings": [], "files": {}, "cache_dir": str(settings.models_cache)}
         if input_type == "handheld":
             job["hh_route"] = hh_route
+            job["segmenter"] = settings.handheld_segmenter
         return self.save(job)
 
     def list(self) -> list[dict]:

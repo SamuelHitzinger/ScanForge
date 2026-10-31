@@ -43,6 +43,9 @@ class Settings:
     # are deliberately not hh_-prefixed: ingest's provenance hashes every hh_* setting, so a
     # new hh_ name would invalidate the ingest of every stored job.
     handheld_route: str = os.environ.get("SCANFORGE_HH_ROUTE", "bundlesdf")
+    # Mask segmenter of NEW handheld jobs: "tracker" (docs/SEGMENTATION-TRACKER.md) or
+    # "identity". Stored jobs keep theirs; a job without the field uses "identity".
+    handheld_segmenter: str = os.environ.get("SCANFORGE_HH_SEGMENTER", "tracker")
     # BundleSDF tracks frame to frame; below this RGB-D cadence it is refused, not run.
     bundlesdf_min_fps: float = 10.0
 

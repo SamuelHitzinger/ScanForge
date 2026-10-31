@@ -778,8 +778,8 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
         # Corroborate from the OTHER trusted anchor: post-seed spans were propagated forward
         # from `left`, pre-seed spans backward from `right` (the seed or a later anchor).
         forward = right <= seed_index
-        start = 0 if forward else right - left
-        start_obj, start_hand, _ = raw_masks[frames[left + start]['id']]
+        first = 0 if forward else right - left
+        start_obj, start_hand, _ = raw_masks[frames[left + first]['id']]
         verifier = IdentityTracker(cfg)
         def check_observe(offset, obj, hand):
             f = frames[left + offset]
@@ -792,7 +792,7 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
                                   'timing_uncertainty_s': float(d['t_unc_ms'])/1000 if 't_unc_ms' in d else 0.}
             return extract_observation(f['id'], f['t'], images[offset], mask, models.patch(images[offset], mask),
                                        quality=None, config=cfg, **depth_args)
-        verifier.anchor(check_observe(start, start_obj, start_hand))
+        verifier.anchor(check_observe(first, start_obj, start_hand))
         check_failed, reached = set(), []
         def accept_check(offset, obj, hand):
             fid = frames[left + offset]['id']
@@ -901,9 +901,14 @@ def stage_masks(job_dir):
     if not cache:
         from ..config import settings
         cache = str(settings.models_cache)
+    tracker = request.get('segmenter') == 'tracker'
     for attempt in range(2):
         models = None
         try:
+            if tracker:
+                from .track_video import TrackerModels, run_tracker, tracker_config
+                models = TrackerModels(cache, tracker_config(request.get('tracker')))
+                return run_tracker(job_dir, request, models)
             models = Models(cache, config_with(request.get('identity')))
             return run_masks(job_dir, request, models)
         except Exception as exc:

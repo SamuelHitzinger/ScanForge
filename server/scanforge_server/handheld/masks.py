@@ -27,6 +27,8 @@ MODEL_REVISIONS = {
     'facebook/dinov2-small': 'ed25f3a31f01632728cabb09d1542f84ab7b0056',
 }
 STATUSES = frozenset(('tracking', 'uncertain', 'lost', 'reacquire_pending', 'needs_review'))
+# "identity": segment_video.run_masks (appearance-gated sessions); "tracker": track_video.run_tracker.
+SEGMENTERS = ('identity', 'tracker')
 
 
 def reconstruction_usable(report_frame) -> bool:
@@ -237,6 +239,15 @@ def stage_config(ctx):
     # config (identity.calibration_status); the config's own label certifies nothing.
     if ctx.job.get('hh_identity_certificate'):
         config['identity_certificate'] = ctx.job['hh_identity_certificate']
+    # Segmenter of the job (docs/SEGMENTATION-TRACKER.md). Only jobs that carry the field get
+    # these keys: a stored job without it keeps the identity driver AND its provenance config.
+    if ctx.job.get('segmenter'):
+        if ctx.job['segmenter'] not in SEGMENTERS:
+            raise ValueError(f"Unknown segmenter {ctx.job['segmenter']!r}")
+        config['segmenter'] = ctx.job['segmenter']
+        if ctx.job['segmenter'] == 'tracker':
+            from .track_video import tracker_config
+            config['tracker'] = tracker_config(ctx.job.get('hh_tracker_config'))
     return config
 
 
