@@ -191,3 +191,26 @@ Deviations from the design above:
     pristine-upstream control is needed before attributing it definitively (Sol review,
     2026-10-30). Not tuned (upstream hyper-parameters stay); E3 metric validation remains the
     scale check.
+
+## First real capture (2026-10-31, job 20261031-012757-6ba849)
+
+Purple rubber duck with a black witch hat, turned in the hand ~20 cm from the rear LiDAR; 1141
+frames fed (16 fps, masks from the tracker segmenter, docs/SEGMENTATION-TRACKER.md).
+
+- **R7 memory gate failed with upstream values.** A keyframe every 5 deg gave 249 keyframes by
+  frame 887; the online SDF keeps every keyframe's images and rays on the GPU, and its worker
+  died silently while rebuilding the octree (WSL logged a failed GPU allocation), leaving the
+  main process waiting forever (cancelled after ~2 h).
+- New per-job settings (`bundlesdf_config`), upstream by default and recorded as deviations
+  when set: `keyframe_min_rot` (BundleTrack keyframe.min_rot, upstream 5) and
+  `online_down_scale` (online SDF image stride, upstream 1; the global refinement and texture
+  keep full resolution). Patched in `patch_route.py` (SCANFORGE_KEYFRAME_MIN_ROT /
+  SCANFORGE_ONLINE_DOWN_SCALE); image rebuilt, probe ok.
+- With `keyframe_min_rot=10, online_down_scale=2`: 162 keyframes, board-memory peak 11.8 of 16.3
+  GB, BundleSDF stage 48 min, 1129/1141 frames tracked (12 single-frame FAILs), all 162 keyframes
+  globally refined, textured GLB/OBJ/STL exported (~146 x 139 x 133 mm bounding box).
+- **The mesh is poor**: a lumpy shell in the right colours with holes and loose flaps; the hat
+  cone and head are not recognisable. Not yet diagnosed. Candidates: LiDAR depth at ~0.2 m (the
+  duck stands only 4-5 cm out of the sheet in the depth maps, i.e. heavily smoothed; the glossy
+  black hat is a hard LiDAR target), pose error, or the two settings above (untested in
+  isolation; not yet run on the synthetic verification cases).

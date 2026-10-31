@@ -10,6 +10,10 @@ upstream's, and the classic contender's runner sets the previous ScanForge value
   SCANFORGE_TEXTURE      1 (upstream get_texture=True) | 0;  SCANFORGE_TEX_RES (512)
   SCANFORGE_FREE_SPACE   dilated (upstream dilated-mask free space, exclusions zeroed) | object_only
   SCANFORGE_N_TRAIN_IMAGE (upstream 500); SCANFORGE_N_RAND / _CHUNK / _NETCHUNK (unset = config.yml)
+  SCANFORGE_KEYFRAME_MIN_ROT (unset = upstream 5 deg); SCANFORGE_ONLINE_DOWN_SCALE (unset = upstream 1):
+      online-phase GPU memory grows with keyframes x pixels. A real hand-turned capture made 249
+      keyframes by frame 887 and the online SDF worker died on the 16 GB card; the global
+      refinement and texture keep upstream's full resolution either way.
 
 Phase markers (``SCANFORGE_PHASE tracking|global_refinement|texturing``, flushed) are printed
 before each phase's setup for the memory gate and the server's progress.
@@ -82,6 +86,12 @@ PATCHES = [
      "    mask[self.masks[frame_id].reshape(self.H,self.W) == 0] = 0\n    vs,us = np.where(mask>0)",
      "    if os.environ.get('SCANFORGE_FREE_SPACE', 'dilated') == 'object_only':\n"
      "      mask[self.masks[frame_id].reshape(self.H,self.W) == 0] = 0\n    vs,us = np.where(mask>0)"),
+    # Online-phase memory (keyframe spacing, online SDF image scale); unset keeps upstream's values.
+    ("run_custom.py", "  cfg_bundletrack['keyframe']['min_rot'] = 5",
+     "  cfg_bundletrack['keyframe']['min_rot'] = float(os.environ.get('SCANFORGE_KEYFRAME_MIN_ROT') or 5)"),
+    ("run_custom.py", "  cfg_nerf['mesh_resolution'] = 0.005\n  cfg_nerf['down_scale_ratio'] = 1",
+     "  cfg_nerf['mesh_resolution'] = 0.005\n"
+     "  cfg_nerf['down_scale_ratio'] = int(os.environ.get('SCANFORGE_ONLINE_DOWN_SCALE') or 1)"),
     # Upstream left a debugger breakpoint in the re-choose-reference branch; headless (no stdin)
     # it raises BdbQuit, so the branch upstream intends could never run.
     ("bundlesdf.py", "      found = False\n      pdb.set_trace()\n", "      found = False\n"),

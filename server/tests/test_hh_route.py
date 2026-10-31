@@ -451,6 +451,12 @@ def test_runner_route_environment_defaults_to_upstream(monkeypatch):
     env, deviations = r.route_environment({"n_train_image": 128, "n_rand": 1024, "refine_steps": 50})
     assert env["SCANFORGE_N_RAND"] == "1024"
     assert {"n_train_image=128 (upstream 500)", "n_rand=1024 (upstream 2048)", "refine_steps=50 (upstream 2000)"} <= set(deviations)
+    assert "SCANFORGE_KEYFRAME_MIN_ROT" not in env and "SCANFORGE_ONLINE_DOWN_SCALE" not in env
+    env, deviations = r.route_environment({"keyframe_min_rot": 10, "online_down_scale": 2})
+    assert env["SCANFORGE_KEYFRAME_MIN_ROT"] == "10" and env["SCANFORGE_ONLINE_DOWN_SCALE"] == "2"
+    assert {"keyframe_min_rot=10 (upstream 5)", "online_down_scale=2 (upstream 1)"} <= set(deviations)
+    env, deviations = r.route_environment({"keyframe_min_rot": 5, "online_down_scale": 1})
+    assert deviations == r.FIXED_DEVIATIONS
     assert r.CLASSIC_ENV["SCANFORGE_FAIL_POLICY"] == "raise" and r.CLASSIC_ENV["SCANFORGE_TEXTURE"] == "0"
 
 

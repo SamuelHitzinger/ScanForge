@@ -39,8 +39,11 @@ ROUTE_DEFAULTS = {
     # R5/R7: lowered only if the GPU memory gate fails, and then recorded.
     "refine_steps": 2000, "n_train_image": 500, "n_rand": None, "chunk": None, "netchunk": None,
     "texture": True, "tex_res": 512,
+    # Online-phase GPU memory (None = upstream: a keyframe every 5 deg, online SDF at full scale).
+    # Memory grows with keyframes x pixels: set these for long hand-turned captures on 16 GB.
+    "keyframe_min_rot": None, "online_down_scale": None,
 }
-_NULLABLE = ("n_rand", "chunk", "netchunk")
+_NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_scale")
 
 
 def route_config(cfg: dict | None = None) -> dict:
@@ -168,7 +171,8 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
         raise ValueError(f"only {len(used)} of {len(track_ids)} tracking frames have the object with depth "
                          f"({stream['cadence_fps'] or 0:.1f} fps over {duration:.1f} s); BundleSDF tracking needs "
                          f"at least {settings.bundlesdf_min_fps:g} fps. Omitted: {omitted}")
-    options = {k: cfg[k] for k in ("refine_steps", "n_train_image", "n_rand", "chunk", "netchunk", "texture", "tex_res")}
+    options = {k: cfg[k] for k in ("refine_steps", "n_train_image", "n_rand", "chunk", "netchunk", "texture", "tex_res",
+                                   "keyframe_min_rot", "online_down_scale")}
     manifest = dict(route="bundlesdf", intrinsics=inference,
                     track_intrinsics={"width": track_size[0], "height": track_size[1],
                                       "K": K_track.reshape(-1).tolist(), "model": "PINHOLE"},

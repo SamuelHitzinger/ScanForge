@@ -114,7 +114,8 @@ def environment(upstream):
 CLASSIC_ENV = {"SCANFORGE_FAIL_POLICY": "raise", "SCANFORGE_TEXTURE": "0", "SCANFORGE_FREE_SPACE": "object_only",
                "SCANFORGE_N_TRAIN_IMAGE": "64", "SCANFORGE_N_RAND": "512", "SCANFORGE_NETCHUNK": "65536",
                "SCANFORGE_CHUNK": "65536"}
-UPSTREAM = {"n_train_image": 500, "n_rand": 2048, "chunk": 99999999999, "netchunk": 6553600, "refine_steps": 2000}
+UPSTREAM = {"n_train_image": 500, "n_rand": 2048, "chunk": 99999999999, "netchunk": 6553600, "refine_steps": 2000,
+            "keyframe_min_rot": 5, "online_down_scale": 1}
 FIXED_DEVIATIONS = [
     "masks: SAM 2.1 propagation from the user's tap with hand/occluder labels instead of XMem",
     "occlusion: occluder, uncertain and invalid-depth pixels are excluded from tracking, the online SDF "
@@ -135,13 +136,16 @@ def route_environment(options):
            "SCANFORGE_REFINE_STEPS": str(int(options.get("refine_steps", UPSTREAM["refine_steps"]))),
            "SCANFORGE_N_TRAIN_IMAGE": str(int(options.get("n_train_image", UPSTREAM["n_train_image"])))}
     deviations = list(FIXED_DEVIATIONS)
-    for key, name in (("n_rand", "SCANFORGE_N_RAND"), ("chunk", "SCANFORGE_CHUNK"), ("netchunk", "SCANFORGE_NETCHUNK")):
+    for key, name in (("n_rand", "SCANFORGE_N_RAND"), ("chunk", "SCANFORGE_CHUNK"), ("netchunk", "SCANFORGE_NETCHUNK"),
+                      ("online_down_scale", "SCANFORGE_ONLINE_DOWN_SCALE")):
         if options.get(key) is not None:
             env[name] = str(int(options[key]))
+    if options.get("keyframe_min_rot") is not None:
+        env["SCANFORGE_KEYFRAME_MIN_ROT"] = f"{float(options['keyframe_min_rot']):g}"
     for key, upstream in UPSTREAM.items():
         value = options.get(key)
-        if value is not None and int(value) != upstream:
-            deviations.append(f"{key}={int(value)} (upstream {upstream})")
+        if value is not None and float(value) != upstream:
+            deviations.append(f"{key}={float(value):g} (upstream {upstream})")
     if not options.get("texture", True):
         deviations.append("texture disabled (upstream get_texture=True)")
     return env, deviations
