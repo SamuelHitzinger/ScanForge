@@ -1,5 +1,6 @@
 """Tracker-first segmentation (track_video): colour completion, hand gating, guards, driver."""
 import json
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -147,6 +148,7 @@ class FakeTracker:
     def condition(self, session, index, image, mask):
         self.conditioned.append((session['reverse'], index))
         session['whole'] = bool((mask == self.whole).all())
+        return True
 
     def resources(self):
         return {'peak_vram_bytes': 0, 'device': 'fake'}
@@ -294,3 +296,85 @@ def test_uncertain_frames_never_become_memory_and_contested_pixels_are_uncertain
     assert models.forgotten == [(False, 2)]
     lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000003.png')
     assert (lab[52:58, 25:75] == labels.UNCERTAIN).all() and (lab[62:70, 25:75] == labels.OCCLUDER).all()
+
+
+def test_unseen_colours_are_no_object_evidence():
+    """A colour neither histogram has seen (a hand entering later, a new distractor) must not
+    look like the target just because the background histogram is the larger one."""
+    cfg = tracker_config()
+    image, body, hat = duck()
+    colour = ColourModel(image, body | hat, cfg)
+    entering = image.copy()
+    entering[body | hat] = SKIN
+    ratio = colour.log_ratio(entering)
+    assert np.allclose(ratio[body], 0.)
+    assert not hand_is_target(body | hat, None, ratio, cfg)
+    assert Guard(cfg).judge(body | hat, 3., ratio, np.zeros_like(body), 0.)[:2] == ('uncertain', 'colour')
+    assert (colour.log_ratio(image)[body | hat] > cfg['colour_tau']).all()
+
+
+def test_excluded_seed_is_replaced_by_the_nearest_object_tap_or_refused(tmp_path):
+    req, image, whole = duck_job(tmp_path, count=6, seed=2)
+    req['corrections'] = {'excluded_intervals': [{'from_id': 2, 'to_id': 2}],
+                          'points': {'5': [[.5, .5, 'object']], '4': [[.5, .5, 'occluder']]}}
+    models = FakeTracker(image, whole)
+    report = run_tracker(tmp_path, req, models)
+    assert models.prompts[0] == (False, 5, [1]) and 2 not in [i for _, i in models.propagated]
+    assert report['frames'][2]['excluded'] and any('frame 5 anchors' in w for w in report['warnings'])
+    req['corrections'] = {'excluded_intervals': [{'from_id': 2, 'to_id': 2}], 'points': {'4': [[.5, .5, 'occluder']]}}
+    with pytest.raises(ValueError, match='excluded the seed frame'):
+        run_tracker(tmp_path, req, FakeTracker(image, whole))
+
+
+def test_taps_without_an_object_tap_correct_but_never_replace_the_target(tmp_path):
+    req, image, whole = duck_job(tmp_path, count=4, seed=0)
+    finger = np.zeros((80, 100), bool)
+    finger[60:80, 40:60] = True
+    req['corrections'] = {'points': {'2': [[.5, .9, 'occluder']], '3': [[.3, .5, 'background']]}}
+    models = FakeTracker(image, whole, hand=finger)
+    models.seed_mask = lambda *a, **k: pytest.fail('a negative-only correction resolved an object')
+    calls = []
+    def image_mask(image, *, points=None, point_labels=None, **kwargs):
+        calls.append(point_labels)
+        if point_labels and point_labels[0] == 1 and len(point_labels) > 1:  # background trim
+            keep = np.ones((80, 100), bool)
+            keep[:, :35] = False
+            return keep, .9
+        return finger, .9
+    models.image_mask = image_mask
+    seed_mask = FakeTracker.seed_mask.__get__(models)
+    models.seed_mask = lambda *a, **k: seed_mask(*a, **k) if not calls else pytest.fail('replaced the target')
+    report = run_tracker(tmp_path, req, models)
+    rows = {r['id']: r for r in report['frames']}
+    assert rows[2]['candidate'] == rows[3]['candidate'] == 'propagation'
+    assert (False, 2, [2]) in models.prompts and all(1 not in objs for _, i, objs in models.prompts if i in (2, 3))
+    lab = labels.load(tmp_path / req['staging'] / 'labels_track/f_000003.png')
+    assert not (lab[:, :35] == labels.OBJECT).any() and (lab[25:55, 40:75] == labels.OBJECT).all()
+
+
+@pytest.mark.skipif(os.environ.get('SCANFORGE_SLOW') != '1', reason='slow: loads SAM 2.1 on the GPU')
+def test_real_session_conditioning_and_forgetting(tmp_path):
+    """Against the installed HF Sam2Video: a completed mask becomes a CONDITIONING frame, and
+    forgetting a rejected prompt removes its conditioning output."""
+    from scanforge_server.config import settings
+    from scanforge_server.handheld.track_video import TrackerModels
+    image, body, hat = duck((480, 640))
+    models = TrackerModels(str(settings.models_cache), tracker_config())
+    try:
+        session = models.start(image.shape[:2])
+        models.prompt(session, 0, {1: body | hat}, image.shape[:2])
+        models.propagate(session, image, 0)
+        obj, _, logit = models.propagate(session, image, 1)
+        assert logit > 0 and obj[body].mean() > .9
+        target = session.obj_id_to_idx(1)
+        assert models.condition(session, 1, image, body | hat)
+        assert 1 in session.output_dict_per_obj[target]['cond_frame_outputs']
+        assert 1 not in session.output_dict_per_obj[target]['non_cond_frame_outputs']
+        models.prompt(session, 2, {1: body}, image.shape[:2])
+        models.propagate(session, image, 2)
+        assert 2 in session.output_dict_per_obj[target]['cond_frame_outputs']
+        models.forget(session, 2)
+        assert 2 not in session.output_dict_per_obj[target]['cond_frame_outputs']
+        assert models.propagate(session, image, 3)[2] > 0
+    finally:
+        models.close()

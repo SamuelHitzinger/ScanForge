@@ -44,6 +44,7 @@ TRACKER_CONFIG = {
     # Colour model: Lab histogram bins per channel, object log-likelihood-ratio threshold,
     # background adaptation rate per accepted frame and the margin kept clear of the target.
     'colour_bins': 16, 'colour_tau': 1.0, 'colour_background_rate': .1, 'colour_margin_px': 15,
+    'colour_smoothing': .05,
     # Completion: grown pixels beyond the mask (fraction of its area) that trigger a check, the
     # search window (fraction of the mask's bbox on each side), and the verification limits.
     'complete_min_fraction': .03, 'complete_window_ratio': .5, 'complete_part_fraction': .01,
@@ -125,10 +126,16 @@ class ColourModel:
             rate = self.cfg['colour_background_rate']
             self.background = (1 - rate) * self.background + rate * h * self.background.sum() / h.sum()
 
+    def _probability(self, hist):
+        # Smoothing in proportion to each histogram's own mass: a colour neither histogram
+        # has seen gets the same probability under both, i.e. NO object evidence. Equal
+        # absolute pseudocounts would favour the smaller (object) histogram's unseen bins.
+        total, eps = max(hist.sum(), 1.), self.cfg['colour_smoothing']
+        return (hist + eps * total / hist.size) / (total * (1 + eps))
+
     def log_ratio(self, rgb):
-        """Per-pixel log P(colour | object) - log P(colour | background)."""
-        table = (np.log((self.object + .5) / (self.object.sum() + .5 * self.object.size))
-                 - np.log((self.background + .5) / (self.background.sum() + .5 * self.background.size)))
+        """Per-pixel log P(colour | object) - log P(colour | background); 0 for unseen colours."""
+        table = np.log(self._probability(self.object)) - np.log(self._probability(self.background))
         return table[self._quantise(rgb)]
 
 
@@ -346,21 +353,34 @@ class TrackerModels:
                                embeddings=self.embeddings(session, index))[0]
 
     def condition(self, session, index, image, mask):
-        """Make a verified whole-object mask this frame's conditioning memory (replacing the
-        propagated prediction, which is discarded rather than kept as a second memory)."""
+        """Make a verified whole-object mask this frame's CONDITIONING memory, replacing the
+        propagated prediction (discarded rather than kept as a second memory).
+
+        HF Sam2Video stores a prompted frame as conditioning only if the object has not been
+        tracked on it yet (``frames_tracked_per_obj``); this frame just was, so that record
+        is cleared for the target first, else the mask would land in the expiring
+        non-conditioning memory again."""
+        target = session.obj_id_to_idx(1)
         for outputs in session.output_dict_per_obj.values():
             outputs['non_cond_frame_outputs'].pop(index, None)
+        session.frames_tracked_per_obj[target].pop(index, None)
         self.prompt(session, index, {1: mask}, image.shape[:2])
-        cached, frame = session._hh_frame
+        _, frame = session._hh_frame
         with self.torch.inference_mode():
             self.video(inference_session=session, frame_idx=index, frame=frame.to(self.device, self.dtype),
                        reverse=session._hh_reverse)
         self._prune(session, index)
+        return index in session.output_dict_per_obj[target]['cond_frame_outputs']
 
     def forget(self, session, index):
-        """Drop this frame's prediction from SAM memory (it was not accepted)."""
+        """Drop this frame from SAM memory (it was not accepted): every object's prediction,
+        and a rejected prompt's conditioning output for the target."""
         for outputs in session.output_dict_per_obj.values():
             outputs['non_cond_frame_outputs'].pop(index, None)
+        target = session.obj_id_to_idx(1)
+        session.output_dict_per_obj[target]['cond_frame_outputs'].pop(index, None)
+        session.mask_inputs_per_obj[target].pop(index, None)
+        session.point_inputs_per_obj[target].pop(index, None)
 
     def _prune(self, session, index):
         """Bound memory: the current frame's pixels, recent non-conditioning outputs, and the
@@ -435,15 +455,25 @@ def run_tracker(job_dir, request, models):
                 hand |= candidate
         return (hand & ~target if target is not None else hand), rejected
 
+    def occluder_taps(rgb, prompts):
+        """The hand/occluder that review taps mark (the other taps are its negatives), or None."""
+        if not any(p[2] == 'occluder' for p in prompts):
+            return None
+        return models.image_mask(rgb, points=[p[:2] for p in prompts],
+                                 point_labels=[int(p[2] == 'occluder') for p in prompts])[0]
+
+    def object_taps(i):
+        if i != seed_index and str(ids[i]) not in corrections.get('points', {}):
+            return False
+        return any(p[2] == 'object' for p in _points(ids[i], corrections, seed, spaces, (1, 1), root))
+
     def resolve_taps(i, rgb, depth, target, colour):
-        """(object, hand) for a seed or review frame; (None, None) without taps.
+        """(object, hand) for a frame with at least one OBJECT tap.
 
         The taps resolve their object first, so the hand detector is gated against it
         (a dark part of the target is not a hand); the object is then resolved again with
         the gated hand removed, as the identity driver's seed does."""
         prompts = _points(ids[i], corrections, seed, spaces, rgb.shape[:2], root)
-        if not prompts:
-            return None, None
         xy, signs = [p[:2] for p in prompts], [int(p[2] == 'object') for p in prompts]
         none = np.zeros(rgb.shape[:2], bool)
 
@@ -459,25 +489,36 @@ def run_tracker(job_dir, request, models):
         hand, rejected = detect_hands(rgb, reference, ratio)
         if rejected:
             events.append({'event': 'hand_rejected_as_target', 'id': ids[i], 'count': rejected})
-        if any(p[2] == 'occluder' for p in prompts):
-            hand |= models.image_mask(rgb, points=xy, point_labels=[int(p[2] == 'occluder') for p in prompts])[0]
+        marked = occluder_taps(rgb, prompts)
+        if marked is not None:
+            hand |= marked
         obj = tap_object(hand) if hand.any() else base
         if not obj.any():
             obj = base & ~hand
         return (obj if obj.any() else None), hand & ~obj
 
-    rows, raw, events, timings = {}, {}, [], []
+    rows, raw, events, timings, warnings = {}, {}, [], [], []
     hand_found = False
     start = time.perf_counter()
-    seed_rgb, seed_depth = image(seed_index), depth_of(seed_index)
-    seed_obj, seed_hand = resolve_taps(seed_index, seed_rgb, seed_depth, None, None)
+    # The sessions start at the seed tap. If review excluded the seed frame, the nearest
+    # allowed frame with an object tap anchors them instead; with none, nothing can.
+    start_index = seed_index
+    if excluded(ids[seed_index], corrections):
+        allowed = [i for i in range(len(ids)) if i != seed_index and not excluded(ids[i], corrections) and object_taps(i)]
+        if not allowed:
+            raise ValueError('Review excluded the seed frame and no other frame has an object tap; '
+                             'tap the object on another frame')
+        start_index = min(allowed, key=lambda i: (abs(i - seed_index), i))
+        warnings.append(f'The seed frame was excluded; frame {ids[start_index]} anchors the target instead.')
+    seed_rgb, seed_depth = image(start_index), depth_of(start_index)
+    seed_obj, seed_hand = resolve_taps(start_index, seed_rgb, seed_depth, None, None)
     if seed_obj is None:
         raise ValueError('The seed tap does not resolve to an object; tap the object again')
     step_count = 0
     for reverse in (False, True):
-        # Two independent directional sessions start at the seed; the backward one never
+        # Two independent directional sessions start at the anchor; the backward one never
         # inherits a forward prediction, colour update or guard state.
-        order = range(seed_index, len(ids)) if not reverse else range(seed_index, -1, -1)
+        order = range(start_index, len(ids)) if not reverse else range(start_index, -1, -1)
         session = models.start(seed_rgb.shape[:2], reverse=reverse)
         colour, guard = ColourModel(seed_rgb, seed_obj, cfg), Guard(cfg)
         target, tracklet, previous = seed_obj, None, None
@@ -491,19 +532,27 @@ def run_tracker(job_dir, request, models):
                 raw[fid] = (np.zeros(seed_rgb.shape[:2], bool), np.zeros(seed_rgb.shape[:2], bool), None)
                 previous = 'lost'
                 continue
-            rgb, depth = (seed_rgb, seed_depth) if i == seed_index else (image(i), depth_of(i))
+            rgb, depth = (seed_rgb, seed_depth) if i == start_index else (image(i), depth_of(i))
             ratio = colour.log_ratio(rgb)
-            inputs, hand_prompt, anchor = {}, None, False
-            if i == seed_index:
+            inputs, hand_prompt, anchor, background_taps = {}, None, False, []
+            if i == start_index:
                 inputs, hand_prompt, anchor = {1: seed_obj}, seed_hand, True
-            elif str(fid) in corrections.get('points', {}):
+            elif object_taps(i):
                 obj, hand_prompt = resolve_taps(i, rgb, depth, target, colour)
                 events.append({'event': 'review_anchor', 'id': fid, 'resolved': obj is not None})
                 if obj is not None:
                     inputs, anchor = {1: obj}, True
                     colour.add_object(rgb, obj)
                     ratio = colour.log_ratio(rgb)
-            elif abs(i - seed_index) % cfg['hand_detect_every'] == 0:
+            elif str(fid) in corrections.get('points', {}):
+                # Taps without an object tap correct the tracked target, never replace it:
+                # occluder taps prompt the hand, background taps trim the propagated mask.
+                prompts = _points(fid, corrections, seed, spaces, rgb.shape[:2], root)
+                hand_prompt = occluder_taps(rgb, prompts)
+                background_taps = [p[:2] for p in prompts if p[2] not in ('object', 'occluder')]
+                events.append({'event': 'review_correction', 'id': fid, 'occluder': hand_prompt is not None,
+                               'background_taps': len(background_taps)})
+            elif abs(i - start_index) % cfg['hand_detect_every'] == 0:
                 hand_prompt, rejected = detect_hands(rgb, target, ratio)
                 if rejected:
                     events.append({'event': 'hand_rejected_as_target', 'id': fid, 'count': rejected})
@@ -516,8 +565,13 @@ def run_tracker(job_dir, request, models):
             # Pixels both objects claim are neither target nor hand: UNCERTAIN in the labels.
             contested = obj & hand
             obj = obj & ~hand
+            if background_taps and obj.any():
+                refined, _ = models.image_mask(rgb, points=[interior_point(obj)] + background_taps,
+                                               point_labels=[1] + [0] * len(background_taps))
+                obj = obj & refined
             completion, completed = None, False
-            if not anchor and obj.any():
+            # Completion never overrides a review: tapped frames keep what the taps say.
+            if not anchor and not background_taps and obj.any():
                 candidate = completion_candidate(obj, ratio, cfg, hand)
                 if candidate is not None:
                     grown, points, box = candidate
@@ -534,21 +588,25 @@ def run_tracker(job_dir, request, models):
                 target = obj
                 if completed:
                     # The verified whole object becomes memory: later frames attend to all of it.
-                    models.condition(session, i, rgb, obj)
-                    scores['conditioned'] = True
+                    scores['conditioned'] = bool(models.condition(session, i, rgb, obj))
                 if previous != 'tracking' or tracklet is None:
                     if previous is not None and not anchor:
                         events.append({'event': 'reacquired', 'id': fid, 'direction': 'backward' if reverse else 'forward'})
                     tracklet = f't{fid}'
+            elif anchor and i == start_index:
+                # The seed is the only identity reference: it stays memory, flagged for review.
+                if not reverse:
+                    warnings.append(f'The seed mask failed the {reason} guard; check the seed frame in review.')
             else:
-                # Acceptance and memory admission are separate: a doubtful prediction is not
-                # SAM memory (absent frames stay, so SAM keeps modelling the disappearance).
+                # Acceptance and memory admission are separate: a doubtful prediction (or a
+                # rejected review anchor, whose conditioning output goes too) is not SAM memory.
+                # Absent frames stay, so SAM keeps modelling the disappearance.
                 if status == 'uncertain':
                     models.forget(session, i)
                 if status == 'lost':
                     obj = np.zeros_like(obj)
             previous = status
-            if reverse and i == seed_index:
+            if reverse and i == start_index:
                 continue  # the forward pass wrote the seed row; this only primed the backward session
             hand_found |= bool(hand.any())
             raw[fid] = (obj, hand, contested if contested.any() else None)
@@ -560,7 +618,6 @@ def run_tracker(job_dir, request, models):
             step_count += 1
             progress(.9 * step_count / len(ids), f'Following target {step_count}/{len(ids)}: {status}')
     rows_list = [rows[fid] for fid in ids]
-    warnings = []
     if not hand_found:
         warnings.append('No hand was found. Object boundaries use a wider uncertain band; review hand/occluder pixels.')
     review_index = []

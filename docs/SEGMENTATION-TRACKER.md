@@ -72,8 +72,8 @@ contact band and the 8 px "no hand in frame" uncertain band for every method.
 |---|---|---|---|---|---|
 | Identity driver, seed only (= the user's first run, same counts) | 0.234 | 10/40 | 0 | 271 | 1.68 (original job) |
 | Identity driver + the user's 27 review taps | 0.601 | 25/40 | 0 | 745 | ~1.0 (wall) |
-| **Tracker driver, seed only** | **0.925** | **39/40** | **0** | **1153** | **0.205** (median 0.17, p95 0.35) |
-| Tracker driver + the same 27 taps | 0.930 | 39/40 | 0 | 1153 | 0.25 (GPU shared) |
+| **Tracker driver, seed only** | **0.924** | **39/40** | **0** | **1141** | **0.21-0.26** (median 0.17-0.22, p95 0.35-0.45)** |
+| Tracker driver + the same 27 taps | 0.931 | 39/40 | 0 | 1141 | 0.29 (CPU shared) |
 
 Candidate study (`bench.py`, raw masks, seed mask from the old seed, no labels bands):
 
@@ -126,7 +126,18 @@ Limits: one capture, one object, one scene; 40 GT frames rank designs but cannot
 rare identity-switch safety. A cluttered scene with a same-coloured distractor is the
 obvious next test; the colour guard is weakest there.
 
-Resources of the tracker run (RTX 5080, bf16): 3.0 GB peak VRAM, 6.9 s model load; 40 lost
+\*\* 0.205 s/frame with the machine otherwise idle (before the review fixes below); 0.257 after
+them, measured while the test suite ran on the CPU.
+
+Review fixes after Sol's code review of 942ef62 (re-measured above): colour smoothing in
+proportion to each histogram, so an unseen colour is no object evidence; completed masks
+really become conditioning memory (HF stores a prompt as conditioning only on an untracked
+frame); a rejected review anchor's conditioning output is forgotten; an excluded seed hands
+the anchor to the nearest object tap; taps without an object tap correct (hand prompt,
+background trim) instead of replacing the target, and completion never overrides them.
+With the fixes 12 more frames are `uncertain` (mostly `fragmented`), the conservative side.
+
+Resources of the tracker run (RTX 5080, bf16): 3.0 GB peak VRAM, 6.9 s model load; ~40 lost
 frames are the lens-covered pre-roll before the duck enters the view. The one GT frame
 below 0.8 (0.74) is frame 82, where only the hat tip is in view at the image edge and the
 8 px no-hand band removes a large share of it.
