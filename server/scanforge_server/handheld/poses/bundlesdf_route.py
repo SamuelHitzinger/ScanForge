@@ -52,6 +52,9 @@ ROUTE_DEFAULTS = {
     # least this fraction of the median object area): upstream fixes the object frame and its
     # first model on frame 0. Leading frames only, so no gap opens inside the video.
     "lead_min_area_fraction": None,
+    # Runs of the whole route when the registration check finds the result inconsistent; the most
+    # consistent attempt is kept (bundlesdf_stage.py). Each extra attempt costs a full run.
+    "attempts": 2,
 }
 EDGE_BAND_PX = 3
 _NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_scale", "edge_cut_max_px",

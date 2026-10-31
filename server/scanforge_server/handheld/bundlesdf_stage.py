@@ -78,8 +78,25 @@ def st_bundlesdf(ctx):
         StageProvenance(ctx, "bundlesdf", st_bundlesdf)
     if mask_directory(ctx.job_dir) is None:
         raise ToolError("Confirm an object mask revision before running BundleSDF.")
+    cfg = configuration(ctx.job)
+    attempts = max(1, int(cfg.get("attempts") or 1))
+    tried, result = [], None
     try:
-        result = route.run_route(ctx.job_dir, configuration(ctx.job), progress=ctx.progress, cancel=ctx.cancel)
+        # BundleTrack is not deterministic: on the first real capture identical inputs gave 12 %
+        # and 93 % of keyframes consistent with the surface. An inconsistent run is retried and
+        # the most consistent attempt is kept (each attempt is its own pose revision).
+        for attempt in range(attempts):
+            label = f" (attempt {attempt + 1}/{attempts})" if attempt else ""
+            run = route.run_route(ctx.job_dir, cfg, cancel=ctx.cancel,
+                                  progress=lambda f, text="", _l=label: ctx.progress(f, (text or "") + _l))
+            registration = run.component(0).diagnostics.get("registration") or {}
+            tried.append({"revision": run.revision, "status": registration.get("status"),
+                          "agreeing_fraction": registration.get("agreeing_fraction")})
+            if result is None or (registration.get("agreeing_fraction") or 0) > (
+                    (result.component(0).diagnostics.get("registration") or {}).get("agreeing_fraction") or 0):
+                result = run
+            if registration.get("status") != "inconsistent":
+                break
     except route.EnvironmentBlocked as e:
         raise ToolError(f"BundleSDF is not available on this server ({e}). Start Docker Desktop or build "
                         "the image (server/scripts/bundlesdf/README.md).") from e
@@ -89,10 +106,16 @@ def st_bundlesdf(ctx):
     contract.write_selected(poses, "bundlesdf", result.revision, 0, pass_number=1)
     declare(ctx, outputs=[contract.revision_path(poses, "bundlesdf", result.revision)
                           .parent.relative_to(ctx.job_dir).as_posix()])
-    for warning in warnings_for(result):
+    warnings = warnings_for(result)
+    if len(tried) > 1:
+        warnings.insert(0, "BundleSDF ran {} times because the registration was inconsistent ({}); the most "
+                        "consistent attempt is used.".format(len(tried), ", ".join(
+                            f"{t['agreeing_fraction']:.0%}" if t["agreeing_fraction"] is not None else "unmeasured"
+                            for t in tried)))
+    for warning in warnings:
         if warning not in ctx.warnings:
             ctx.warnings.append(warning)
-    ctx.update_job({"handheld": {**ctx.job.get("handheld", {}), "bundlesdf": summary(result)}})
+    ctx.update_job({"handheld": {**ctx.job.get("handheld", {}), "bundlesdf": {**summary(result), "attempts": tried}}})
     if own:
         ctx.provenance.publish()
     ctx.progress(1., "Textured surface ready")

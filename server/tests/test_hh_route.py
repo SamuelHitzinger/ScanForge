@@ -896,3 +896,39 @@ def test_video_starts_at_the_first_whole_view(tmp_path):
     assert _lead_start(frames, statuses, masks, (80, 60), route_config({"lead_min_area_fraction": .7})) == 2
     statuses[2]["identity_status"] = "uncertain"
     assert _lead_start(frames, statuses, masks, (80, 60), route_config({"lead_min_area_fraction": .7})) == 4
+
+
+def test_stage_retries_an_inconsistent_registration_and_keeps_the_most_consistent(tmp_path, monkeypatch):
+    from scanforge_server.handheld import bundlesdf_stage
+    from scanforge_server.handheld.poses import bundlesdf_route as route, contract
+    root = route_job(tmp_path)
+    outcomes = iter([("inconsistent", .12), ("inconsistent", .40), ("consistent", .93)])
+    calls = []
+
+    def fake_run(job_dir, cfg, progress=None, cancel=None):
+        n = len(calls)
+        manifest = route.prepare_route_input(job_dir, Path(job_dir) / f"hh/work{n}/input", cfg)
+        out = Path(job_dir) / f"hh/work{n}/output"
+        native_route(manifest, out)
+        result = route.convert_route_output(manifest, out, cfg)
+        status, fraction = next(outcomes)
+        result.component(0).diagnostics["registration"] = {"status": status, "agreeing_fraction": fraction,
+                                                          "agree_mm": 5.0, "longest_disagreeing_span": [1, 2]}
+        result.revision = f"{n:016x}"
+        calls.append(result.revision)
+        progress(.5, "Tracking frame 1/4")
+        return result
+    monkeypatch.setattr(route, "run_route", fake_run)
+    monkeypatch.setattr(route, "image_id", lambda cfg=None: "sha256:test")
+    monkeypatch.setattr(contract, "write_selected", lambda poses, backend, revision, component, pass_number: calls.append(("selected", revision)))
+    monkeypatch.setattr(bundlesdf_stage, "declare", lambda *a, **k: None)
+    texts = []
+    ctx, updates = _ctx(root, {"input_type": "handheld", "hh_route": "bundlesdf"})
+    ctx.progress = lambda f, text="": texts.append(text)
+    bundlesdf_stage.st_bundlesdf(ctx)
+    # Default 2 attempts: both inconsistent, the more consistent (40 %) is selected.
+    assert calls[:2] == ["0" * 16, "0" * 15 + "1"] and ("selected", "0" * 15 + "1") in calls
+    assert any("attempt 2/2" in t for t in texts)
+    assert [t["agreeing_fraction"] for t in updates["handheld"]["bundlesdf"]["attempts"]] == [.12, .40]
+    assert any("ran 2 times" in w and "12%, 40%" in w for w in ctx.warnings)
+    assert any("disagree with its own surface" in w for w in ctx.warnings)

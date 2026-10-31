@@ -228,9 +228,16 @@ Tools: depth of every frame moved into the object frame by its pose, compared wi
   motion is wrong. `patch_route.py` now exports poses in the mesh gauge (inv(offset @ X @ F)),
   the offset itself, upstream's pose and the pre-refinement pose; the runner maps provisional
   tracking poses into the same gauge (T_CO @ inv(offset)). ScanForge's surface clipping and
-  orientation used these poses. Tested with a synthetic large offset.
-- **A rerun with identical settings** (`keyframe_min_rot` 10, `online_down_scale` 2; upstream is
-  not deterministic) had offset = identity and was consistent: 93 % of 169 keyframes within 5 mm
+  orientation used these poses. Tested with a synthetic large offset. **In every run measured
+  since (three, offset recorded) the offset was exactly identity** (frame 0 appears held fixed),
+  so this bug did not cause the poor model; the fix is kept because it is correct and free.
+- **Runs vary.** Four runs on (nearly) the same input gave 12 %, 93 %, 9 % and 4 % of refined
+  keyframes within 5 mm of the mesh (delivered; identical rerun; `lead_min_area_fraction` 0.7;
+  `edge_cut_max_px` 20). In the bad runs the online tracking poses are already inconsistent
+  (refinement neither causes nor repairs it); the breaks start at fragile moments: entry frames,
+  pick-up (~936), the duck partly out of frame in the hand (~1111). BundleTrack is not
+  deterministic. Neither filter option is adopted.
+- **The good run** (identical settings to the delivered one) had offset = identity and was consistent: 93 % of 169 keyframes within 5 mm
   (median 1.9 mm; sheet 1.7, pick-up 2.4, in hand 1.9). Only the entry frames (81-107, the duck
   cut by the border or tiny) are off (62 mm). Its mesh is a coherent duck body; the glossy black
   hat stays sparse and fragmented (weak/missing LiDAR on it).
@@ -240,6 +247,10 @@ Tools: depth of every frame moved into the object frame by its pose, compared wi
 - **Defaults:** `keyframe_min_rot` 10 and `online_down_scale` 2 are now the route defaults
   (upstream's values do not fit 16 GB on a real hand-turned capture); not yet re-verified on the
   synthetic quality cases.
+- **Retry:** `attempts` (default 2): an inconsistent result is rerun once and the most
+  consistent attempt is kept; the job says how many attempts ran and their consistency.
+- **Capture advice from this data:** keep the object fully in frame, keep it in the hand for the
+  whole recording (no put-down / pick-up), turn it slowly, hold the phone ~25-40 cm away.
 - **Options (default off):** `edge_cut_max_px` drops every frame whose object touches the border
   (tested: 33 FAIL frames instead of 12, the gaps hurt tracking); `lead_min_area_fraction` starts
   the video at the first whole view (only leading frames are dropped).
