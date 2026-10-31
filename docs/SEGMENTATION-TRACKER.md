@@ -40,9 +40,12 @@ masks for about a fifth of the frames, at 1.68 s/frame. The measured causes:
   mask + candidate and positive points in both. A result that keeps >= 85 % of the mask,
   covers >= 50 % of the candidate and spills <= 10 % beyond them replaces the prediction
   and is written into SAM memory as a **conditioning frame** (seed + 4 most recent kept).
-- **Hand gating.** GroundingDINO's "hand" fires on the dark glossy hat. A hand proposal
-  that overlaps the tracked target (> 20 % within 4 px) or is mostly object-coloured is the
-  target and is rejected. Hand detection runs on the seed frame, every 15 frames and on
+- **Hand gating.** GroundingDINO's "hand" fires on the dark glossy hat and on folds of an empty
+  sheet. A hand proposal that overlaps the tracked target (> 20 % within 4 px) or is mostly
+  object-coloured is the target; one that does not stand >= 5 cm in front of its surroundings
+  (LiDAR ring minus inside median) is no occluder. Both are rejected. A tracked hand is
+  dropped as soon as SAM's presence logit for it is <= 0, so a hand that left the view leaves
+  no occluder label behind. Hand detection runs on the seed frame, every 15 frames and on
   review-tap frames.
 - **Guards decide `identity_status`; they never end the session.** `lost`: SAM's
   object-presence logit <= 0 or a tiny mask (labels empty). `uncertain`: colour agreement
@@ -55,6 +58,10 @@ masks for about a fifth of the frames, at 1.68 s/frame. The measured causes:
   `seed_mask` (taps first, then the gated hand) and re-prompt the session; their colours
   join the object model. Excluded / rejected frames never reach SAM, the colour model or
   the guards. A new tracklet starts after every non-tracking run.
+- **Empty views.** With neither the target nor a hand in view every frame is `lost` with no
+  object or occluder pixel. Confidently absent frames do not on their own make the report
+  `needs_review` (uncertain frames, or no usable frame, still do); they never reach
+  reconstruction either way.
 - Unchanged contract: `report.json` (+ `segmenter: "tracker"`), `labels_track/`,
   `labels/`, review assets, `reconstruction_usable`, `apply_review_corrections`.
   `bidirectional_checked` is false and `disagreement_px` null (no second pass).
@@ -104,6 +111,21 @@ Other measurements:
   the hand (skin), hence the adaptive background and the hand gating.
 - **Embedding reuse.** The image head on the video session's cached backbone features gives
   the same mask (IoU 0.994) as a full image-model pass, in 0.023 s instead of 0.111 s.
+
+### Empty views (neither target nor hand)
+
+Blank RGB + depth (an empty-sheet frame) substituted into job copies:
+
+| Test | object px | occluder px | target / hand tracked again after |
+|---|---|---|---|
+| 2 x 40 frames, before the hand fixes | 0 | 1 259 256 (a GDINO 'hand' on the sheet, then tracked) | 0 / 0 frames |
+| 2 x 40 frames | 0 | 0 (76 `lost`, 4 `uncertain` on a small object-coloured spot) | 0 / 0 frames |
+| 150 frames in the hand phase | 0 | 0 (all 150 `lost`) | 0 / 0 frames |
+
+GDINO 'hand' detections on this job (`handprobe.py`): real hands stand 0.10-0.15 m in front of
+their surroundings (51 of 58 >= 0.05 m); the false one on the empty sheet is 0.03 m BEHIND
+them. On the unmodified clip the fixes change nothing measurable (0.924 mean IoU, 1141
+tracking, hand labelled on every hand frame, no false occluder on the sheet).
 
 ## Considered, not adopted (and why)
 

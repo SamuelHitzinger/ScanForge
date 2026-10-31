@@ -8,8 +8,9 @@ import pytest
 
 from scanforge_server.handheld import labels
 from scanforge_server.handheld.masks import reconstruction_usable, stage_config, validate_report
-from scanforge_server.handheld.track_video import (ColourModel, Guard, completion_candidate, hand_is_target,
-                                                   run_tracker, tracker_config, verify_completion)
+from scanforge_server.handheld.track_video import (ColourModel, Guard, completion_candidate, depth_contrast,
+                                                   hand_is_occluder, hand_is_target, run_tracker, tracker_config,
+                                                   verify_completion)
 
 from test_hh_masks import fake_job
 
@@ -216,7 +217,8 @@ def test_absent_frames_are_lost_and_reacquisition_starts_a_new_tracklet(tmp_path
     rows = {r['id']: r for r in report['frames']}
     assert [rows[i]['identity_status'] for i in range(6)] == ['tracking', 'tracking', 'lost', 'lost', 'tracking', 'tracking']
     assert rows[1]['tracklet_id'] == 't0' and rows[4]['tracklet_id'] == rows[5]['tracklet_id'] == 't4'
-    assert report['status'] == 'needs_review'
+    # Confidently absent frames are unusable but need no review (no uncertain frame here).
+    assert report['status'] == 'ok'
     assert not (labels.load(tmp_path / req['staging'] / 'labels_track/f_000002.png') == labels.OBJECT).any()
     events = [json.loads(line) for line in (tmp_path / req['staging'] / 'events.jsonl').read_text().splitlines()]
     assert {'event': 'reacquired', 'id': 4, 'direction': 'forward'} in events
@@ -376,5 +378,56 @@ def test_real_session_conditioning_and_forgetting(tmp_path):
         models.forget(session, 2)
         assert 2 not in session.output_dict_per_obj[target]['cond_frame_outputs']
         assert models.propagate(session, image, 3)[2] > 0
+        # Neither the target nor the hand in view: both are reported absent.
+        hand = np.zeros(image.shape[:2], bool)
+        hand[380:480, 200:400] = True
+        with_hand = image.copy()
+        with_hand[hand] = SKIN
+        models.prompt(session, 4, {2: hand}, image.shape[:2])
+        assert models.propagate(session, with_hand, 4)[1] is not None
+        empty = np.full_like(image, WHITE)
+        for index in (5, 6, 7):
+            obj, gone, logit = models.propagate(session, empty, index)
+        assert logit <= 0 and gone is None
+        obj, _, logit = models.propagate(session, image, 8)
+        assert logit > 0 and obj[body].mean() > .9  # back in view: re-found from memory
     finally:
         models.close()
+
+
+def test_a_detected_hand_must_stand_in_front_of_its_surroundings():
+    cfg = tracker_config()
+    hand = np.zeros((120, 160), bool)
+    hand[60:100, 40:100] = True
+    sheet = np.full((60, 80), .45, np.float32)        # depth maps are coarser than the image
+    assert abs(depth_contrast(hand, sheet)) < 1e-6
+    assert not hand_is_occluder(hand, sheet, None, cfg)  # a fold of the empty sheet
+    held = sheet.copy()
+    held[30:50, 20:50] = .25
+    assert depth_contrast(hand, held) == pytest.approx(.2)
+    assert hand_is_occluder(hand, held, None, cfg)
+    assert hand_is_occluder(hand, None, None, cfg)       # no depth: no veto
+    invalid = np.zeros_like(sheet, bool)
+    assert hand_is_occluder(hand, sheet, invalid, cfg)   # unmeasured: no veto
+
+
+def test_frames_with_neither_target_nor_hand_are_empty_lost_and_need_no_review(tmp_path):
+    """Object and hand both out of view: no object, no occluder, no review demand, and the
+    target is tracked again when it returns. A detector 'hand' on the empty sheet (flat
+    depth) is not an occluder."""
+    req, image, whole = duck_job(tmp_path, count=8, seed=0)
+    req['tracker'] = tracker_config({'no_hand_band_px': 1., 'hand_detect_every': 3})
+    for fid in range(8):
+        np.savez(tmp_path / f'hh/depth/f_{fid:06d}.npz', depth=np.full((40, 50), .45, np.float32),
+                 valid=np.ones((40, 50), bool), t_unc_ms=0.)
+    fold = np.zeros((80, 100), bool)
+    fold[0:15, 70:100] = True  # GDINO 'hand' on a sheet fold, away from the target
+    models = FakeTracker(image, whole, absent={2, 3, 4, 5}, hand=fold)
+    report = run_tracker(tmp_path, req, models)
+    rows = {r['id']: r for r in report['frames']}
+    assert [rows[i]['identity_status'] for i in range(8)] == ['tracking', 'tracking'] + ['lost'] * 4 + ['tracking'] * 2
+    assert all(2 not in objs for _, _, objs in models.prompts)
+    for fid in (2, 3, 4, 5):
+        lab = labels.load(tmp_path / req['staging'] / f'labels_track/f_{fid:06d}.png')
+        assert not (lab == labels.OBJECT).any() and not (lab == labels.OCCLUDER).any()
+    assert report['status'] == 'ok' and rows[6]['tracklet_id'] == 't6'

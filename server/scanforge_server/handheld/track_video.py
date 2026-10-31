@@ -52,6 +52,10 @@ TRACKER_CONFIG = {
     'max_conditioning_frames': 4, 'memory_history_frames': 16,
     # Hand: detection cadence and the gates that keep a 'hand' box off the target.
     'hand_detect_every': 15, 'hand_object_overlap': .2, 'hand_object_colour': .5,
+    # A detected hand is an occluder IN FRONT of what surrounds it (measured on the first real
+    # capture: real hands 0.10-0.15 m nearer than their surroundings, 51 of 58 >= 0.05 m;
+    # false 'hands' on an empty sheet 0-0.04 m or behind). Without depth there is no veto.
+    'hand_min_depth_contrast': .05,
     'detector_threshold': .3, 'detector_text_threshold': .25,
     # Seed and review-tap resolution (Models.seed_mask) reuses these identity settings.
     'proposal_max_fraction': .8, 'proposal_min_quality': .65, 'seed_extent_ratio': 1.5,
@@ -192,6 +196,29 @@ def hand_is_target(hand, target, log_ratio, config):
     return log_ratio is not None and float((log_ratio[hand] > config['colour_tau']).mean()) > config['hand_object_colour']
 
 
+def depth_contrast(mask, depth, valid=None):
+    """Median depth of the ring around ``mask`` minus the median inside it (m; positive when the
+    region stands in front of its surroundings), on the depth map's grid. None if unmeasured."""
+    if depth is None or not mask.any():
+        return None
+    depth = np.asarray(depth)
+    small = labels.resize_nearest(mask, (depth.shape[1], depth.shape[0]))
+    good = np.isfinite(depth) & (depth > 0)
+    if valid is not None:
+        good &= np.asarray(valid, bool)
+    inside = cv2.erode(small.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & good
+    ring = _dilate(small, 6) & ~_dilate(small, 2) & good
+    if inside.sum() < 8 or ring.sum() < 8:
+        return None
+    return float(np.median(depth[ring]) - np.median(depth[inside]))
+
+
+def hand_is_occluder(hand, depth, valid, config):
+    """Depth evidence that a detected 'hand' stands in front of the scene (no depth: no veto)."""
+    contrast = depth_contrast(hand, depth, valid)
+    return contrast is None or contrast >= config['hand_min_depth_contrast']
+
+
 def regions(mask, min_px, occluder=None, bridge_px=0.):
     """Significant connected regions; pieces split by fingers are joined through the occluder."""
     joined = mask.copy()
@@ -324,7 +351,8 @@ class TrackerModels:
                                                   input_masks=[masks[k] for k in ids], original_size=image_size)
 
     def propagate(self, session, image, index):
-        """(object mask, hand mask or None, object-presence logit) for the next frame."""
+        """(object mask, hand mask or None, object-presence logit) for the next frame. The hand is
+        None unless SAM still finds it present: a hand that left the view is no occluder."""
         frame = self.vproc(images=Image.fromarray(image), device=self.device, return_tensors='pt').pixel_values[0]
         with self.torch.inference_mode():
             out = self.video(inference_session=session, frame_idx=index, frame=frame.to(self.device, self.dtype),
@@ -336,6 +364,8 @@ class TrackerModels:
         hand = masks[ids.index(2), 0].cpu().numpy().astype(bool) if 2 in ids else None
         logits = out.object_score_logits.float().reshape(-1).cpu().numpy() if out.object_score_logits is not None else None
         logit = float(logits[ids.index(1)]) if logits is not None and 1 in ids else None
+        if hand is not None and logits is not None and float(logits[ids.index(2)]) <= self.tracker['presence_logit']:
+            hand = None
         self._prune(session, index)
         return obj, hand, logit
 
@@ -444,12 +474,14 @@ def run_tracker(job_dir, request, models):
             return {'depth': d['depth'], 'valid': d['valid'],
                     'timing_uncertainty_s': float(d['t_unc_ms']) / 1000 if 't_unc_ms' in d else 0.}
 
-    def detect_hands(rgb, target, colour_ratio):
-        """Gated hand detections: a 'hand' that is the target never becomes the occluder."""
+    def detect_hands(rgb, target, colour_ratio, depth):
+        """Gated hand detections: a 'hand' that is the target, or that does not stand in front of
+        its surroundings (e.g. a fold of an empty sheet), never becomes the occluder."""
         hand = np.zeros(rgb.shape[:2], bool)
         rejected = 0
         for candidate in models.hands(rgb):
-            if hand_is_target(candidate, target, colour_ratio, cfg):
+            if (hand_is_target(candidate, target, colour_ratio, cfg)
+                    or not hand_is_occluder(candidate, depth.get('depth'), depth.get('valid'), cfg)):
                 rejected += 1
             else:
                 hand |= candidate
@@ -486,7 +518,7 @@ def run_tracker(job_dir, request, models):
         ratio = None
         if base.any():
             ratio = (colour if colour is not None else ColourModel(rgb, base, cfg)).log_ratio(rgb)
-        hand, rejected = detect_hands(rgb, reference, ratio)
+        hand, rejected = detect_hands(rgb, reference, ratio, depth)
         if rejected:
             events.append({'event': 'hand_rejected_as_target', 'id': ids[i], 'count': rejected})
         marked = occluder_taps(rgb, prompts)
@@ -553,7 +585,7 @@ def run_tracker(job_dir, request, models):
                 events.append({'event': 'review_correction', 'id': fid, 'occluder': hand_prompt is not None,
                                'background_taps': len(background_taps)})
             elif abs(i - start_index) % cfg['hand_detect_every'] == 0:
-                hand_prompt, rejected = detect_hands(rgb, target, ratio)
+                hand_prompt, rejected = detect_hands(rgb, target, ratio, depth)
                 if rejected:
                     events.append({'event': 'hand_rejected_as_target', 'id': fid, 'count': rejected})
             if hand_prompt is not None and hand_prompt.any():
@@ -656,7 +688,9 @@ def run_tracker(job_dir, request, models):
     for frame in frames:
         name = f'f_{frame["id"]:06d}.jpg'
         shutil.copy2(root / 'hh/seg/thumbs' / name, stage / 'thumbs' / name)
-    needs_review = any(not reconstruction_usable(r) and not r.get('excluded') for r in rows_list)
+    # Frames where the target is confidently absent (out of view, lens covered) are simply
+    # unusable; only doubtful frames, or no usable frame at all, ask for a review.
+    needs_review = any(r['identity_status'] == 'uncertain' and not r.get('excluded') for r in rows_list)
     needs_review |= not any(reconstruction_usable(r) for r in rows_list)
     counts = dict(Counter(row['identity_status'] for row in rows_list))
     elapsed = time.perf_counter() - start
