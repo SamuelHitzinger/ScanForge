@@ -259,3 +259,23 @@ def test_missing_upright_evidence_still_exports_for_manual_orientation(tmp_path)
     ctx.job["orient_override"] = {"up_model": [0, 0, 1]}
     corrected = run_export(ctx)
     assert corrected["orientation"]["status"] == "ok"
+
+
+def test_thumbnail_shows_the_tracked_frame_with_the_largest_object(tmp_path):
+    """Not the first recorded frame, which can be a covered lens."""
+    from scanforge_server.handheld.export import _thumbnail
+    from scanforge_server.handheld.provenance import atomic_json
+    for fid, shade in ((0, 10), (1, 200), (2, 120)):
+        (tmp_path / "hh/track").mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (40, 20), (shade, shade, shade)).save(tmp_path / f"hh/track/f_{fid:06d}.jpg")
+    revision = tmp_path / "hh/masks/0123456789abcdef"
+    revision.mkdir(parents=True)
+    atomic_json(tmp_path / "hh/masks/current.json", {"revision": "0123456789abcdef"})
+    atomic_json(revision / "report.json", {"frames": [
+        {"id": 0, "identity_status": "lost", "label_counts": {"object": 0}},
+        {"id": 1, "identity_status": "tracking", "tracklet_id": "t1", "label_counts": {"object": 90}},
+        {"id": 2, "identity_status": "tracking", "tracklet_id": "t1", "label_counts": {"object": 30}}]})
+    atomic_json(tmp_path / "hh/frames.json", {"frames": [{"id": 1, "t": 0., "rotate_cw": 90}]})
+    _thumbnail(tmp_path, tmp_path / "thumb.jpg", None)
+    with Image.open(tmp_path / "thumb.jpg") as im:
+        assert im.size == (20, 40) and abs(im.getpixel((10, 20))[0] - 200) < 8

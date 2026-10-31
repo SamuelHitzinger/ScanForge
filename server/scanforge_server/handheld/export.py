@@ -97,7 +97,34 @@ def _transform(mesh, up, meters_per_unit):
     return T, units
 
 
+def _object_frame(root):
+    """The tracked frame where the target is largest, rotated upright like the review images;
+    None without a published mask revision. (The first recorded frame can be a covered lens.)"""
+    from .masks import read_json, reconstruction_usable, rotate_cw
+    from .provenance import mask_directory
+    masks = mask_directory(root)
+    report = read_json(masks / "report.json") if masks else None
+    rows = [r for r in (report or {}).get("frames", []) if reconstruction_usable(r)]
+    if not rows:
+        return None
+    best = max(rows, key=lambda r: r.get("label_counts", {}).get("object", 0))
+    path = root / f"hh/track/f_{int(best['id']):06d}.jpg"
+    if not path.exists():
+        return None
+    table = {f["id"]: f for f in (read_json(root / "hh/frames.json") or {}).get("frames", [])}
+    camera = (read_json(root / "hh/mask_request.json") or {}).get("camera_position", "back")
+    with Image.open(path) as source:
+        im = source.convert("RGB")
+    turn = rotate_cw(table.get(best["id"], {}), camera) if best["id"] in table else 0
+    return im.rotate(-turn, expand=True) if turn else im
+
+
 def _thumbnail(root, target, mesh):
+    im = _object_frame(root)
+    if im is not None:
+        im.thumbnail((512, 512))
+        im.save(target, "JPEG", quality=88)
+        return
     for folder in ("hh/seg/thumbs", "hh/review", "images"):
         for path in sorted((root / folder).glob("*")):
             if path.suffix.lower() in (".jpg", ".jpeg", ".png"):

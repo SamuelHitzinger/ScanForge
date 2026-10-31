@@ -209,8 +209,39 @@ frames fed (16 fps, masks from the tracker segmenter, docs/SEGMENTATION-TRACKER.
 - With `keyframe_min_rot=10, online_down_scale=2`: 162 keyframes, board-memory peak 11.8 of 16.3
   GB, BundleSDF stage 48 min, 1129/1141 frames tracked (12 single-frame FAILs), all 162 keyframes
   globally refined, textured GLB/OBJ/STL exported (~146 x 139 x 133 mm bounding box).
-- **The mesh is poor**: a lumpy shell in the right colours with holes and loose flaps; the hat
-  cone and head are not recognisable. Not yet diagnosed. Candidates: LiDAR depth at ~0.2 m (the
-  duck stands only 4-5 cm out of the sheet in the depth maps, i.e. heavily smoothed; the glossy
-  black hat is a hard LiDAR target), pose error, or the two settings above (untested in
-  isolation; not yet run on the synthetic verification cases).
+- **The mesh was poor**: a lumpy shell in the right colours with holes and loose flaps.
+
+### Diagnosis and fixes (2026-10-31, evening)
+
+Tools: depth of every frame moved into the object frame by its pose, compared with the mesh
+(`poses/registration_check.py`, now part of every route result).
+
+- **That run's global refinement was inconsistent.** Only 12 % of its refined keyframes lie
+  within 5 mm of its own mesh (median 29 mm; sheet phase 113 mm). Under the online tracking poses
+  each phase was self-consistent (sheet phase 2.5 mm between frames 40 apart) but whole phases
+  were registered 30 mm / 13 deg apart; the breaks coincide with the object cut by the image
+  border (frames 81-95, 1113-1149) and with putting the duck down / picking it up.
+- **Upstream bug (fixed):** `Utils.get_optimized_poses_in_real_world` anchors frame 0 by
+  RIGHT-multiplying the optimised camera poses by `offset`, while `mesh_to_real_world` moves the
+  mesh by `offset` from the LEFT. They agree only while offset ~ identity (upstream: "usually
+  it's identity"); otherwise the exported poses do not fit the mesh and even their relative
+  motion is wrong. `patch_route.py` now exports poses in the mesh gauge (inv(offset @ X @ F)),
+  the offset itself, upstream's pose and the pre-refinement pose; the runner maps provisional
+  tracking poses into the same gauge (T_CO @ inv(offset)). ScanForge's surface clipping and
+  orientation used these poses. Tested with a synthetic large offset.
+- **A rerun with identical settings** (`keyframe_min_rot` 10, `online_down_scale` 2; upstream is
+  not deterministic) had offset = identity and was consistent: 93 % of 169 keyframes within 5 mm
+  (median 1.9 mm; sheet 1.7, pick-up 2.4, in hand 1.9). Only the entry frames (81-107, the duck
+  cut by the border or tiny) are off (62 mm). Its mesh is a coherent duck body; the glossy black
+  hat stays sparse and fragmented (weak/missing LiDAR on it).
+- **Registration check in every result** (`diagnostics.registration`, stage report): fraction of
+  refined keyframes within 5 mm of the mesh; below 80 % the job warns that the model is likely
+  distorted (the delivered run would have warned: 12 %).
+- **Defaults:** `keyframe_min_rot` 10 and `online_down_scale` 2 are now the route defaults
+  (upstream's values do not fit 16 GB on a real hand-turned capture); not yet re-verified on the
+  synthetic quality cases.
+- **Options (default off):** `edge_cut_max_px` drops every frame whose object touches the border
+  (tested: 33 FAIL frames instead of 12, the gaps hurt tracking); `lead_min_area_fraction` starts
+  the video at the first whole view (only leading frames are dropped).
+- Export thumbnail: the tracked frame with the largest object (rotated upright), not the first
+  recorded frame (which was a covered lens).

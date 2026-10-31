@@ -40,10 +40,22 @@ ROUTE_DEFAULTS = {
     "refine_steps": 2000, "n_train_image": 500, "n_rand": None, "chunk": None, "netchunk": None,
     "texture": True, "tex_res": 512,
     # Online-phase GPU memory (None = upstream: a keyframe every 5 deg, online SDF at full scale).
-    # Memory grows with keyframes x pixels: set these for long hand-turned captures on 16 GB.
-    "keyframe_min_rot": None, "online_down_scale": None,
+    # Memory grows with keyframes x pixels. Upstream's values ran out of the 16 GB card on the first
+    # real capture (249 keyframes by frame 887); 10 deg / 2 fit it (162-169 keyframes, 11.8 GB peak)
+    # in three runs. Not yet re-verified on the synthetic quality cases (docs/BUNDLESDF-ROUTE.md).
+    "keyframe_min_rot": 10, "online_down_scale": 2,
+    # Omit frames whose object mask is cut by the image border (more than this many object
+    # pixels within EDGE_BAND_PX of an edge); None keeps them. A truncated view's mask edge is not
+    # the object's edge and its partial cloud registers confidently but wrongly.
+    "edge_cut_max_px": None,
+    # Start the video at the first frame that shows the whole object (not cut by the border, at
+    # least this fraction of the median object area): upstream fixes the object frame and its
+    # first model on frame 0. Leading frames only, so no gap opens inside the video.
+    "lead_min_area_fraction": None,
 }
-_NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_scale")
+EDGE_BAND_PX = 3
+_NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_scale", "edge_cut_max_px",
+             "lead_min_area_fraction")
 
 
 def route_config(cfg: dict | None = None) -> dict:
@@ -58,6 +70,36 @@ def _pixel_centre_scale(K, source, target):
     sx, sy = target[0] / source[0], target[1] / source[1]
     S = np.array([[sx, 0, (sx - 1) / 2], [0, sy, (sy - 1) / 2], [0, 0, 1]])
     return S @ np.asarray(K, float).reshape(3, 3)
+
+
+def _edge_pixels(mask):
+    """Object pixels within EDGE_BAND_PX of the image border."""
+    b = EDGE_BAND_PX
+    inner = mask[b:-b, b:-b].sum() if min(mask.shape) > 2 * b else 0
+    return int(mask.sum() - inner)
+
+
+def _lead_start(frames, statuses, masks, size, cfg):
+    """Id of the first usable frame whose object is not cut by the border and covers at least
+    ``lead_min_area_fraction`` of the median object area of usable frames (None: no such frame)."""
+    rows = []
+    for f in frames:
+        fid = int(f["id"])
+        if f.get("use", {}).get("track") is not True or not _usable(statuses.get(fid, {})):
+            continue
+        path = masks / f"labels_track/f_{fid:06d}.png"
+        if not path.exists():
+            continue
+        label = labels.load(path)
+        if label.shape[::-1] != tuple(size):
+            label = cv2.resize(label, size, interpolation=cv2.INTER_NEAREST_EXACT)
+        obj = label == labels.OBJECT
+        rows.append((fid, int(obj.sum()), _edge_pixels(obj)))
+    if not rows:
+        return None
+    floor = cfg["lead_min_area_fraction"] * float(np.median([r[1] for r in rows]))
+    limit = cfg["edge_cut_max_px"] if cfg["edge_cut_max_px"] is not None else 20
+    return next((fid for fid, area, edge in rows if area >= floor and edge <= limit), None)
 
 
 def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = None) -> dict:
@@ -114,6 +156,7 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
     for folder in ["rgb", "depth", "masks", "occluders", "unavailable"]:
         (seq / folder).mkdir(parents=True)
     excluded, used, times = {}, [], []
+    lead_start = _lead_start(frames, statuses, masks, size, cfg) if cfg["lead_min_area_fraction"] is not None else None
     for f in frames:
         fid = int(f["id"])
         if f.get("use", {}).get("track") is not True:
@@ -122,6 +165,9 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
         depth = root / f"hh/depth/f_{fid:06d}.npz"
         if not _usable(statuses.get(fid, {})):
             excluded[str(fid)] = "identity_not_tracking"
+            continue
+        if lead_start is not None and fid < lead_start:
+            excluded[str(fid)] = "before_first_whole_view"
             continue
         if f.get("depth") is None or not depth.exists():
             excluded[str(fid)] = "no_paired_depth"
@@ -139,6 +185,9 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
         mm = _depth_mm(depth, inference)
         if not np.any((label == labels.OBJECT) & (mm > 0)):
             excluded[str(fid)] = "no_valid_object_depth"
+            continue
+        if cfg["edge_cut_max_px"] is not None and _edge_pixels(label == labels.OBJECT) > cfg["edge_cut_max_px"]:
+            excluded[str(fid)] = "object_cut_by_image_border"
             continue
         if used and fid <= used[-1]:
             raise ValueError("frame ids must increase with time: upstream orders the video by file name")
@@ -292,6 +341,8 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
     support = surface_support.clip_unsupported(dest / obj.name, dest / supported_name, sequence, refined_poses,
                                                manifest["intrinsics"]["K"])
     support["unclipped"] = f"geometry/{obj.name}"
+    from .registration_check import registration_consistency
+    registration = registration_consistency(dest / obj.name, sequence, refined_poses, manifest["intrinsics"]["K"])
     geometry_file = f"geometry/{supported_name}" if support["status"] == "applied" else f"geometry/{obj.name}"
     n_input = len(known)
     coverage = {"input_frames": n_input, "refined_keyframes": refined, "tracked_frames": tracked_ok,
@@ -307,7 +358,7 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
                                   "track_intrinsics": manifest.get("track_intrinsics"),
                                   "texture_files": [f"geometry/{n}" for n in texture],
                                   "coverage": coverage, "stream": manifest.get("stream", {}), "failed_frames": failed,
-                                  "surface_support": support,
+                                  "surface_support": support, "registration": registration,
                                   "settings": nc.get("settings", {}), "deviations": native.get("deviations", []),
                                   "note": "Depth-derived metre gauge (device depth); not E3-calibrated.",
                                   "transitions": {"events": events, "verified_connections": [], "splits": []}})

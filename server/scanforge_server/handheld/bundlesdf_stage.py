@@ -42,7 +42,8 @@ def summary(result) -> dict:
     return {"revision": result.revision, "coverage": d["coverage"], "stream": d["stream"],
             "failed_frames": d["failed_frames"][:50], "settings": d["settings"], "vertices": comp.points,
             "surface_support": {k: (d.get("surface_support") or {}).get(k)
-                                for k in ("status", "removed_area_fraction", "removed_face_fraction")}}
+                                for k in ("status", "removed_area_fraction", "removed_face_fraction")},
+            "registration": {k: v for k, v in (d.get("registration") or {}).items() if k != "per_frame_mm"}}
 
 
 def warnings_for(result) -> list[str]:
@@ -59,6 +60,12 @@ def warnings_for(result) -> list[str]:
     if support.get("status") == "insufficient_support":
         out.append(f"Only {1 - support['removed_area_fraction']:.0%} of the BundleSDF surface is supported by "
                    "observed object depth; the unclipped mesh is used. Check the result for guessed surface.")
+    registration = d.get("registration") or {}
+    if registration.get("status") == "inconsistent":
+        out.append(f"BundleSDF's poses disagree with its own surface: only {registration['agreeing_fraction']:.0%} "
+                   f"of checked keyframes lie within {registration['agree_mm']:g} mm of it (longest disagreeing "
+                   f"span: frames {registration['longest_disagreeing_span']}). Parts of the recording were registered "
+                   "inconsistently, so the model is likely distorted.")
     if (stream.get("longest_gap_s") or 0) > .5:
         out.append(f"The RGB-D video has a {stream['longest_gap_s']:.1f} s gap; tracking may not bridge it.")
     return out

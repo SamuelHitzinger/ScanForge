@@ -173,7 +173,11 @@ def route_frames(dest, frame_ids, reasons):
     import numpy as np
     track = json.loads((dest / "scanforge_track.json").read_text())
     failed = set(track["failed"])
-    refined = {f["name"]: f["T_CO"] for f in json.loads((dest / "scanforge_refined.json").read_text())["frames"]}
+    native = json.loads((dest / "scanforge_refined.json").read_text())
+    refined = {f["name"]: f["T_CO"] for f in native["frames"]}
+    # Tracking poses are in the pre-refinement gauge; the mesh and refined poses were moved by the
+    # anchor offset (patch_route.py). Older exports carry no offset and stay as they were.
+    offset_inv = np.linalg.inv(np.asarray(native["offset"], float).reshape(4, 4)) if "offset" in native else None
     frames = []
     for fid in frame_ids:
         name = f"f_{fid:06d}"
@@ -183,11 +187,15 @@ def route_frames(dest, frame_ids, reasons):
             frames.append({"id": fid, "valid": True, "T_CO": refined[name]})
         else:
             path = dest / "ob_in_cam" / f"{name}.txt"
-            pose = np.loadtxt(path).reshape(-1).tolist() if path.is_file() else None
+            pose = None
+            if path.is_file():
+                T = np.loadtxt(path).reshape(4, 4)
+                pose = (T @ offset_inv if offset_inv is not None else T).reshape(-1).tolist()
             frames.append({"id": fid, "valid": False, "tracking_T_CO": pose,
                            "reason": "not_a_globally_refined_keyframe"})
     first = track["frames"][0] if track["frames"] else None
-    return frames, {"processed": len(track["frames"]), "first_frame_failed": first in failed}
+    extra = {"refinement_offset": native["offset"]} if "offset" in native else {}
+    return frames, {"processed": len(track["frames"]), "first_frame_failed": first in failed, **extra}
 
 
 # Upstream's out_folder is also its debug tree. debug_level 2 must stay (global refinement reuses

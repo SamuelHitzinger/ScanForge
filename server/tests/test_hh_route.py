@@ -827,3 +827,72 @@ def test_textured_export_declares_its_own_provenance():
     assert {"orient.json", "poses", "hh/seg/thumbs", "hh/review", "images"} <= set(spec["inputs"])
     assert spec["outputs"] == ["output"]
     assert not hasattr(export._support_report, "__provenance__")
+
+
+def test_refined_poses_are_exported_in_the_mesh_gauge_even_with_a_large_anchor_offset(tmp_path):
+    """Upstream right-multiplies poses by the frame-0 anchor offset but moves the mesh from the
+    left; the exported pose must map MESH points to what the camera saw."""
+    from scipy.spatial.transform import Rotation
+    patch = script("patch_route")
+    fragment = next(after for _, before, after in patch.PATCHES if "scanforge_refined.json" in before)
+    rng = np.random.default_rng(3)
+    def rigid(scale):
+        T = np.eye(4)
+        T[:3, :3] = Rotation.from_rotvec(rng.normal(size=3) * scale).as_matrix()
+        T[:3, 3] = rng.normal(size=3) * .1
+        return T
+    F = np.diag([1., -1., -1., 1.])                          # glcam_in_cvcam
+    X = [rigid(1.) for _ in range(3)]                         # optimised gl cam_in_ob (pre-anchor)
+    original = [rigid(1.) for _ in range(3)]                  # tracking gl cam_in_ob
+    O = np.linalg.inv(X[0]) @ original[0]                     # upstream's anchor offset (large here)
+    scope = dict(np=np, glcam_in_cvcam=F, offset=O, frame_ids=["f_000000", "f_000001", "f_000002"],
+                 optimized_cvcam_in_obs=[x @ O @ F for x in X], cam_in_obs=[o @ F for o in original],
+                 self=SimpleNamespace(debug_dir=str(tmp_path)))
+    exec(textwrap.dedent(fragment), scope)
+    out = json.loads((tmp_path / "scanforge_refined.json").read_text())
+    assert out["gauge"] == "mesh" and np.allclose(np.reshape(out["offset"], (4, 4)), O)
+    w = np.r_[rng.normal(size=3) * .05, 1.]                  # a surface point before mesh_to_real_world
+    mesh_point = O @ w                                        # mesh_to_real_world applies the offset
+    for frame, x in zip(out["frames"], X):
+        seen = F @ np.linalg.inv(x) @ w                       # what that camera observed (OpenCV frame)
+        assert np.allclose(np.reshape(frame["T_CO"], (4, 4)) @ mesh_point, seen)
+        assert not np.allclose(np.reshape(frame["upstream_T_CO"], (4, 4)) @ mesh_point, seen)
+
+
+def test_tracking_poses_are_moved_into_the_mesh_gauge(monkeypatch, tmp_path):
+    r = runner(monkeypatch)
+    O = np.eye(4)
+    O[:3, 3] = [.01, .02, .03]
+    T = np.eye(4)
+    T[:3, 3] = [0, 0, .4]
+    (tmp_path / "ob_in_cam").mkdir()
+    np.savetxt(tmp_path / "ob_in_cam/f_000001.txt", T)
+    (tmp_path / "scanforge_track.json").write_text(json.dumps({"frames": ["f_000000", "f_000001"], "failed": []}))
+    (tmp_path / "scanforge_refined.json").write_text(json.dumps({"offset": O.ravel().tolist(), "frames": [
+        {"name": "f_000000", "T_CO": np.eye(4).ravel().tolist()}]}))
+    frames, info = r.route_frames(tmp_path, [0, 1], {})
+    assert np.allclose(np.reshape(frames[1]["tracking_T_CO"], (4, 4)), T @ np.linalg.inv(O))
+    assert info["refinement_offset"] == O.ravel().tolist()
+
+
+def test_video_starts_at_the_first_whole_view(tmp_path):
+    """Leading frames whose object is cut by the border or small are left out; later ones stay."""
+    from scanforge_server.handheld import labels
+    from scanforge_server.handheld.poses.bundlesdf_route import _lead_start, route_config
+    masks = tmp_path / "masks"
+    (masks / "labels_track").mkdir(parents=True)
+    def frame(fid, box):
+        lab = np.zeros((60, 80), np.uint8)
+        y0, y1, x0, x1 = box
+        lab[y0:y1, x0:x1] = labels.OBJECT
+        labels.save(masks / f"labels_track/f_{fid:06d}.png", lab)
+    frame(0, (40, 60, 30, 50))       # cut by the bottom border
+    frame(1, (20, 26, 30, 36))       # whole but tiny
+    frame(2, (15, 40, 25, 50))       # first whole view
+    frame(3, (0, 20, 30, 50))        # later border cut: not a lead frame
+    frame(4, (15, 40, 25, 50))
+    frames = [{"id": i, "t": i, "use": {"track": True}} for i in range(5)]
+    statuses = {i: {"id": i, "identity_status": "tracking", "tracklet_id": "t0"} for i in range(5)}
+    assert _lead_start(frames, statuses, masks, (80, 60), route_config({"lead_min_area_fraction": .7})) == 2
+    statuses[2]["identity_status"] = "uncertain"
+    assert _lead_start(frames, statuses, masks, (80, 60), route_config({"lead_min_area_fraction": .7})) == 4
