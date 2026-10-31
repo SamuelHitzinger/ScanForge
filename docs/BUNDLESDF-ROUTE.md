@@ -245,8 +245,13 @@ Tools: depth of every frame moved into the object frame by its pose, compared wi
   refined keyframes within 5 mm of the mesh; below 80 % the job warns that the model is likely
   distorted (the delivered run would have warned: 12 %).
 - **Defaults:** `keyframe_min_rot` 10 and `online_down_scale` 2 are now the route defaults
-  (upstream's values do not fit 16 GB on a real hand-turned capture); not yet re-verified on the
-  synthetic quality cases.
+  (upstream's values do not fit 16 GB on a real hand-turned capture). Synthetic re-verification
+  (`verify_route.py`, %TEMP%/scanforge-route-verify4 vs verify3, same inputs): product mesh median
+  scene3 0.36 -> 0.38 mm, fastturn 2.92 -> 2.91, mem300 3.05 -> 3.03, mem900 2.92 -> 3.01 mm;
+  coverage unchanged; refined rotation median +0.00-0.05 deg (mem900 0.365 -> 0.403), translation
+  unchanged; about half the keyframes; tracking memory over baseline 12.7 -> 6.8 GB (mem900);
+  BundleSDF stage 35-40 % faster (mem900 1622 -> 1026 s). The registration check rates all four
+  synthetic results consistent (100 % of keyframes, median 0.5 mm): no retry triggered.
 - **Retry:** `attempts` (default 2): an inconsistent result is rerun once and the most
   consistent attempt is kept; the job says how many attempts ran and their consistency.
 - **Capture advice from this data:** keep the object fully in frame, keep it in the hand for the
