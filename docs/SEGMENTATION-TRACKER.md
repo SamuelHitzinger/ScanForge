@@ -72,7 +72,7 @@ contact band and the 8 px "no hand in frame" uncertain band for every method.
 |---|---|---|---|---|---|
 | Identity driver, seed only (= the user's first run, same counts) | 0.234 | 10/40 | 0 | 271 | 1.68 (original job) |
 | Identity driver + the user's 27 review taps | 0.601 | 25/40 | 0 | 745 | ~1.0 (wall) |
-| **Tracker driver, seed only** | **0.924** | **39/40** | **0** | **1141** | **0.21-0.26** (median 0.17-0.22, p95 0.35-0.45)** |
+| **Tracker driver, seed only** | **0.924** | **39/40** | **0** | **1141** | **0.21-0.26** (median 0.17-0.22, p95 0.35-0.45) † |
 | Tracker driver + the same 27 taps | 0.931 | 39/40 | 0 | 1141 | 0.29 (CPU shared) |
 
 Candidate study (`bench.py`, raw masks, seed mask from the old seed, no labels bands):
@@ -126,7 +126,7 @@ Limits: one capture, one object, one scene; 40 GT frames rank designs but cannot
 rare identity-switch safety. A cluttered scene with a same-coloured distractor is the
 obvious next test; the colour guard is weakest there.
 
-\*\* 0.205 s/frame with the machine otherwise idle (before the review fixes below); 0.257 after
+† 0.205 s/frame with the machine otherwise idle (before the review fixes below); 0.257 after
 them, measured while the test suite ran on the CPU.
 
 Review fixes after Sol's code review of 942ef62 (re-measured above): colour smoothing in
