@@ -18,7 +18,8 @@ import numpy as np
 
 from ...pipeline.tools import ToolError, colmap_cmd, run
 from .. import adapter, labels, transitions
-from ..provenance import atomic_json, code_version, sha256
+from .. import provenance
+from ..provenance import atomic_json, sha256
 from . import contract
 
 CONFIG = {'version': 'colmap-masked-2', 'erode_px': 2., 'max_num_features': 16384,
@@ -412,7 +413,7 @@ def run_colmap(job_dir, labels_dir, *, pass_number=1, config=None, report_path=N
     if fingerprint != {p.relative_to(job).as_posix(): sha256(p) for p in source_paths}:
         raise ToolError('Pose inputs changed during COLMAP; retry with a stable mask revision')
     path = contract.write_revision(result, job / 'poses', input_fingerprint=fingerprint,
-                                   model_revisions={'colmap': version}, code_version=code_version(), artifacts=artifacts)
+                                   model_revisions={'colmap': version}, code_version=provenance.stage_code_version([__name__]), artifacts=artifacts)
     if not result.components or max(c.frames for c in result.components) < 2:
         raise ToolError("Couldn't place enough frames of the object. Keep textured parts visible across views and grip changes. "
                         f'Diagnostics: {path.parent / "database_stats.json"}')

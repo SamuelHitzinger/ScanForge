@@ -405,7 +405,9 @@ def _pose_floors(first, second, selection):
 @tracked(inputs=['hh/frames.json', 'hh/camera.json', 'hh/depth', 'hh/track', 'hh/spaces.json',
                  'hh/mask_request.json', 'stages/poses.json'],
          outputs=['hh/geomcheck/report.json', 'hh/geomcheck/cycle.json'], config=_stage_config,
-         model_revisions={'geomcheck': 'weighted-tsdf-v1'})
+         model_revisions={'geomcheck': 'weighted-tsdf-v1'},
+         # Pass 2 reruns the pose runner, which imports BundleSDF by name.
+         code={'modules': ['scanforge_server.handheld.poses.bundlesdf']})
 def st_identity(ctx):
     """Called by the identity stage; dependencies on masks/runner are lazy."""
     from .poses import contract
@@ -516,11 +518,11 @@ def st_identity(ctx):
                     stream.write(json.dumps(event) + '\n')
             from .masks import regenerate_review_assets
             regenerate_review_assets(root, staging, report['frames'])
-            from .provenance import publish_masks, code_version, sha256, revision_id
+            from .provenance import publish_masks, sha256, revision_id, stage_fingerprint
             fingerprint = ctx.provenance.fingerprint if hasattr(ctx, 'provenance') else {
                 'inputs': {p.relative_to(root).as_posix(): sha256(p)
                            for folder in inputs for p in (root / folder).rglob('*') if p.is_file()},
-                'config': cfg, 'model_revisions': {'geomcheck': 'weighted-tsdf-v1'}, 'code_version': code_version()}
+                'config': cfg, 'model_revisions': {'geomcheck': 'weighted-tsdf-v1'}, 'code_version': stage_fingerprint(st_identity)}
             expected = revision_id(fingerprint, {p.relative_to(staging).as_posix(): sha256(p)
                                                  for p in staging.rglob('*') if p.is_file()})
             # Journal BEFORE the atomic publication changes current.json, so a crash

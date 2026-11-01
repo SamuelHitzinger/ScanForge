@@ -452,10 +452,9 @@ def _publish(job, out, sources, config, artifacts):
         c.revision = None
     from . import foundationpose
     import open3d as o3d
-    digest = hashlib.sha256(canonical_json({'server': provenance.code_version(),
+    digest = hashlib.sha256(canonical_json({'server': provenance.stage_code_version([__name__]),
         'scripts': {p.relative_to(foundationpose.SCRIPTS).as_posix(): sha256(p)
-                    for p in sorted(foundationpose.SCRIPTS.rglob('*')) if p.is_file()
-                    and (p.suffix in ('.py', '.patch', '.ps1', '.sh') or p.name in ('Dockerfile', '.dockerignore'))}}).encode()).hexdigest()
+                    for p in provenance.script_files(foundationpose.SCRIPTS)}}).encode()).hexdigest()
     # Preserve all existing revisions, including the original joined input.
     keep = 1 + len(list((job/'poses/joined').glob('*/poses.json')))
     write_revision(out, job/'poses', input_fingerprint=sources,

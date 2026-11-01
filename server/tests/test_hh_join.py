@@ -218,10 +218,10 @@ def test_join_revision_changes_with_implementation_dependencies(tmp_path, monkey
     scripts = tmp_path / 'scripts'
     shutil.copytree(foundationpose.SCRIPTS, scripts)
     monkeypatch.setattr(foundationpose, 'SCRIPTS', scripts)
-    monkeypatch.setattr(provenance, 'code_version', lambda: 'source-before')
+    monkeypatch.setattr(provenance, 'stage_code_version', lambda *a, **k: 'source-before')
     first = join._publish(tmp_path, copy.deepcopy(result), [source], {}, artifacts)
     if dependency == 'shared_source':
-        monkeypatch.setattr(provenance, 'code_version', lambda: 'source-after')
+        monkeypatch.setattr(provenance, 'stage_code_version', lambda *a, **k: 'source-after')
     else:
         with (scripts / 'Dockerfile').open('a') as f:
             f.write('\n# build implementation changed\n')

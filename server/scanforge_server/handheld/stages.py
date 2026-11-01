@@ -166,7 +166,7 @@ def clear_frame_overrides(store, job_id: str, stage: str) -> None:
     if names.index(stage) <= names.index(pose_stage(job)):
         # A changed producer invalidates its pending candidate as well. Restore
         # the original manual intent so a new run must remap it or ask again.
-        from .poses import contract
+        from .poses import contract  # provenance: not stage code (runner bookkeeping)
         poses = store.dir(job_id) / "poses"
         pending = read_json(poses / "selection_required.json")
         if isinstance(pending, dict):

@@ -40,8 +40,8 @@ class Settings:
     hh_clock_bound_ms: float = 2.0
     # Reconstruction route of NEW handheld jobs: "bundlesdf" (docs/BUNDLESDF-ROUTE.md) or
     # "classic". Stored jobs keep theirs; a job without hh_route is classic. Route settings
-    # are deliberately not hh_-prefixed: ingest's provenance hashes every hh_* setting, so a
-    # new hh_ name would invalidate the ingest of every stored job.
+    # are not hh_-prefixed (historically ingest hashed every hh_* setting; it now hashes only
+    # ingest.SETTINGS, the ones it reads).
     handheld_route: str = os.environ.get("SCANFORGE_HH_ROUTE", "bundlesdf")
     # Mask segmenter of NEW handheld jobs: "tracker" (docs/SEGMENTATION-TRACKER.md) or
     # "identity". Stored jobs keep theirs; a job without the field uses "identity".

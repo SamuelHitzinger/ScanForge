@@ -254,7 +254,9 @@ def stage_config(ctx):
 @tracked(inputs=['hh/frames.json', 'hh/camera.json', 'hh/spaces.json', 'hh/track', 'hh/depth',
                  'images', 'hh/review_clicks.json', 'bundle'],
          outputs=['hh/review/index.json', 'hh/review', 'hh/seg/thumbs'],
-         config=stage_config, model_revisions=MODEL_REVISIONS)
+         config=stage_config, model_revisions=MODEL_REVISIONS,
+         # The segmenters run in a `python -m` subprocess (ctx.python_stage below).
+         code={'modules': ['scanforge_server.handheld.segment_video', 'scanforge_server.handheld.track_video']})
 def st_masks(ctx):
     root = Path(ctx.job_dir)
     review = read_json(root / 'hh/review_clicks.json', {})

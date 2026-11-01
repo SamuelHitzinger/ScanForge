@@ -390,9 +390,8 @@ def _triangulated_geometry(result, source, destination):
 
 
 def _code_hash():
-    return config_hash({'server': provenance.code_version(),
-        'scripts': {p.relative_to(SCRIPTS).as_posix(): sha256(p) for p in sorted(SCRIPTS.rglob('*')) if p.is_file()
-                    and (p.suffix in ('.py', '.patch', '.ps1', '.sh') or p.name in ('Dockerfile', '.dockerignore'))}})
+    return config_hash({'server': provenance.stage_code_version([__name__]),
+        'scripts': {p.relative_to(SCRIPTS).as_posix(): sha256(p) for p in provenance.script_files(SCRIPTS)}})
 
 
 def run_feedforward(job_dir, backend='mapanything', cfg=None, *, force=False):

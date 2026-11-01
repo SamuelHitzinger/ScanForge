@@ -85,7 +85,8 @@ def texture(ctx, mvs, surface, output='scene_textured.obj', *, strip_empty=True)
     return remove_empty_texture_faces(mvs / output) if strip_empty else 0
 
 
-@tracked(inputs=('dense',), outputs=('mesh.json', 'mvs'), model_revisions=tool_revisions)
+@tracked(inputs=('dense',), outputs=('mesh.json', 'mvs'), model_revisions=tool_revisions,
+         config=lambda ctx: {'hh_dense_threads': ctx.job.get('hh_dense_threads', 8)})
 def st_mesh(ctx):
     start = time.monotonic()
     root = Path(ctx.job_dir)

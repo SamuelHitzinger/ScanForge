@@ -30,8 +30,15 @@ def _route(ctx):
     return route(ctx.job)
 
 
+# The settings ingest (and adapter, its frame selection) reads. Only these enter its
+# fingerprint, so a new hh_ setting of a later stage does not rerun ingest; a test audits it.
+SETTINGS = ('hh_max_track_frames', 'hh_track_hard_cap', 'hh_max_track_gap_s', 'hh_track_side',
+            'hh_max_pose_frames', 'hh_max_side', 'hh_max_dense_frames', 'hh_max_decoded_bytes',
+            'hh_clock_bound_ms')
+
+
 def _config(ctx):
-    config = {k: v for k, v in vars(settings).items() if k.startswith('hh_')}
+    config = {k: getattr(settings, k) for k in SETTINGS}
     if _route(ctx) == 'bundlesdf':
         # Classic jobs keep their stored fingerprint: route keys appear only for the route.
         config.update(hh_route='bundlesdf', bundlesdf_min_fps=settings.bundlesdf_min_fps)

@@ -272,11 +272,18 @@ def convert_output(manifest: dict, output_dir: Path, cfg: dict) -> PoseResult:
     return result
 
 
-def _code_hash():
+# The BundleSDF implementation: both adapters' import closures plus the container scripts.
+CODE_ROOTS = ('scanforge_server.handheld.poses.bundlesdf', 'scanforge_server.handheld.poses.bundlesdf_route')
+
+
+def implementation_files():
     # Evidence snapshots (probe/metrics JSON) are not implementation inputs.
-    return config_hash({'server': provenance.code_version(),
-        'scripts': {p.relative_to(SCRIPTS).as_posix(): sha256(p) for p in sorted(SCRIPTS.rglob('*'))
-                    if p.is_file() and (p.suffix in ('.py', '.patch', '.ps1', '.sh') or p.name in ('Dockerfile', '.dockerignore'))}})
+    return provenance.script_files(SCRIPTS)
+
+
+def _code_hash():
+    return config_hash({'server': provenance.stage_code_version(CODE_ROOTS),
+        'scripts': {p.relative_to(SCRIPTS).as_posix(): sha256(p) for p in implementation_files()}})
 
 
 def publish_result(job_dir, manifest, output_dir, result):

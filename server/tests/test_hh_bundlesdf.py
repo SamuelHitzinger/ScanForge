@@ -215,11 +215,11 @@ def test_bundlesdf_revision_changes_with_implementation_dependencies(tmp_path, m
     scripts = tmp_path / 'scripts'
     shutil.copytree(b.SCRIPTS, scripts)
     monkeypatch.setattr(b, 'SCRIPTS', scripts)
-    monkeypatch.setattr(provenance, 'code_version', lambda: 'source-before')
+    monkeypatch.setattr(provenance, 'stage_code_version', lambda *a, **k: 'source-before')
     first = b.convert_output(manifest, out, {})
     b.publish_result(root, manifest, out, first)
     if dependency == 'shared_source':
-        monkeypatch.setattr(provenance, 'code_version', lambda: 'source-after')
+        monkeypatch.setattr(provenance, 'stage_code_version', lambda *a, **k: 'source-after')
     else:
         # A nested helper is implementation too, not just the top-level runner.
         (scripts / 'helpers').mkdir()

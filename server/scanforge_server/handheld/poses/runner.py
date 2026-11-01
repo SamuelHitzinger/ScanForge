@@ -235,7 +235,9 @@ def _models(ctx):
     return models
 
 
-@tracked(inputs=_inputs, config=_config, model_revisions=_models)
+# BundleSDF is imported by name (importlib) so a missing backend is reported, not fatal.
+@tracked(inputs=_inputs, config=_config, model_revisions=_models,
+         code={'modules': ['scanforge_server.handheld.poses.bundlesdf']})
 def st_poses(ctx):
     """Worker entry point; also supports direct stage calls in E1/tests."""
     own = not hasattr(ctx, 'provenance') or ctx.provenance.name != 'poses'

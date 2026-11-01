@@ -25,9 +25,21 @@ into a revision, replaces current.json atomically and declares the immutable out
 Consumers use mask_directory/current_mask_revision. The standalone publish_masks(job_dir,
 staging_dir, fingerprint) helper is available to non-runner callers.
 The runner also publishes the legacy hh/seg + hh/labels layout for existing builders.
+
+Code fingerprints are per stage (docs/PIPELINE-ROBUSTNESS-PLAN.md §3.1, revision 5): the digest
+of the static import closure (code_closure) of the stage function's module plus the modules and
+files it declares with ``tracked(code={"modules": [...], "files": [...]})``. Declare what static
+imports cannot see: ``python -m`` / ``ctx.python_stage`` / ``importlib.import_module`` targets and
+files outside the package (container scripts). An import marked ``# provenance: not stage code``
+is runner bookkeeping and is not followed. A BundleSDF fix therefore no longer reruns ingest or
+masks. Stage records written before this switch carry the old whole-package digest, so every
+stored job reruns each stage once on its next start.
+``python -m scanforge_server.handheld.provenance stale <job_dir>`` lists the stage records whose
+code changed, i.e. what a restart would rerun for that reason.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -68,17 +80,144 @@ def _read(path):
 
 
 def code_version() -> str:
-    """Source digest, including uncommitted edits; no git process or mutable version label."""
+    """Whole-package source digest (legacy: experiment gates). Stages use stage_code_version."""
     root = Path(__file__).resolve().parents[1]
     return hashlib.sha256(_canonical({p.relative_to(root).as_posix(): sha256(p)
                                      for p in sorted(root.rglob("*.py"))})).hexdigest()
 
 
-def tracked(*, inputs=(), outputs=(), config=None, model_revisions=None, code_version=None):
-    """Declare dependencies without wrapping the function or changing its Context API."""
+PACKAGE = "scanforge_server"
+PACKAGE_DIR = Path(__file__).resolve().parents[1]
+SKIP_IMPORT = "provenance: not stage code"
+# Implementation files of container backends (scripts/bundlesdf etc.); evidence JSON is not code.
+SCRIPT_SUFFIXES = (".py", ".patch", ".ps1", ".sh")
+SCRIPT_NAMES = ("Dockerfile", ".dockerignore")
+_file_cache: dict = {}
+_import_cache: dict = {}
+
+
+def _stamp(path: Path):
+    st = path.stat()
+    return str(path), st.st_mtime_ns, st.st_size
+
+
+def _file_digest(path: Path) -> str:
+    """sha256 of a file, cached per process while its mtime and size are unchanged."""
+    key = _stamp(path)
+    if key not in _file_cache:
+        _file_cache[key] = sha256(path)
+    return _file_cache[key]
+
+
+def module_file(name: str) -> Path | None:
+    """The source file of a dotted module name inside the package, or None."""
+    parts = name.split(".")
+    if parts[0] != PACKAGE:
+        return None
+    base = PACKAGE_DIR.joinpath(*parts[1:])
+    for path in ([base.with_suffix(".py")] if len(parts) > 1 else []) + [base / "__init__.py"]:
+        if path.is_file():
+            return path
+    return None
+
+
+def _imports(name: str, path: Path) -> frozenset[str]:
+    """Dotted names every import statement of a module refers to (lazy, in-function ones too)."""
+    key = _stamp(path)
+    if key not in _import_cache:
+        source = path.read_text(encoding="utf-8")
+        lines = source.splitlines()
+        package = name if path.name == "__init__.py" else name.rpartition(".")[0]
+        found = set()
+        for node in ast.walk(ast.parse(source, str(path))):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            if any(SKIP_IMPORT in line for line in lines[node.lineno - 1:node.end_lineno]):
+                continue
+            if isinstance(node, ast.Import):
+                found.update(alias.name for alias in node.names)
+                continue
+            if node.level:
+                parts = package.split(".")
+                base = ".".join(parts[:len(parts) - node.level + 1])
+                module = f"{base}.{node.module}" if node.module else base
+            else:
+                module = node.module
+            found.add(module)
+            # "from pkg import name" imports the submodule pkg.name when one exists.
+            found.update(f"{module}.{alias.name}" for alias in node.names if alias.name != "*")
+        _import_cache[key] = frozenset(found)
+    return _import_cache[key]
+
+
+def code_closure(roots) -> list[Path]:
+    """Static import closure of root modules (dotted names), restricted to package files.
+
+    Every Import/ImportFrom anywhere in a module counts, relative imports are resolved, each
+    parent package's __init__.py is included and ``from pkg import name`` follows a submodule
+    `name`. Names that are not package modules (stdlib, third party, functions) are ignored.
+    """
+    seen, files, queue = set(), set(), list(roots)
+    while queue:
+        name = queue.pop()
+        if name in seen or not (name == PACKAGE or name.startswith(PACKAGE + ".")):
+            continue
+        seen.add(name)
+        parts = name.split(".")
+        # Importing a.b.c executes a/__init__.py and a/b/__init__.py first.
+        queue.extend(".".join(parts[:i]) for i in range(1, len(parts)))
+        path = module_file(name)
+        if path is not None:
+            files.add(path)
+            queue.extend(_imports(name, path))
+    return sorted(files)
+
+
+def script_files(directory: Path) -> list[Path]:
+    """Implementation files of a container script directory; evidence snapshots are excluded."""
+    return [p for p in sorted(Path(directory).rglob("*"))
+            if p.is_file() and (p.suffix in SCRIPT_SUFFIXES or p.name in SCRIPT_NAMES)]
+
+
+def _code_key(path: Path) -> str:
+    path, server = Path(path).resolve(), PACKAGE_DIR.parent
+    return path.relative_to(server).as_posix() if path.is_relative_to(server) else path.as_posix()
+
+
+def stage_code_version(roots, extra_files=()) -> str:
+    """sha256 over canonical {server-relative path: sha256} of code_closure(roots) + extra files."""
+    files = [*code_closure(roots), *map(Path, extra_files)]
+    return hashlib.sha256(_canonical({_code_key(p): _file_digest(p) for p in files})).hexdigest()
+
+
+# Review gates (fn=None: jobs.Worker and app.py build their records) run the stage table's code.
+GATE_ROOTS = ("scanforge_server.handheld.stages",)
+
+
+def code_roots(fn) -> tuple[list[str], list[Path]]:
+    """(root modules, extra files) the code fingerprint of a stage function covers."""
+    if fn is None:
+        return list(GATE_ROOTS), []
+    code = getattr(fn, "__provenance__", {}).get("code") or {}
+    files = code.get("files", ())
+    files = files() if callable(files) else files
+    return [fn.__module__, *code.get("modules", ())], [Path(p) for p in files]
+
+
+def stage_fingerprint(fn) -> str:
+    """Default code_version of a stage function; None is a review gate."""
+    return stage_code_version(*code_roots(fn))
+
+
+def tracked(*, inputs=(), outputs=(), config=None, model_revisions=None, code_version=None, code=None):
+    """Declare dependencies without wrapping the function or changing its Context API.
+
+    code = {"modules": [dotted names], "files": [paths] or a no-argument callable}: what the stage
+    runs without a static import (``python -m`` / importlib modules, external scripts).
+    """
     def decorate(fn):
         fn.__provenance__ = dict(inputs=inputs, outputs=outputs, config=config,
-                                 model_revisions=model_revisions, code_version=code_version)
+                                 model_revisions=model_revisions, code_version=code_version, code=code)
         return fn
     return decorate
 
@@ -180,7 +319,7 @@ class StageProvenance:
             "inputs": _paths(self.root, self.inputs),
             "config": value("config", _config(ctx.job, name)),
             "model_revisions": value("model_revisions", ctx.job.get("model_revisions", {})),
-            "code_version": value("code_version", lambda ctx: code_version()),
+            "code_version": value("code_version", lambda ctx: stage_fingerprint(fn)),
         }))
         ctx.provenance = self
 
@@ -201,7 +340,7 @@ class StageProvenance:
                 if directory is None or not directory.is_dir():
                     return False
             if self.name == "poses" and any(p.startswith("poses/") for p in old["outputs"]):
-                from .poses import contract
+                from .poses import contract  # provenance: not stage code
                 try:
                     pending = contract.read_selection_required(self.root / "poses")
                     if pending:
@@ -313,3 +452,51 @@ def publish_masks(job_dir: Path, source: Path, provenance: dict, *, labels: Path
     finally:
         if staging.exists():
             shutil.rmtree(staging)
+
+
+def stale(job_dir: Path) -> list[tuple[str, bool | None]]:
+    """(stage, code current?) per stage record; None when the stage has no function here.
+
+    Only the code fingerprint is compared: inputs, config and model revisions are checked by
+    the worker as usual. No job store is needed; the route comes from job.json when present.
+    """
+    from . import stages
+    job_dir = Path(job_dir)
+    job = _read(job_dir / "job.json")
+    funcs = stages.stage_funcs(job if isinstance(job, dict) else None)
+    result = []
+    for path in sorted((job_dir / "stages").glob("*.json")):
+        record, name = _read(path), path.stem
+        if name in stages.REVIEW_GATES:
+            current = stage_fingerprint(None)
+        elif name in funcs or name in stages.BUNDLESDF_FUNCS:
+            fn = stages.resolve(name, job if name in funcs else {"hh_route": stages.BUNDLESDF})
+            spec = getattr(fn, "__provenance__", {})
+            current = None if spec.get("code_version") is not None else stage_fingerprint(fn)
+        else:
+            current = None
+        stored = record.get("code_version") if isinstance(record, dict) else None
+        result.append((name, None if current is None else stored == current))
+    return result
+
+
+def main(argv=None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(prog="python -m scanforge_server.handheld.provenance")
+    sub = parser.add_subparsers(dest="command", required=True)
+    command = sub.add_parser("stale", help="which stage records a restart reruns because their code changed")
+    command.add_argument("job_dir", type=Path)
+    args = parser.parse_args(argv)
+    if not (args.job_dir / "stages").is_dir():
+        parser.error(f"{args.job_dir} has no stages/ directory")
+    rows = stale(args.job_dir)
+    for name, current in rows:
+        state = {True: "current", False: "stale (code changed: reruns)", None: "unknown (no stage function)"}[current]
+        print(f"{name:<10} {state}")
+    if not rows:
+        print("No stage records.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

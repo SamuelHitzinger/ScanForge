@@ -293,11 +293,11 @@ def test_feedforward_revision_changes_with_implementation_dependencies(tmp_path,
     scripts = tmp_path / 'scripts'
     shutil.copytree(ff.SCRIPTS, scripts)
     monkeypatch.setattr(ff, 'SCRIPTS', scripts)
-    monkeypatch.setattr(provenance, 'code_version', lambda: 'source-before')
+    monkeypatch.setattr(provenance, 'stage_code_version', lambda *a, **k: 'source-before')
     first = ff.run_feedforward(tmp_path, force=True)
     assert first is not None
     if dependency == 'shared_source':
-        monkeypatch.setattr(provenance, 'code_version', lambda: 'source-after')
+        monkeypatch.setattr(provenance, 'stage_code_version', lambda *a, **k: 'source-after')
     else:
         with (scripts / 'Dockerfile').open('a') as f:
             f.write('\n# build implementation changed\n')
