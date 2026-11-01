@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 MEMORY_BUDGET_GB = 14.5
+MAX_PIECES = 50   # pieces of the object surface after the support filter (the duck + a hat brim, not debris)
 TIME_BOUND_S = 1800
 
 
@@ -56,7 +57,7 @@ def containers():
     return [c for c in p.stdout.split() if c]
 
 
-def run(root: Path, case_name: str, faults: bool):
+def run(root: Path, case_name: str, faults: bool, production: bool = False):
     from fast_tier import build
     from scanforge_server.config import settings
     from scanforge_server.handheld.poses import bundlesdf_route as route
@@ -65,9 +66,14 @@ def run(root: Path, case_name: str, faults: bool):
     if containers():
         raise SystemExit('A ScanForge BundleSDF container is already running: one GPU job at a time.')
     (name, covers, job, request, expect), = build(root, [case_name])
-    work = root / 'route' / name
-    shutil.rmtree(work, ignore_errors=True)
+    synthetic = (job.parent / 'scene' / 'gt').is_dir()
+    base = root / 'route' / name
+    shutil.rmtree(base, ignore_errors=True)
+    # Synthetic cases keep verify_route's layout (<base>/gt, <base>/job) for its GT metrics.
+    work = base / 'job' if synthetic else base
     work.mkdir(parents=True)
+    if synthetic:
+        shutil.copytree(job.parent / 'scene' / 'gt', base / 'gt')
     for rel in ('hh/frames.json', 'hh/camera.json', 'hh/spaces.json'):
         (work / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(job / rel, work / rel)
@@ -92,7 +98,11 @@ def run(root: Path, case_name: str, faults: bool):
     began = time.perf_counter()
     failures = []
     try:
-        pose = route.run_route(work, route.fast_route_config({'stall_timeout_s': 600, 'timeout_s': TIME_BOUND_S}),
+        # production=True: the job's real settings (one attempt), to tell fast-preset effects from data limits.
+        knobs = {'stall_timeout_s': 1200, 'timeout_s': 3 * TIME_BOUND_S, 'attempts': 1} if production else             {'stall_timeout_s': 600, 'timeout_s': TIME_BOUND_S}
+        cfg = route.route_config(knobs) if production else route.fast_route_config(knobs)
+        result['quality'] = 'production' if production else 'fast'
+        pose = route.run_route(work, cfg,
                                progress=lambda f, text='': print(f'@@route {time.perf_counter() - began:6.0f}s {f:.3f} {text}',
                                                                  flush=True))
         diagnostics = pose.component(0).diagnostics
@@ -106,12 +116,37 @@ def run(root: Path, case_name: str, faults: bool):
             failures.append(f"registration inconsistent: {registration.get('agreeing_fraction')}")
         if not anchor:
             failures.append('no anchor diagnostics')
+        if synthetic:
+            # Against the generator's truth: pose error and mesh vs the true object surface.
+            sys_path = str(Path(__file__).resolve().parents[1] / 'bundlesdf')
+            import sys
+            if sys_path not in sys.path:
+                sys.path.insert(0, sys_path)
+            import verify_route
+            result['gt_poses'] = verify_route.pose_metrics(pose, base, [f.id for f in pose.frames])
+            result['gt_geometry'] = verify_route.geometry_checks(pose, base)
     except Exception as exc:
         result['route_seconds'] = round(time.perf_counter() - began, 1)
         failures.append(f'route failed: {type(exc).__name__}: {exc}')
     finally:
         sampler.stop.set()
         sampler.join()
+    # The object-support filter's report (scanforge_route.keep_supported) from BundleSDF's log: the
+    # mesh that goes on to texturing must be the object, not the SDF's debris in its bounding cube.
+    support = None
+    for log in sorted((work / 'hh/bundlesdf_work').glob('*/run.log'), key=lambda p: p.stat().st_mtime):
+        lines = [l for l in log.read_text(encoding='utf-8', errors='replace').splitlines() if l.startswith('SCANFORGE_SUPPORT')]
+        support = lines[-1] if lines else support
+    result['support'] = support
+    if support is None and result.get('registration'):
+        failures.append('no object-support report (patched image missing?)')
+    elif support and 'nothing within' in support:
+        failures.append(f'object-support filter kept nothing: {support}')
+    elif support:
+        import re
+        m = re.search(r'pieces \d+ -> (\d+)', support)
+        if m and int(m.group(1)) > MAX_PIECES:
+            failures.append(f'{m.group(1)} mesh pieces after the object-support filter (> {MAX_PIECES})')
     result['gpu_peak_gb'] = round(sampler.peak, 2)
     result['gpu_baseline_gb'] = round(sampler.baseline or 0, 2)
     if sampler.peak > MEMORY_BUDGET_GB:

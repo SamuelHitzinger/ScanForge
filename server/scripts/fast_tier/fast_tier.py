@@ -258,6 +258,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('command', choices=['build', 'masks', 'route'])
     ap.add_argument('--faults', action='store_true', help='route: also run the watchdog fault checks')
+    ap.add_argument('--quality', choices=['fast', 'production'], default='fast',
+                    help='route: fast preset (default, the tier) or the production settings (diagnosis)')
     ap.add_argument('--cases', default='')
     ap.add_argument('--gt', default=None, help='hand-checked GT masks dir of the duck job (gt_prompts.json beside it)')
     ap.add_argument('--out', default=None)
@@ -271,8 +273,8 @@ def main(argv=None):
     from scanforge_server.handheld import validation
     if a.command == 'route':
         import route_tier
-        result = route_tier.run(root, (names or ['rec2_pickup'])[0], a.faults)
-        if not result['failures'] and a.out is None:
+        result = route_tier.run(root, (names or ['rec2_pickup'])[0], a.faults, a.quality == 'production')
+        if not result['failures'] and a.out is None and a.quality == 'fast':
             validation.record('bundlesdf', {'case': result['case'], 'faults': bool(a.faults)})
         return 0 if not result['failures'] else 1
     summary = run_masks(root, names, a.gt)

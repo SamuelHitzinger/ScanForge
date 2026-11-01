@@ -110,6 +110,14 @@ PATCHES = [
     ("nerf_runner.py",
      "      uvs_unique = torch.stack((uvs_flat_unique%(W-1), uvs_flat_unique//(W-1)), dim=-1).reshape(-1,2)",
      "      uvs_unique = torch.stack((uvs_flat_unique%W, uvs_flat_unique//W), dim=-1).reshape(-1,2)"),
+    # Only the object goes on to texturing (scanforge_route.keep_supported): surface farther than
+    # 15 mm from the object's own depth points and small islands are removed. Upstream keeps the
+    # "largest" piece, which failed on a real capture (192,741 pieces left; unwrapping hung).
+    ("bundlesdf.py",
+     "    mesh = largest\n    mesh.export(f'{self.debug_dir}/mesh_cleaned.obj')",
+     "    mesh = largest\n    from scanforge_route import keep_supported\n"
+     "    mesh = keep_supported(mesh, pcd_normalized, self.cfg_nerf['sc_factor'])\n"
+     "    mesh.export(f'{self.debug_dir}/mesh_cleaned.obj')"),
     # R4: Trimesh 5 removed these methods; same operations through update_faces.
     ("nerf_runner.py",
      "    mesh.merge_vertices()\n    mesh.remove_duplicate_faces()\n    mesh = mesh.unwrap()",

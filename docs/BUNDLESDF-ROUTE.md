@@ -332,3 +332,22 @@ v == H-1 it indexes past the texture image. Whether it fires depends on the mesh
 the same slice had passed before. Production texturing (tex_res 512) runs the same code.
 `patch_route.py` now clamps to the image and uses stride W; image rebuilt (build-route-6.log). The
 route tier passed after the rebuild: 190 s, registration consistent (100 %, median 1.28 mm), 7.35 GB.
+
+### Only the object goes on to texturing (2026-11-01)
+
+A production-settings run on a short real slice hung in texturing. The mesh upstream handed over had
+669k faces in 192,741 pieces filling the neural SDF's bounding cube: upstream's "keep the largest
+piece" step left them all. Texture unwrapping (xatlas) never finished, and the stall watchdog stopped
+the run after 20 min.
+
+The SDF is only constrained near observed object depth. `scanforge_route.keep_supported` (patch in
+`patch_route.py`, image rebuilt) therefore keeps only faces within 15 mm of the object's own depth
+points: upstream's masked-depth cloud (biggest cluster), in the same normalised space as the mesh. It
+then drops islands smaller than 2 % of the largest piece. BundleSDF's log reports it as
+`SCANFORGE_SUPPORT ...`, and the fast route tier fails if it kept nothing or more than 50 pieces remain.
+
+Measured at production settings:
+- real slice: 144k -> 51k faces, 11 -> 1 pieces; finished in 260 s (was stalled); registration
+  consistent, 1.2 mm;
+- synthetic box: 573 -> 1 pieces; against the true shape, product mesh median 2.54 -> 2.44 mm, p90
+  5.5 -> 4.7 mm, > 5 mm 13.8 -> 8.0 %, coverage 82.6 -> 85.4 %.
