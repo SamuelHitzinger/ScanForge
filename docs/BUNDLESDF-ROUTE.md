@@ -272,3 +272,16 @@ BundleSDF's frame 0, on which upstream fixes the object frame and its first mode
 recording also began on a bad anchor (a sliver of hat at the border). `lead_min_area_fraction`
 0.7 is now the default: the video starts at the first whole view (second recording: frame 4;
 duck: frame 123).
+
+After the lead trim the second recording's attempt 1 was 67.5 % consistent (median 2.0 mm):
+frames 820-2080 (turned in the hand) agree at ~1.7 mm, frames 4-807 (lying on the sheet, first
+pick-up) are ~95 mm off, a registration break at the pick-up. Attempt 2 then hung at frame 993:
+the online SDF worker died without a traceback (WSL logged a failed GPU allocation; this
+recording makes 184-231 keyframes at 10 deg) and upstream waited for it.
+
+- **Watchdog** (`runner.run_checked`): a zombie child of upstream seen in two consecutive checks
+  (every 30 s) is a dead worker; the run is stopped with `SCANFORGE_WORKER_DIED` instead of
+  hanging until the 3 h timeout. Tested in the container (a forked child exiting unreaped).
+- **Memory fallback** (`route.WorkerDied`, `route.lighter`): the stage reruns such an attempt with
+  half the online SDF resolution again and 1.5x the keyframe spacing (10 deg / 2 -> 15 deg / 4);
+  a completed earlier attempt is kept if the last one dies; every attempt is reported.

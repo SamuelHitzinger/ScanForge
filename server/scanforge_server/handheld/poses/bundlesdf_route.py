@@ -63,6 +63,19 @@ _NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_sca
              "lead_min_area_fraction")
 
 
+class WorkerDied(RuntimeError):
+    """A BundleSDF worker died without a traceback (runner watchdog); usually GPU memory."""
+
+
+def lighter(cfg: dict) -> dict:
+    """Settings for a retry after a worker died: half the online SDF resolution again and 1.5x
+    the keyframe spacing (fewer keyframes); the global refinement keeps full resolution."""
+    out = dict(cfg)
+    out["online_down_scale"] = int(cfg.get("online_down_scale") or 1) * 2
+    out["keyframe_min_rot"] = float(cfg.get("keyframe_min_rot") or 5) * 1.5
+    return out
+
+
 def route_config(cfg: dict | None = None) -> dict:
     out = dict(ROUTE_DEFAULTS)
     out.update({k: v for k, v in (cfg or {}).items() if v is not None or k in _NULLABLE})
@@ -454,8 +467,14 @@ def run_route(job_dir: Path, cfg: dict | None = None, *, progress=None, cancel=N
     run_path = "/job" if cfg.get("runtime", "docker") == "docker" else _wsl_path(work, cfg)
     cmd = _command(cfg, ["--work", run_path], work=work, name=name)
     started = time.monotonic()
+    died = []
+
+    def watch_line(line):
+        if "SCANFORGE_WORKER_DIED" in line:
+            died.append(line.strip())
+        on_line(line)
     try:
-        run_tool(cmd, work / "run.log", cancel=cancel, on_line=on_line, timeout=float(cfg["timeout_s"]))
+        run_tool(cmd, work / "run.log", cancel=cancel, on_line=watch_line, timeout=float(cfg["timeout_s"]))
     except (Cancelled, ToolError, OSError) as e:
         if cfg.get("runtime", "docker") == "docker":
             try:  # killing the docker CLI does not stop the container
@@ -464,6 +483,9 @@ def run_route(job_dir: Path, cfg: dict | None = None, *, progress=None, cancel=N
                 pass
         if isinstance(e, Cancelled):
             raise
+        if died:
+            raise WorkerDied(f"a BundleSDF worker died without a traceback (most likely out of GPU memory); "
+                             f"see {work / 'run.log'}") from e
         if time.monotonic() - started >= float(cfg["timeout_s"]):
             raise RuntimeError(f"BundleSDF timed out after {cfg['timeout_s']} s; see {work / 'run.log'}") from e
         raise RuntimeError(f"BundleSDF failed: {e}; see {work / 'run.log'}") from e

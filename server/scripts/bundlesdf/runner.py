@@ -10,16 +10,65 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import threading
 import sys
 import time
 
 from patch_occ import UPSTREAM_COMMIT
 
 
+# A worker that dies WITHOUT a traceback (e.g. the online SDF process killed by a failed GPU
+# allocation) leaves a zombie child and upstream's main process waiting for it forever. The
+# watchdog checks for one every WATCH_S; a zombie seen twice in a row is a dead worker.
+WATCH_S = 30
+WORKER_DIED = "SCANFORGE_WORKER_DIED"
+
+
+def zombie_children(parent, proc=Path("/proc")):
+    """Pids of zombie processes whose parent is ``parent`` (Linux /proc)."""
+    out = set()
+    for stat in proc.glob("[0-9]*/stat"):
+        try:
+            text = stat.read_text()
+        except OSError:
+            continue
+        rest = text[text.rfind(")") + 2:].split()
+        if len(rest) >= 2 and rest[0] == "Z" and int(rest[1]) == parent:
+            out.add(int(text.split()[0]))
+    return out
+
+
+def _kill_group(child):
+    try:
+        if os.name == 'posix':
+            os.killpg(child.pid, signal.SIGKILL)
+        elif child.poll() is None:
+            child.kill()
+    except ProcessLookupError:
+        pass
+
+
+def _watch(child, died):
+    seen = set()
+    while child.poll() is None:
+        time.sleep(WATCH_S)
+        now = zombie_children(child.pid)
+        if now & seen:
+            died.append(sorted(now & seen))
+            print(f"{WORKER_DIED} worker pid(s) {sorted(now & seen)} exited without a traceback; "
+                  "stopping upstream instead of waiting for it", flush=True)
+            _kill_group(child)
+            return
+        seen = now
+
+
 def run_checked(args, on_line=None, **kwargs):
     """Upstream can hang forever after an SDF worker dies; abort that process group."""
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, bufsize=1, start_new_session=True, **kwargs) as child:
+        died = []
+        if os.name == 'posix' and Path("/proc").is_dir():
+            threading.Thread(target=_watch, args=(child, died), daemon=True).start()
         for line in child.stdout:
             print(line, end='', flush=True)
             if on_line is not None:
@@ -50,6 +99,9 @@ def run_checked(args, on_line=None, **kwargs):
                 print(remaining, end='', flush=True)
                 raise RuntimeError('BundleSDF worker traceback; stopped the run instead of waiting for a dead worker')
         code = child.wait()
+        if died:
+            raise RuntimeError(f"{WORKER_DIED}: a BundleSDF worker exited without a traceback (most likely out of GPU "
+                               "memory); stopped the run instead of waiting for it")
         if code:
             raise subprocess.CalledProcessError(code, args)
 

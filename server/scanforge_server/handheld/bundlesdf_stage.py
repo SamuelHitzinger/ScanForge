@@ -87,8 +87,21 @@ def st_bundlesdf(ctx):
         # the most consistent attempt is kept (each attempt is its own pose revision).
         for attempt in range(attempts):
             label = f" (attempt {attempt + 1}/{attempts})" if attempt else ""
-            run = route.run_route(ctx.job_dir, cfg, cancel=ctx.cancel,
-                                  progress=lambda f, text="", _l=label: ctx.progress(f, (text or "") + _l))
+            try:
+                run = route.run_route(ctx.job_dir, cfg, cancel=ctx.cancel,
+                                      progress=lambda f, text="", _l=label: ctx.progress(f, (text or "") + _l))
+            except route.WorkerDied:
+                # Out of GPU memory (a long or heavily turned recording makes many keyframes):
+                # the next attempt uses lighter online settings; the last one gives up.
+                tried.append({"revision": None, "status": "worker_died", "agreeing_fraction": None,
+                              "keyframe_min_rot": cfg.get("keyframe_min_rot"),
+                              "online_down_scale": cfg.get("online_down_scale")})
+                if attempt + 1 >= attempts:
+                    if result is None:
+                        raise
+                    break  # keep the earlier, completed attempt
+                cfg = route.lighter(cfg)
+                continue
             registration = run.component(0).diagnostics.get("registration") or {}
             tried.append({"revision": run.revision, "status": registration.get("status"),
                           "agreeing_fraction": registration.get("agreeing_fraction")})
@@ -100,6 +113,9 @@ def st_bundlesdf(ctx):
     except route.EnvironmentBlocked as e:
         raise ToolError(f"BundleSDF is not available on this server ({e}). Start Docker Desktop or build "
                         "the image (server/scripts/bundlesdf/README.md).") from e
+    except route.WorkerDied as e:
+        raise ToolError("BundleSDF ran out of GPU memory on every attempt (a worker died without a traceback). "
+                        "A shorter recording or slower turning makes fewer keyframes.") from e
     except (ValueError, RuntimeError) as e:
         raise ToolError(f"BundleSDF reconstruction failed: {e}") from e
     poses = ctx.job_dir / "poses"
@@ -107,10 +123,14 @@ def st_bundlesdf(ctx):
     declare(ctx, outputs=[contract.revision_path(poses, "bundlesdf", result.revision)
                           .parent.relative_to(ctx.job_dir).as_posix()])
     warnings = warnings_for(result)
-    if len(tried) > 1:
+    if any(t["status"] == "worker_died" for t in tried):
+        warnings.insert(0, "BundleSDF ran out of GPU memory and was rerun with lighter settings (a keyframe every "
+                        f"{cfg.get('keyframe_min_rot'):g} deg, online training at 1/{cfg.get('online_down_scale')} "
+                        "resolution).")
+    if len(tried) > 1 and any(t["status"] == "inconsistent" for t in tried):
         warnings.insert(0, "BundleSDF ran {} times because the registration was inconsistent ({}); the most "
                         "consistent attempt is used.".format(len(tried), ", ".join(
-                            f"{t['agreeing_fraction']:.0%}" if t["agreeing_fraction"] is not None else "unmeasured"
+                            f"{t['agreeing_fraction']:.0%}" if t["agreeing_fraction"] is not None else t["status"]
                             for t in tried)))
     for warning in warnings:
         if warning not in ctx.warnings:

@@ -932,3 +932,51 @@ def test_stage_retries_an_inconsistent_registration_and_keeps_the_most_consisten
     assert [t["agreeing_fraction"] for t in updates["handheld"]["bundlesdf"]["attempts"]] == [.12, .40]
     assert any("ran 2 times" in w and "12%, 40%" in w for w in ctx.warnings)
     assert any("disagree with its own surface" in w for w in ctx.warnings)
+
+
+def test_runner_finds_a_dead_worker_as_a_zombie_child(monkeypatch, tmp_path):
+    r = runner(monkeypatch)
+    proc = tmp_path / "proc"
+    for pid, comm, state, ppid in ((60, "python", "S", 1), (130, "python (nerf)", "Z", 60),
+                                   (131, "sh", "Z", 99), (93, "python", "S", 60)):
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / "stat").write_text(f"{pid} ({comm}) {state} {ppid} 0 0 0")
+    assert r.zombie_children(60, proc) == {130}
+    assert r.zombie_children(99, proc) == {131}
+    assert r.zombie_children(1, proc) == set()
+
+
+def test_stage_retries_with_lighter_settings_when_a_worker_dies(tmp_path, monkeypatch):
+    from scanforge_server.handheld import bundlesdf_stage
+    from scanforge_server.handheld.poses import bundlesdf_route as route, contract
+    root = route_job(tmp_path)
+    seen = []
+
+    def fake_run(job_dir, cfg, progress=None, cancel=None):
+        seen.append((cfg["keyframe_min_rot"], cfg["online_down_scale"]))
+        if len(seen) == 1:
+            raise route.WorkerDied("a BundleSDF worker died without a traceback")
+        manifest = route.prepare_route_input(job_dir, Path(job_dir) / "hh/work/input", cfg)
+        out = Path(job_dir) / "hh/work/output"
+        native_route(manifest, out)
+        result = route.convert_route_output(manifest, out, cfg)
+        result.component(0).diagnostics["registration"] = {"status": "consistent", "agreeing_fraction": .95}
+        result.revision = "0" * 16
+        return result
+    monkeypatch.setattr(route, "run_route", fake_run)
+    monkeypatch.setattr(route, "image_id", lambda cfg=None: "sha256:test")
+    monkeypatch.setattr(contract, "write_selected", lambda *a, **k: None)
+    monkeypatch.setattr(bundlesdf_stage, "declare", lambda *a, **k: None)
+    ctx, updates = _ctx(root, {"input_type": "handheld", "hh_route": "bundlesdf"})
+    bundlesdf_stage.st_bundlesdf(ctx)
+    assert seen == [(10, 2), (15, 4)]
+    assert [t["status"] for t in updates["handheld"]["bundlesdf"]["attempts"]] == ["worker_died", "consistent"]
+    assert any("ran out of GPU memory and was rerun" in w and "15 deg" in w for w in ctx.warnings)
+
+    def always_dies(job_dir, cfg, progress=None, cancel=None):
+        raise route.WorkerDied("dead")
+    monkeypatch.setattr(route, "run_route", always_dies)
+    ctx, _ = _ctx(root, {"input_type": "handheld", "hh_route": "bundlesdf"})
+    from scanforge_server.pipeline.tools import ToolError
+    with pytest.raises(ToolError, match="out of GPU memory on every attempt"):
+        bundlesdf_stage.st_bundlesdf(ctx)
