@@ -322,3 +322,13 @@ recording makes 184-231 keyframes at 10 deg) and upstream waited for it.
 - **`route.fast_route_config()`**: refine_steps 150, n_train_image 32, tex_res 256, 1 attempt,
   keyframe/online settings as the route defaults. Fast tier smoke runs only, not a quality
   setting.
+
+### Upstream texture-index bug (found by the fast tier, 2026-11-01)
+
+A fast-tier route run crashed in texturing with a CUDA device-side assert
+(`nerf_runner.mesh_texture_from_train_images`). Upstream flattens texel (u, v) with row stride W-1 and
+decodes with %/(W-1), but u ranges over [0, W-1]. So u == W-1 wraps into the next row, and at
+v == H-1 it indexes past the texture image. Whether it fires depends on the mesh, which explains why
+the same slice had passed before. Production texturing (tex_res 512) runs the same code.
+`patch_route.py` now clamps to the image and uses stride W; image rebuilt (build-route-6.log). The
+route tier passed after the rebuild: 190 s, registration consistent (100 %, median 1.28 mm), 7.35 GB.

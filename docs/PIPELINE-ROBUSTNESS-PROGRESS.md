@@ -60,3 +60,6 @@ paths, never push. One GPU job at a time. Say so before restarting the server (p
 - Route tier (rec2_pickup slice, fast preset): 209 s, registration consistent (100 %, median 1.24 mm), board peak
   7.3 GB, kill -> WorkerDied in 110 s, stall -> RouteStalled in 125 s, no container left.
 - Final numbers: docs/SEGMENTATION-TRACKER.md "Tracker v2". Full suite 1128 passed / 27 skipped.
+- Stamp run: masks tier PASSED (13/13); route tier then FAILED on an upstream texture-index bug (CUDA assert,
+  intermittent): fixed in patch_route.py, image rebuilt, route tier passed (190 s, consistent 100 %/1.28 mm, 7.35 GB).
+  validation.missing() == [] for the committed code.

@@ -99,6 +99,17 @@ PATCHES = [
     # Upstream left a debugger breakpoint in the re-choose-reference branch; headless (no stdin)
     # it raises BdbQuit, so the branch upstream intends could never run.
     ("bundlesdf.py", "      found = False\n      pdb.set_trace()\n", "      found = False\n"),
+    # Texture projection: upstream flattens texel (u, v) with row stride W-1 and decodes with %/
+    # (W-1); uvs come from mesh UVs scaled to [0, W-1], so u == W-1 wraps into the next row and
+    # at v == H-1 indexes past the image (a CUDA device-side assert, mesh dependent, seen in the
+    # fast tier 2026-11-01). Clamp to the image and use stride W.
+    ("nerf_runner.py",
+     "      uvs = torch.round(uvs).long()\n      uvs_flat = uvs[:,1]*(W-1) + uvs[:,0]",
+     "      uvs = torch.round(uvs).long()\n      uvs[:,0] = uvs[:,0].clamp(0, W-1)\n"
+     "      uvs[:,1] = uvs[:,1].clamp(0, H-1)\n      uvs_flat = uvs[:,1]*W + uvs[:,0]"),
+    ("nerf_runner.py",
+     "      uvs_unique = torch.stack((uvs_flat_unique%(W-1), uvs_flat_unique//(W-1)), dim=-1).reshape(-1,2)",
+     "      uvs_unique = torch.stack((uvs_flat_unique%W, uvs_flat_unique//W), dim=-1).reshape(-1,2)"),
     # R4: Trimesh 5 removed these methods; same operations through update_faces.
     ("nerf_runner.py",
      "    mesh.merge_vertices()\n    mesh.remove_duplicate_faces()\n    mesh = mesh.unwrap()",
