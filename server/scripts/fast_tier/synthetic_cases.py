@@ -23,7 +23,7 @@ DARK_GAIN = .3
 # Known limits, scored as unknown and listed in the results: after its hidden stretch the hand_only
 # target returns turned ~200 deg (a 360 deg turn in 2 s): a side neither SAM's memory nor the colour
 # model has seen, so nothing in the frame says it is the same object (docs/PIPELINE-ROBUSTNESS-PLAN.md).
-KNOWN_LIMITS = {'hand_only': 'returns showing a side never seen before (turned ~200 deg while hidden)'}
+KNOWN_LIMITS: dict = {}   # was hand_only until the last-seen re-seed (2026-11-01)
 TIER_OVERRIDES = {'rgb_size': (640, 480), 'depth_size': (160, 120), 'hand_color': (.86, .62, .50)}
 
 

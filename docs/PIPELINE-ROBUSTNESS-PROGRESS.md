@@ -63,3 +63,5 @@ paths, never push. One GPU job at a time. Say so before restarting the server (p
 - Stamp run: masks tier PASSED (13/13); route tier then FAILED on an upstream texture-index bug (CUDA assert,
   intermittent): fixed in patch_route.py, image rebuilt, route tier passed (190 s, consistent 100 %/1.28 mm, 7.35 GB).
   validation.missing() == [] for the committed code.
+- User asked to use the last frame that identified the object as a seed (known limit 1): last-seen re-seed + M-of-N
+  bridging; hand_only now passes (0 false absence), all 13 cases pass, duck full length unchanged. Suite 1131/27.

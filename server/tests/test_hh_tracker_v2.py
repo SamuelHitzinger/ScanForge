@@ -228,3 +228,43 @@ def test_an_unconfirmed_plausible_reentry_is_unexplained_and_asks_for_review(tmp
     rows = {r['id']: r for r in report['frames']}
     assert {rows[i]['identity_status'] for i in range(4, 8)} == {'lost'}
     assert all(rows[i]['scores'].get('unexplained') for i in range(4, 8))
+
+
+def test_last_seen_reseed_finds_an_object_that_returns_showing_a_new_side(tmp_path):
+    """SAM's memory no longer recognises the object (new side, negative logits) and colour cannot
+    either: prompting at the last-seen place finds it, confirmation accepts it and SAM is
+    conditioned on it."""
+    req, image, whole = duck_job(tmp_path, count=10, seed=0)
+    empty_sheet(tmp_path, (2, 3))
+    other = image.copy()
+    other[whole] = (30, 160, 60)
+    for fid in range(4, 10):
+        save(tmp_path, fid, other)
+    models = FakeTracker(image, whole, absent={2, 3, 4, 5, 6, 7, 8, 9})
+    asked = []
+
+    def image_mask(img, *, box=None, **kwargs):
+        asked.append(box)
+        found = bool((img[whole] == (30, 160, 60)).all(axis=-1).mean() > .5)
+        return (whole.copy() if found else np.zeros(img.shape[:2], bool)), (.95 if found else .2)
+    models.image_mask = image_mask
+    report = run_tracker(tmp_path, req, models)
+    rows = {r['id']: r for r in report['frames']}
+    assert [rows[i]['identity_status'] for i in (2, 3)] == ['lost', 'lost']
+    assert all(rows[i]['identity_status'] == 'tracking' for i in range(4, 10))
+    assert rows[4]['scores']['reason'] == 'confirmed_entry' and rows[6]['scores'].get('conditioned')
+    assert asked and all(box is not None for box in asked)
+
+
+def test_last_seen_reseed_rejects_the_hand_left_at_that_place(tmp_path):
+    req, image, whole = duck_job(tmp_path, count=8, seed=0)
+    hand_frame = np.full((80, 100, 3), (120, 120, 118), np.uint8)
+    hand_frame[whole] = (205, 150, 120)       # skin where the object used to be
+    for fid in range(2, 8):
+        save(tmp_path, fid, hand_frame)
+    models = FakeTracker(image, whole, absent=set(range(2, 8)))
+    models.image_mask = lambda img, **kwargs: (whole.copy(), .95)
+    report = run_tracker(tmp_path, req, models)
+    rows = {r['id']: r for r in report['frames']}
+    assert {rows[i]['identity_status'] for i in range(2, 8)} == {'lost'}
+    assert rows[3]['scores']['reseed']['accepted'] is False and rows[3]['scores']['reseed']['skin'] > .5

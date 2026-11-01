@@ -264,7 +264,28 @@ Fast tier `masks` (5 real slices + 8 synthetic edge cases, 1,375 frames, ~3.3 mi
 v2 passes all 13 cases. On the real slices v1 fails: duck_start has 8 hand-free detector calls,
 3 frames with a false occluder and 9 isolated drops; rec2_start has 7 hand-free calls.
 
-Known limit (fast tier, `synthetic_hand_only`): an object that returns after being hidden, showing a side
-that neither SAM's memory nor the colour model has seen (turned ~200 deg while hidden), is not
-re-identified. Nothing in the frame says it is the same object. Those frames are listed as
-`known_limit_frames_unusable`, not scored.
+Last-seen re-seed (the former known limit, `synthetic_hand_only`). An object that returns after being
+hidden, showing a side neither SAM's memory nor the colour model has seen (turned ~200 deg while hidden),
+gave SAM negative object scores on every returning frame: 19 visible frames lost, never re-identified.
+
+Now, while the target is lost (observable frames, up to 150 frames after it was last accepted), SAM's
+image head is prompted on the cached embeddings with the last accepted mask's box, grown by half its size.
+A candidate joins the re-entry confirmation when all of these hold:
+- SAM rates it >= 0.85;
+- it has the usual size;
+- it is at most half skin-like (the hand that held the object stays at that place);
+- it stands >= 1.5 cm in front of its surroundings (an object, not a patch of sheet);
+- every guard but colour holds.
+
+Confirmation is M-of-N: 3 strong candidates, while a candidate failing only the quality bar (>= 0.5)
+bridges at most 2 frames. Once confirmed, the new side is written into SAM's memory and propagation
+takes over (logit 4.4 two frames later).
+
+Measured:
+- `synthetic_hand_only`: 0 false absence (was 19 frames), IoU 1.0, no object accepted during the hand-only
+  stretch.
+- All 13 fast-tier cases still pass, with 0 false presence anywhere.
+- Full duck recording unchanged: 0.927 mean IoU, 39/40, 0 wrong, the same 43 lost frames.
+- Second recording: the path never ran (the object is never lost); 0.154 s/frame.
+
+Bound: it looks for at most 150 frames (~5-9 s) after the loss; longer absences need a review tap.

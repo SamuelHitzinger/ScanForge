@@ -85,6 +85,18 @@ TRACKER_CONFIG = {
     # accepted after confirm_frames consecutive SAM detections of the usual size whose shapes overlap
     # by confirm_iou; the waiting frames are relabelled once it is confirmed.
     'confirm_frames': 3, 'confirm_iou': .5,
+    # Last-seen re-seed: while the target is lost (observable frames, at most reseed_max_frames after
+    # it was last accepted) SAM's image head is prompted with the last accepted mask's box grown by
+    # reseed_grow on each side. The candidate joins the same confirmation as a re-entry if SAM rates it
+    # >= reseed_min_quality, it has the usual size, it is mostly not skin-like (<= reseed_max_skin: the
+    # hand that held the object stays there), it stands >= reseed_min_depth_contrast in front of its
+    # surroundings (an object, not a patch of sheet) and every guard but colour holds.
+    'reseed_max_frames': 150, 'reseed_grow': .5, 'reseed_min_quality': .85, 'reseed_max_skin': .5,
+    'reseed_min_depth_contrast': .015,
+    # A re-seed candidate that fails only the quality bar but is >= reseed_weak_quality keeps a pending
+    # confirmation alive without counting towards it (M-of-N: confirm_frames strong candidates, at most
+    # max_weak_run weak ones in a row); once confirmed, the weak frames are relabelled too.
+    'reseed_weak_quality': .5, 'max_weak_run': 2,
     'enter_colour_agreement': .5, 'enter_logit': 3.5, 'review_max_absent_s': 3., 'unexplained_blob_fraction': .5,
     # Fragmentation: a second region counts only if it holds fragment_rel_area of the main region
     # AND lies farther than fragment_gap_ratio x image diagonal from it (thin parts SAM separates
@@ -637,6 +649,16 @@ def prior_prompt(prior, coloured, hand, shape):
     return points, box, negatives
 
 
+def last_seen_box(mask, grow, shape):
+    """Full-resolution box of a small mask, grown by ``grow`` of its size on each side."""
+    h, w = mask.shape
+    sx, sy = shape[1] / w, shape[0] / h
+    ys, xs = np.nonzero(mask)
+    gx, gy = grow * (np.ptp(xs) + 1), grow * (np.ptp(ys) + 1)
+    return [max(0., (xs.min() - gx) * sx), max(0., (ys.min() - gy) * sy),
+            min(shape[1] - 1., (xs.max() + 1 + gx) * sx), min(shape[0] - 1., (ys.max() + 1 + gy) * sy)]
+
+
 def object_blob(coloured, expected_area):
     """True when the largest object-coloured blob (after opening) covers ``expected_area`` px."""
     if expected_area <= 0:
@@ -786,6 +808,7 @@ def run_tracker(job_dir, request, models):
             hand_small_prev, previous_gray, sam_step = None, None, 0
             backoff, occlusion_suspect = None, False
             tentative = []   # consecutive weak entries awaiting M-of-N confirmation
+            last_seen = None  # the last accepted mask (small) and its position in this direction
             pending = pool.submit(load, order[0])
             for position, i in enumerate(order):
                 began = time.perf_counter()
@@ -944,17 +967,57 @@ def run_tracker(job_dir, request, models):
                                                          ignore_colour=True, commit=False)
                     plausible = check == 'tracking'
                     scores['entry_check'] = check_reason
+                reseeded = False
+                if (not plausible and status == 'lost' and reason in ('absent', 'weak_entry') and not anchor
+                        and last_seen is not None and position - last_seen['position'] <= cfg['reseed_max_frames']):
+                    # The object was here a moment ago: ask SAM what is at its last place now. It may
+                    # come back showing a side SAM's memory and the colour model have never seen.
+                    box = last_seen_box(last_seen['small'], cfg['reseed_grow'], full_shape)
+                    embeddings = models.embeddings(session, index) if hasattr(models, 'embeddings') else None
+                    candidate, quality = models.image_mask(rgb, box=box, **({'embeddings': embeddings} if embeddings is not None else {}))
+                    candidate = candidate & ~hand
+                    candidate_small = small(candidate)
+                    info = {'quality': round(float(quality), 3)}
+                    sized = typical > 0 and 1 / cfg['area_jump'] <= candidate_small.sum() / typical <= cfg['area_jump']
+                    ok = quality >= cfg['reseed_weak_quality'] and sized
+                    if ok:
+                        skin_share = float(cues.skin(cv2.cvtColor(small_rgb, cv2.COLOR_RGB2YCrCb), cfg)[candidate_small].mean())
+                        contrast = depth_contrast(candidate, depth.get('depth'), depth.get('valid'))
+                        info.update(skin=round(skin_share, 3), depth_contrast=None if contrast is None else round(contrast, 3))
+                        ok = skin_share <= cfg['reseed_max_skin'] and (contrast is None or contrast >= cfg['reseed_min_depth_contrast'])
+                    if ok:
+                        check, check_reason, _ = guard.judge(candidate_small, None, ratio, hand_small, frame['t'], **depth,
+                                                             ignore_colour=True, commit=False)
+                        info['check'] = check_reason
+                        ok = check == 'tracking'
+                    strong = bool(ok and quality >= cfg['reseed_min_quality'])
+                    info['accepted'] = 'strong' if strong else 'weak' if ok else False
+                    scores['reseed'] = info
+                    if ok:
+                        obj, obj_small, plausible, reseeded = candidate, candidate_small, True, True
                 if plausible:
+                    is_strong = strong if reseeded else True
                     entry = {'fid': fid, 'obj': obj, 'hand': hand, 'contested': contested, 'small': obj_small,
-                             'rgb': small_rgb, 'hand_small': hand_small, 'position': position, 'pending': guard.pending}
+                             'rgb': small_rgb, 'hand_small': hand_small, 'position': position, 'pending': guard.pending,
+                             'strong': is_strong}
                     adjacent = (tentative and tentative[-1]['position'] == position - 1
                                 and cues.iou(obj_small, tentative[-1]['small']) >= cfg['confirm_iou'])
                     tentative = tentative + [entry] if adjacent else [entry]
-                    if len(tentative) >= cfg['confirm_frames']:
+                    weak_run = 0
+                    for e in reversed(tentative):
+                        if e['strong']:
+                            break
+                        weak_run += 1
+                    if weak_run > cfg['max_weak_run'] or not tentative[0]['strong']:
+                        # Too many weak frames in a row, or a chain that would start weak: start over.
+                        tentative = [e for e in tentative[-1:] if e['strong']]
+                    if is_strong and sum(e['strong'] for e in tentative) >= cfg['confirm_frames']:
                         status, reason = 'tracking', 'confirmed_entry'
                         scores['confirmed_entry'] = [e['fid'] for e in tentative]
                         for e in tentative:
                             guard.accept(e['pending'])
+                        # A re-seeded object is not in SAM's memory yet: condition on it.
+                        reprompted = reprompted or reseeded
                     else:
                         scores['entry_candidate'] = True
                 else:
@@ -974,6 +1037,7 @@ def run_tracker(job_dir, request, models):
                     target, target_small = obj, obj_small
                     prior.accept(obj_small)
                     accepted_areas.append(int(obj_small.sum()))
+                    last_seen = {'small': obj_small, 'position': position}
                     if completed or reprompted:
                         # The verified whole object becomes memory: later frames attend to all of it.
                         scores['conditioned'] = bool(models.condition(session, index, rgb, obj))
