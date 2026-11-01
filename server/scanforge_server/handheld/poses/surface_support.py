@@ -173,7 +173,8 @@ def _face_areas(vertices, faces):
 
 
 def clip_unsupported(obj_path: Path, destination: Path, sequence: Path, poses: dict, K,
-                     params: dict | None = None, rejected: dict | None = None) -> dict:
+                     params: dict | None = None, rejected: dict | None = None, remove_faces=None,
+                     max_carved_fraction: float = .6) -> dict:
     """Write the supported part of ``obj_path`` to ``destination`` (same MTL/texture names).
 
     A face is kept when at least two thirds of its vertices are supported. Returns the report
@@ -187,6 +188,24 @@ def clip_unsupported(obj_path: Path, destination: Path, sequence: Path, poses: d
     supported, distance = vertex_support(vertices, points, depths, p)
     keep = np.array([3 * int(supported[f].sum()) >= 2 * len(f) for f in faces])
     area = _face_areas(vertices, faces)
+    carve = {"status": "not_requested"}
+    if remove_faces is not None:  # silhouette_carve: surface the views saw through
+        remove_faces = np.asarray(remove_faces, bool)
+        if remove_faces.shape != keep.shape:
+            raise ValueError("surface support: carve mask does not match the OBJ faces")
+        whole = float(area.sum()) or 1.0
+        carved = float(area[keep & remove_faces].sum())
+        combined = keep & ~remove_faces
+        carve = {"carved_fraction_of_product": round(carved / (float(area[keep].sum()) or 1.0), 4),
+                 "carved_area_fraction": round(carved / whole, 4)}
+        # Judged against the support-clipped product; a refused carve keeps that product (never
+        # the unclipped mesh because of the carve).
+        if carve["carved_fraction_of_product"] > max_carved_fraction:
+            carve["status"] = "too_much"
+        elif not combined.any() or float(area[combined].sum()) / whole < p["min_kept_fraction"]:
+            carve["status"] = "below_support_guard"
+        else:
+            carve["status"], keep = "applied", combined
     total = float(area.sum()) or 1.0
     kept_area = float(area[keep].sum()) / total
     report = {"pose_source": "global_refinement", "frames": len(poses), "observed_points": int(len(points)),
@@ -194,6 +213,7 @@ def clip_unsupported(obj_path: Path, destination: Path, sequence: Path, poses: d
               "params": p, "vertices": int(len(vertices)), "vertices_supported": int(supported.sum()),
               "faces": len(faces), "faces_removed": int((~keep).sum()),
               "removed_face_fraction": float((~keep).mean()), "removed_area_fraction": 1.0 - kept_area,
+              "carve": carve,
               "vertex_distance_mm": {q: float(np.percentile(distance, v) * 1000) if np.isfinite(distance).all() else None
                                      for q, v in (("median", 50), ("p90", 90), ("p99", 99))}}
     if kept_area < p["min_kept_fraction"] or not keep.any():

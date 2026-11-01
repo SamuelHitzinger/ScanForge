@@ -55,6 +55,9 @@ ROUTE_DEFAULTS = {
     # (raw video depth). Silhouette / depth-jump pixels of the upsampled LiDAR fused into spiky
     # sheets on a real capture (docs/BUNDLESDF-ROUTE.md "Depth consistency").
     "depth_consistency": {},
+    # Silhouette carving of the product mesh (poses/silhouette_carve.py): overrides of its
+    # CARVE_DEFAULTS ({} = the defaults); None = off. Removes surface the tracked views saw through.
+    "silhouette_carve": {},
     # BundleSDF's frame 0 (the anchor): upstream fixes the object frame and its first model on it.
     # The video starts at the first frame that passes every anchor check (_anchor); leading frames
     # only, so no gap opens inside the video, and a recording without such a frame fails instead
@@ -87,7 +90,7 @@ ROUTE_DEFAULTS = {
 EDGE_BAND_PX = 3
 # An anchor's object may touch the border by at most this many pixels (edge_cut_max_px if set).
 ANCHOR_EDGE_MAX_PX = 20
-_NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_scale", "edge_cut_max_px", "depth_consistency",
+_NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_scale", "edge_cut_max_px", "depth_consistency", "silhouette_carve",
              "lead_min_area_fraction", "anchor_max_depth_ratio", "anchor_min_luma_fraction",
              "anchor_min_depth_fraction", "stall_timeout_s")
 # runner.py reads these; the host sets them only from cfg["test_faults"].
@@ -576,11 +579,27 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
         raise ValueError(f"textured mesh file name clash: {supported_name}")
     refined_poses = {fid: f.T_CO for fid, f in frames.items() if f.valid}
     depth_check, rejected = _depth_consistency(obj.parent, manifest)
-    support = surface_support.clip_unsupported(dest / obj.name, dest / supported_name, sequence, refined_poses,
-                                               manifest["intrinsics"]["K"], rejected=rejected)
-    support["unclipped"] = f"geometry/{obj.name}"
     from .registration_check import registration_consistency
     registration = registration_consistency(dest / obj.name, sequence, refined_poses, manifest["intrinsics"]["K"])
+    carve_cfg = route_config(cfg).get("silhouette_carve")
+    remove, max_carved = None, .6
+    if carve_cfg is None:
+        carving = {"status": "off"}
+    elif registration.get("status") != "consistent":
+        # Views registered to another phase would carve true surface.
+        carving = {"status": "skipped_registration_" + str(registration.get("status"))}
+    else:
+        from . import silhouette_carve
+        tracked = {fid: f.T_CO for fid, f in frames.items() if f.T_CO is not None}
+        remove, carving = silhouette_carve.carve(dest / obj.name, sequence, tracked, manifest["intrinsics"]["K"],
+                                                 carve_cfg)
+        max_carved = carving["params"]["max_removed_fraction"]
+    support = surface_support.clip_unsupported(dest / obj.name, dest / supported_name, sequence, refined_poses,
+                                               manifest["intrinsics"]["K"], rejected=rejected, remove_faces=remove,
+                                               max_carved_fraction=max_carved)
+    if remove is not None:  # the clip decides against the support-clipped product (surface_support)
+        carving.update(support.pop("carve", {}))
+    support["unclipped"] = f"geometry/{obj.name}"
     geometry_file = f"geometry/{supported_name}" if support["status"] == "applied" else f"geometry/{obj.name}"
     n_input = len(known)
     coverage = {"input_frames": n_input, "refined_keyframes": refined, "tracked_frames": tracked_ok,
@@ -597,7 +616,7 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
                                   "texture_files": [f"geometry/{n}" for n in texture],
                                   "coverage": coverage, "stream": manifest.get("stream", {}), "failed_frames": failed,
                                   "surface_support": support, "registration": registration,
-                                  "depth_consistency": depth_check,
+                                  "depth_consistency": depth_check, "silhouette_carve": carving,
                                   "anchor": manifest.get("anchor"),
                                   "settings": nc.get("settings", {}), "deviations": native.get("deviations", []),
                                   "note": "Depth-derived metre gauge (device depth); not E3-calibrated.",

@@ -506,3 +506,56 @@ What the full recording shows:
   depth on the hat.
 - **The dominant full-length defect is the registration break at the pick-up.** It fuses the sheet phase
   and the in-hand phase into a double shell. That is a tracking problem, not depth.
+
+### Silhouette carving of the product mesh (2026-11-02)
+
+**Why the mesh still looked spiky after the depth filter.** Upstream's global refinement teaches the SDF that space
+is empty only along rays inside the object mask dilated by 60 px (`nerf_runner.py`, ray selection), and only on
+keyframes (17 on the 4.8 s slice). Elsewhere the SDF may close space anywhere, and both support filters keep any
+surface near object depth. On the filtered slice, 36 % of the product surface lay where >= 3 of the 131 tracked
+views saw through it.
+
+**Rule** (`poses/silhouette_carve.py`, host side in `convert_route_output`; Sol critique and review). The
+classical visual hull (Laurentini 1994; space carving, Kutulakos & Seitz 2000) needs known viewpoints and exact
+silhouettes, so this version is conservative and evidence-pooled, in the spirit of probabilistic silhouette
+fusion (Franco & Boyer):
+- Views: every tracked frame whose own eroded object depth lies within 3 mm (median) of the mesh under its pose.
+  Nothing is carved unless the registration check is consistent.
+- A view CONTRADICTS a point when the point projects onto a non-object, non-excluded pixel >= 8 px from the mask,
+  where valid depth lies behind the point by max(10 mm, 3 % z). Missing depth is unknown, never empty. A view
+  SUPPORTS it when the pixel is object with matching depth.
+- Votes are pooled per viewpoint group (15 deg; directions measured from the points' centre, so a gauge change
+  does not alter them). A point is carvable with >= 2 contradicting groups, two contradicting views >= 15 deg
+  apart (group labels alone could be 2 deg apart), and more contradicting than supporting groups. A face goes
+  only when all its corners and its centre are carvable.
+- The view check is a heuristic rejection gate: it rejects frames of another phase, but it cannot prove a view
+  is right.
+- No island removal. Judged against the support-clipped product: removing > 60 % of it, or falling under the
+  support guard, is refused with a warning, and the support-clipped product stays (never the unclipped mesh).
+  Texture untouched (the same OBJ filtering as the honest-surface clip).
+- Route config `silhouette_carve`: `{}` (default) | overrides | `None` (off).
+
+**Measured** (saved runs re-converted, no GPU):
+
+| | before | after |
+|---|---|---|
+| Real slice: carved | | 36.6 % of the product (130/131 views, 9 groups) |
+| Real slice: extents | 124x126x102 mm | 93x120x103 mm |
+| Real slice held-out (carve with 16-frame blocks A, judge on blocks B, support-only baseline mesh): surface contradicted by >= 3 held-out views | 52.4 % | 32.2 % |
+| Real slice held-out: mask coverage median | 97.7 % | 97.3 % |
+| Real slice held-out: area | 475 cm2 | 337 cm2 |
+| Synthetic GT (same refinement output): carved | | 0.08 % of the product |
+| Synthetic GT: product median / p90 / > 5 mm | 2.33 / 5.06 mm / 10.6 % | 2.33 / 5.06 mm / 10.5 % |
+| Synthetic GT: coverage | 83.7 % | 83.7 % |
+
+The full recording is skipped: its registration is inconsistent. Blocks see other angles than the carving
+views, so the held-out number understates what all views remove. Render: %TEMP%\sf-depth\paired\r_on_carved_render.png.
+
+**What still looks black is missing texture, not geometry.** Upstream texturing forward-splats each keyframe
+object pixel into one texel of a 512x512 atlas, with no fill. Unhit texels stay exactly (0,0,0):
+- slice (17 keyframes): 67.7 % of the product surface samples hit texels that are exactly (0,0,0) (15 % of the
+  atlas written);
+- full recording (124 keyframes): 27.4 % unwritten.
+
+86 % of the unwritten slice surface was seen with matching depth by some tracked view (53 % by a keyframe).
+Next: fill the texture (more views and/or in-chart filling or the SDF's colour field).

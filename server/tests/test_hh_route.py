@@ -784,7 +784,8 @@ def test_route_publishes_the_supported_mesh_and_keeps_the_unclipped_one(tmp_path
     from scanforge_server.handheld.poses import bundlesdf_route as route, contract, surface_support
     calls = {}
 
-    def fake_clip(obj_path, destination, sequence, poses, K, params=None, rejected=None):
+    def fake_clip(obj_path, destination, sequence, poses, K, params=None, rejected=None, remove_faces=None,
+                  max_carved_fraction=.6):
         calls.update(sequence=sequence, poses=sorted(poses), K=K, rejected=sorted(rejected or {}))
         lines = obj_path.read_text().splitlines()
         shutil.copyfile(obj_path, destination)

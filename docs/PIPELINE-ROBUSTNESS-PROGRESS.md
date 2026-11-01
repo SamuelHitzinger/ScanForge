@@ -132,3 +132,9 @@ production run in rec2_prod/; upstream sources in upstream/; brief for Sol: PLAN
 - Next (not started): pick-up registration break (tracking), silhouette/space-carving clip of the product mesh,
   ARKit-confidence capture test (no app change needed: experimental "Rear LiDAR (ARKit sceneDepth)" already
   records conf/; the server stores it in hh/depth/*.npz 'conf' but does not use it yet), full-length GPU memory.
+- 2026-11-02: user asked why it still looks spiky. Findings: (1) upstream refinement only learns free space within
+  ~30 px of the mask on keyframes (17 on the slice): 36 % of the product lay where tracked views saw through it;
+  (2) the black is mostly UNTEXTURED surface (upstream forward-splats keyframe pixels into a 512^2 atlas, no fill:
+  67.7 % of slice surface samples exactly 0,0,0; full recording 27.4 %). Built silhouette carving
+  (poses/silhouette_carve.py; Sol critique + review folded in): real slice carved 36.6 % of the product, held-out
+  contradicted 52.4 -> 32.2 %, coverage 97.7 -> 97.3 %; synthetic GT unchanged (0.08 % carved). Next: texture fill.

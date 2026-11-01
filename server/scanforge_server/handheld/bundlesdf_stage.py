@@ -46,6 +46,8 @@ def summary(result) -> dict:
             "registration": {k: v for k, v in (d.get("registration") or {}).items() if k != "per_frame_mm"},
             "depth_consistency": {k: (d.get("depth_consistency") or {}).get(k)
                                   for k in ("status", "kept_fraction", "supported_fraction", "contradicted_fraction")},
+            "silhouette_carve": {k: (d.get("silhouette_carve") or {}).get(k)
+                                 for k in ("status", "carved_fraction_of_product", "views_used", "views_rejected")},
             "anchor": {k: (d.get("anchor") or {}).get(k) for k in ("frame_id", "measured", "skipped_counts")}}
 
 
@@ -72,6 +74,10 @@ def warnings_for(result) -> list[str]:
     if depth.get("status") == "insufficient_evidence":
         out.append(f"Only {depth['kept_fraction']:.0%} of the object depth was confirmed by neighbouring frames, too "
                    "little to filter it; the model was built from unfiltered depth and may show spiky surface.")
+    carving = d.get("silhouette_carve") or {}
+    if carving.get("status") in ("too_much", "below_support_guard"):
+        out.append(f"The camera views saw through {carving['carved_fraction_of_product']:.0%} of the BundleSDF surface, "
+                   "too much to remove safely; it was kept. Check the poses and masks.")
     registration = d.get("registration") or {}
     if registration.get("status") == "inconsistent":
         out.append(f"BundleSDF's poses disagree with its own surface: only {registration['agreeing_fraction']:.0%} "
