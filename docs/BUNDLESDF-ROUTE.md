@@ -419,6 +419,21 @@ sent explicitly as `off`).
   | silhouette coverage | 99.9 % | 98.2 % |
   | product mesh area / extents | 644 cm2 / 120x142x115 mm | 310 cm2 / 107x120x90 mm |
 
+  These two runs also differ in tracking, and the result does not reproduce: the final run on the
+  committed code (filter on, commit 3bc5681) gave 27.1 % median, 474 cm2. The PAIRED test below
+  holds the tracking fixed.
+- Real slice, PAIRED (saved tracking of that final run, refinement rerun off / on):
+
+  | | off | on |
+  |---|---|---|
+  | surface in seen-empty space, median / mean / p90 | 24.3 / 26.7 / 38.1 % | 26.8 / 25.2 / 31.8 % |
+  | approx. area in seen-empty space (mean x area) | 186 cm2 | 120 cm2 |
+  | product mesh area / extents | 695 cm2 / 135x144x117 mm | 475 cm2 / 124x126x102 mm |
+  | silhouette coverage | 99.8 % | 98.2 % |
+  | registration median | 1.17 mm | 1.09 mm |
+
+  So the filter removes about a third of the surface in seen-empty space, mostly the long spikes;
+  the large black flaps stay. Most of the remaining bad surface is not depth noise.
 - Synthetic `hand_object`, PAIRED: the same saved tracking, global refinement rerun with the filter
   off / on (`--mode global_refine`; upstream seeds it):
 
@@ -460,3 +475,34 @@ provisional (1.2-1.25 give the same anchors, 1.4 does not), and there is still n
 sensor-sample requirement.
 Checked with the committed `_anchor` on both recordings (CPU): duck 118, second recording 8, slice 252. Depth
 is now read for every candidate: 20-24 s per full recording, before the container starts.
+
+### Full second recording (2026-11-01, commit 3bc5681, filter on)
+
+The full second recording (2092 frames, 1200 tracking frames) went through masks and the route at production
+settings. The driver (%TEMP%\sf-depth\full\full.py) adds a temporary fast-tier case; it is not committed.
+Results, JSON and renders: data\fast_tier\results\2026-11-01-full-recording.
+
+- **Default settings** (10 deg, online scale 2): a worker died during tracking at ~frame 1402
+  (`SCANFORGE_WORKER_DIED`, 12.5 GB board peak, 1661 s). The fast tier runs one attempt and has no fallback.
+- **With the stage's own fallback** (`route.lighter`: 15 deg, online scale 4), filter on: finished in 1881 s.
+  - Anchor 11 (the tier's fresh masks; 8 with the job's stored masks).
+  - Depth filter: 124 keyframes, kept 75.6 %, supported 49.8 %, contradicted 18.1 %, 25 low-evidence frames.
+  - `SCANFORGE_SUPPORT faces 52232 -> 44356, pieces 7665 -> 1`.
+  - Registration INCONSISTENT: 25 % of keyframes within 5 mm, median 55.6 mm, disagreeing span 805-2080.
+    That is the pick-up break this recording showed before.
+  - Board peak 15.2 GB, over the tier's 14.5 GB budget.
+  - Held-out frames: surface in seen-empty space median 32 % (mean 50 %, p90 96 %: frames registered to
+    the other phase), silhouette coverage median 74 %.
+  - Product mesh 444 cm2, 107x125x96 mm.
+- **Filter off, same fallback settings:** the worker died in tracking at frame 1545 (15.4 GB peak), before
+  the filter's place in the run. So there is no full-length off/on pair. Even the fallback settings sit at
+  the edge of the 16 GB card here.
+
+What the full recording shows:
+- **The spiky black sheets are mainly a slice effect.** The slice is 4.8 s, one side and ~90 deg of turn.
+  With every side observed, the full-length model is textured purple almost everywhere; the black flaps
+  of the slice were surface no view constrained or textured, plus mixed-pixel spikes (the filter's part).
+- **The glossy black hat and cone still come out porous and speckled.** That is the material's share: weak
+  depth on the hat.
+- **The dominant full-length defect is the registration break at the pick-up.** It fuses the sheet phase
+  and the in-hand phase into a double shell. That is a tracking problem, not depth.

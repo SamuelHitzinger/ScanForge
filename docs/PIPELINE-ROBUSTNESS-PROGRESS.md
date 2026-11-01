@@ -116,3 +116,19 @@ production run in rec2_prod/; upstream sources in upstream/; brief for Sol: PLAN
 - Docs: BUNDLESDF-ROUTE.md "Depth consistency for the global refinement". Next: commit, final production runs on the
   committed code (real + synthetic), stamping runs, then the full second recording (filter on, then off) into
   data\fast_tier\results\2026-11-01-full-recording (driver %TEMP%\sf-depth\full\full.py).
+- Committed 3bc5681. Final runs on it: real production registration 100 %/1.09 mm, filter kept 80.0 % (3 low-evidence
+  frames), held-out seen-empty surface 27.1 % median (the earlier 18.2 % did not reproduce: run variance), 8.1 GB;
+  synthetic production p90 5.50 mm, coverage 79.0 %, 9.6 GB. Stamps: masks tier PASSED, route tier passed.
+- Paired real (saved tracking of final_real): seen-empty surface mean 26.7 -> 25.2 %, p90 38.1 -> 31.8 %, area
+  695 -> 475 cm2 (approx. bad area 186 -> 120 cm2), coverage 99.8 -> 98.2 %. Modest: the flaps are SDF surface in
+  unconstrained space, not depth noise. Renders %TEMP%\sf-depth\paired\r_{off,on}_render.png.
+- Running (detached, %TEMP%\sf-depth\full\run_full.sh, log full.log): full second recording, filter on, then off,
+  into data\fast_tier\results\2026-11-01-full-recording (off in filter_off\).
+- Full second recording (requested by the user via the lead thread): default settings -> worker died ~frame 1402;
+  stage fallback settings (lighter) filter ON finished but registration inconsistent (25 %, span 805-2080 = the
+  pick-up break), 15.2 GB; filter OFF with the same settings died in tracking (frame 1545, 15.4 GB) -> no
+  full-length pair, third attempt skipped. Renders in data\fast_tier\results\2026-11-01-full-recording.
+  Details: BUNDLESDF-ROUTE.md "Full second recording".
+- Next (not started): pick-up registration break (tracking), silhouette/space-carving clip of the product mesh,
+  ARKit-confidence capture test (no app change needed: experimental "Rear LiDAR (ARKit sceneDepth)" already
+  records conf/; the server stores it in hh/depth/*.npz 'conf' but does not use it yet), full-length GPU memory.
