@@ -271,6 +271,23 @@ def _sha256(path: Path, limit: int | None = None) -> tuple[str, int]:
 GAP_FACTOR = 2.0
 
 
+# Longest timestamp gap that is merely counted (frame-to-frame tracking limit, hh_max_track_gap_s).
+TRACK_GAP_WARN_S = 0.2
+
+
+def _nearest_offsets(t_rgb, t_dep):
+    """t_depth - t_rgb of each RGB frame's nearest depth sample within half a depth interval
+    (adapter.pair_depth's rule); RGB frames without such a sample are left out."""
+    if len(t_rgb) == 0 or len(t_dep) == 0:
+        return np.array([], dtype=float)
+    half = (float(np.median(np.diff(t_dep))) / 2 if len(t_dep) > 1 else np.inf) + 1e-9
+    j = np.clip(np.searchsorted(t_dep, t_rgb), 1, max(1, len(t_dep) - 1))
+    lo, hi = t_dep[np.clip(j - 1, 0, len(t_dep) - 1)], t_dep[np.clip(j, 0, len(t_dep) - 1)]
+    nearest = np.where(np.abs(lo - t_rgb) <= np.abs(hi - t_rgb), lo, hi)
+    off = nearest - t_rgb
+    return off[np.abs(off) <= half]
+
+
 def _gaps(t: list[float], ids: list[int]) -> dict:
     """Intervals > 2x the median interval, and timestamps that don't increase."""
     out = {"count": 0, "median_interval_s": None, "longest_s": None, "backwards": 0, "list": []}
@@ -664,7 +681,13 @@ class Bundle:
         dep_rows = self.depth_frames()
         t_rgb = np.array([f["t_rgb"] for f in rgb_rows], dtype=float)
         t_dep = np.array([f["t_depth"] for f in dep_rows], dtype=float)
-        pair = np.array([f["t_depth"] - f["t_rgb"] for f in self.frames if "t_depth" in f and "t_rgb" in f], dtype=float)
+        # Ingest pairs every RGB frame with the depth sample NEAREST in time (adapter.pair_depth),
+        # not with the depth stored in the same frames.jsonl row: AVFoundation's synchronizer hands
+        # the phone each LiDAR map one frame after its colour frame, so same-row offsets are a
+        # constant frame interval that never reaches reconstruction. Report the actual pairing.
+        same_row = np.array([f["t_depth"] - f["t_rgb"] for f in self.frames if "t_depth" in f and "t_rgb" in f],
+                            dtype=float)
+        pair = _nearest_offsets(t_rgb, np.sort(t_dep))
         gaps = {"rgb": _gaps(t_rgb.tolist(), [f["id"] for f in rgb_rows]),
                 "depth": _gaps(t_dep.tolist(), [f["id"] for f in dep_rows])}
         timing = {
@@ -674,12 +697,15 @@ class Bundle:
             "rgb_depth_offset_median_ms": float(np.median(pair) * 1000) if len(pair) else None,
             "rgb_depth_offset_max_ms": float(np.abs(pair).max() * 1000) if len(pair) else None,
             "rgb_gaps": gaps["rgb"]["count"], "depth_gaps": gaps["depth"]["count"],
+            "same_row_offset_median_ms": float(np.median(same_row) * 1000) if len(same_row) else None,
         }
         if timing["rgb_depth_offset_max_ms"] is not None and timing["rgb_depth_offset_max_ms"] > 20:
             warnings.append(f"RGB and depth timestamps differ by up to {timing['rgb_depth_offset_max_ms']:.0f} ms.")
         for name, label in (("rgb", "RGB"), ("depth", "depth")):
             g = gaps[name]
-            if g["count"]:
+            # Short gaps (a dropped frame or two) are counted in timing; only a gap longer than
+            # frame-to-frame tracking bridges is worth a warning.
+            if g["count"] and g["longest_s"] > TRACK_GAP_WARN_S:
                 warnings.append(f"{g['count']} gap(s) in the {label} timestamps (longest {g['longest_s']:.2f} s).")
             if g["backwards"]:
                 warnings.append(f"{g['backwards']} {label} timestamp(s) repeat or go backwards.")
@@ -688,7 +714,9 @@ class Bundle:
         if flags["rgb_dropped"]:
             warnings.append(f"{flags['rgb_dropped']} frame(s) have no video image (dropped on the phone).")
         if flags["depth_missing"]:
-            warnings.append(f"{flags['depth_missing']} frame(s) have no depth (dropped on the phone).")
+            n = len(self.frames)
+            warnings.append(f"{flags['depth_missing']} of {n} frames ({flags['depth_missing'] / max(n, 1):.0%}) have no "
+                            "depth (the phone discarded late depth data); those frames are skipped.")
         with_k = [f for f in self.frames if "K" in f or "K_ref" in f]
         if not with_k:
             warnings.append("No per-frame intrinsics recorded.")

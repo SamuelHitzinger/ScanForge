@@ -365,3 +365,19 @@ def test_invalid_intrinsics_are_reported_not_divided_by(tmp_path, capsys):
     assert e0.main([str(bad), str(good), "--no-sharpness"]) == 1   # bad one has errors, no crash
     out = capsys.readouterr().out
     assert "good" in out and "bad" in out
+
+
+def test_depth_one_row_late_is_paired_by_time_not_reported_as_offset(tmp_path):
+    """AVFoundation's synchronizer delivers each LiDAR map one frame after its colour frame; ingest
+    pairs by nearest time, so the check must not warn about a 33 ms offset."""
+    root = make_bundle(tmp_path / "rec")
+    rows = [json.loads(l) for l in (root / "frames.jsonl").read_text().splitlines() if l.strip()]
+    times = [r["t_rgb"] for r in rows]
+    for i, r in enumerate(rows):  # depth stored one row late: each row carries the previous frame's depth time
+        if "t_depth" in r:
+            r["t_depth"] = times[i - 1] if i else times[0] - 1 / 30
+    (root / "frames.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    r = hb.Bundle.load(root).verify()
+    assert r["timing"]["rgb_depth_offset_max_ms"] < 1
+    assert r["timing"]["same_row_offset_median_ms"] == pytest.approx(-1000 / 30, abs=0.5)
+    assert not any("timestamps differ" in w for w in r["warnings"])
