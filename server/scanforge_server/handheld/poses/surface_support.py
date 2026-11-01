@@ -29,9 +29,12 @@ SUPPORT_DEFAULTS = {
 }
 
 
-def observed_object_points(sequence: Path, poses: dict, K, params: dict | None = None):
+def observed_object_points(sequence: Path, poses: dict, K, params: dict | None = None,
+                           rejected: dict | None = None):
     """OBJECT-labelled depth of ``sequence`` (the upstream video dir: depth/, masks/ as written by
     prepare_route_input) back-projected into the object frame with ``poses`` {frame id: T_CO}.
+    ``rejected`` {frame id: (H, W) bool}: depth the refinement's consistency filter dropped; removed
+    after the silhouette erosion, so the filter's own holes are not eroded further.
     Returns (points (N, 3) metres, depth z (N,) metres of each point's observation)."""
     p = {**SUPPORT_DEFAULTS, **(params or {})}
     K = np.asarray(K, float).reshape(3, 3)
@@ -47,6 +50,11 @@ def observed_object_points(sequence: Path, poses: dict, K, params: dict | None =
         mask = (mask if mask.ndim == 2 else mask[..., 0]) > 0
         if kernel is not None:
             mask = cv2.erode(mask.astype(np.uint8), kernel) > 0
+        drop = (rejected or {}).get(fid)
+        if drop is not None:
+            if drop.shape != mask.shape:
+                raise ValueError(f"surface support: frame {fid} rejected-depth mask {drop.shape} != {mask.shape}")
+            mask &= ~drop
         z = depth.astype(np.float64) / 1000
         v, u = np.nonzero(mask & (z >= p["near_m"]) & (z <= p["far_m"]))
         if len(u) == 0:
@@ -165,7 +173,7 @@ def _face_areas(vertices, faces):
 
 
 def clip_unsupported(obj_path: Path, destination: Path, sequence: Path, poses: dict, K,
-                     params: dict | None = None) -> dict:
+                     params: dict | None = None, rejected: dict | None = None) -> dict:
     """Write the supported part of ``obj_path`` to ``destination`` (same MTL/texture names).
 
     A face is kept when at least two thirds of its vertices are supported. Returns the report
@@ -175,13 +183,14 @@ def clip_unsupported(obj_path: Path, destination: Path, sequence: Path, poses: d
     vertices, faces = read_obj_faces(obj_path)
     if not faces:
         raise ValueError("surface support: the mesh has no faces")
-    points, depths = observed_object_points(sequence, poses, K, p)
+    points, depths = observed_object_points(sequence, poses, K, p, rejected)
     supported, distance = vertex_support(vertices, points, depths, p)
     keep = np.array([3 * int(supported[f].sum()) >= 2 * len(f) for f in faces])
     area = _face_areas(vertices, faces)
     total = float(area.sum()) or 1.0
     kept_area = float(area[keep].sum()) / total
     report = {"pose_source": "global_refinement", "frames": len(poses), "observed_points": int(len(points)),
+              "depth_rejected_frames": sum(1 for fid in poses if fid in (rejected or {})),
               "params": p, "vertices": int(len(vertices)), "vertices_supported": int(supported.sum()),
               "faces": len(faces), "faces_removed": int((~keep).sum()),
               "removed_face_fraction": float((~keep).mean()), "removed_area_fraction": 1.0 - kept_area,

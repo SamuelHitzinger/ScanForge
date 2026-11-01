@@ -276,7 +276,7 @@ def textured_obj(folder: Path, offset=(0, 0, .4)):
     return mesh
 
 
-def native_route(manifest, out: Path, *, refined=(0, 5), failed=(1,), first_failed=False):
+def native_route(manifest, out: Path, *, refined=(0, 5), failed=(1,), first_failed=False, depth_report=True):
     from scanforge_server.handheld.poses.bundlesdf import UPSTREAM_COMMIT
     textured_obj(out / "0")
     frames = []
@@ -295,6 +295,14 @@ def native_route(manifest, out: Path, *, refined=(0, 5), failed=(1,), first_fail
                               "settings": {"SCANFORGE_N_TRAIN_IMAGE": "500"}, "processed": len(frames),
                               "first_frame_failed": first_failed}]}
     (out / "result.json").write_text(json.dumps(native))
+    if depth_report:  # the container's depth consistency filter (scanforge_route.filter_refinement_depth)
+        size = (manifest["intrinsics"]["height"], manifest["intrinsics"]["width"])
+        drop = np.zeros(size, bool)
+        np.savez_compressed(out / "0/scanforge_depth_rejected.npz", __shape__=np.array(size),
+                            f_000000=np.packbits(drop))
+        (out / "0/scanforge_depth_filter.json").write_text(json.dumps(
+            {"status": "applied", "kept_fraction": 1., "frames": [{"frame": "f_000000", "kept": 1.}],
+             "implementation_sha256": script("scanforge_route").implementation_digest()}))
     return native
 
 
@@ -776,8 +784,8 @@ def test_route_publishes_the_supported_mesh_and_keeps_the_unclipped_one(tmp_path
     from scanforge_server.handheld.poses import bundlesdf_route as route, contract, surface_support
     calls = {}
 
-    def fake_clip(obj_path, destination, sequence, poses, K, params=None):
-        calls.update(sequence=sequence, poses=sorted(poses), K=K)
+    def fake_clip(obj_path, destination, sequence, poses, K, params=None, rejected=None):
+        calls.update(sequence=sequence, poses=sorted(poses), K=K, rejected=sorted(rejected or {}))
         lines = obj_path.read_text().splitlines()
         shutil.copyfile(obj_path, destination)
         return {"status": "applied", "file": destination.name, "removed_area_fraction": .25,

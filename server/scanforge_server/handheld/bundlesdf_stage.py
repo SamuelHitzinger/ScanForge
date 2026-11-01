@@ -44,6 +44,8 @@ def summary(result) -> dict:
             "surface_support": {k: (d.get("surface_support") or {}).get(k)
                                 for k in ("status", "removed_area_fraction", "removed_face_fraction")},
             "registration": {k: v for k, v in (d.get("registration") or {}).items() if k != "per_frame_mm"},
+            "depth_consistency": {k: (d.get("depth_consistency") or {}).get(k)
+                                  for k in ("status", "kept_fraction", "supported_fraction", "contradicted_fraction")},
             "anchor": {k: (d.get("anchor") or {}).get(k) for k in ("frame_id", "measured", "skipped_counts")}}
 
 
@@ -66,6 +68,10 @@ def warnings_for(result) -> list[str]:
     if support.get("status") == "insufficient_support":
         out.append(f"Only {1 - support['removed_area_fraction']:.0%} of the BundleSDF surface is supported by "
                    "observed object depth; the unclipped mesh is used. Check the result for guessed surface.")
+    depth = d.get("depth_consistency") or {}
+    if depth.get("status") == "insufficient_evidence":
+        out.append(f"Only {depth['kept_fraction']:.0%} of the object depth was confirmed by neighbouring frames, too "
+                   "little to filter it; the model was built from unfiltered depth and may show spiky surface.")
     registration = d.get("registration") or {}
     if registration.get("status") == "inconsistent":
         out.append(f"BundleSDF's poses disagree with its own surface: only {registration['agreeing_fraction']:.0%} "

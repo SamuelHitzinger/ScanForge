@@ -57,7 +57,7 @@ def containers():
     return [c for c in p.stdout.split() if c]
 
 
-def run(root: Path, case_name: str, faults: bool, production: bool = False):
+def run(root: Path, case_name: str, faults: bool, production: bool = False, overrides: dict | None = None):
     from fast_tier import build
     from scanforge_server.config import settings
     from scanforge_server.handheld.poses import bundlesdf_route as route
@@ -100,7 +100,9 @@ def run(root: Path, case_name: str, faults: bool, production: bool = False):
     try:
         # production=True: the job's real settings (one attempt), to tell fast-preset effects from data limits.
         knobs = {'stall_timeout_s': 1200, 'timeout_s': 3 * TIME_BOUND_S, 'attempts': 1} if production else             {'stall_timeout_s': 600, 'timeout_s': TIME_BOUND_S}
+        knobs.update(overrides or {})  # measurement runs only (e.g. {"depth_consistency": null} for a before run)
         cfg = route.route_config(knobs) if production else route.fast_route_config(knobs)
+        result['overrides'] = overrides or {}
         result['quality'] = 'production' if production else 'fast'
         pose = route.run_route(work, cfg,
                                progress=lambda f, text='': print(f'@@route {time.perf_counter() - began:6.0f}s {f:.3f} {text}',
@@ -108,6 +110,10 @@ def run(root: Path, case_name: str, faults: bool, production: bool = False):
         diagnostics = pose.component(0).diagnostics
         registration = {k: v for k, v in (diagnostics.get('registration') or {}).items() if k != 'per_frame_mm'}
         anchor = diagnostics.get('anchor') or {}
+        support = diagnostics.get('surface_support') or {}
+        result.update(depth_consistency=diagnostics.get('depth_consistency'),
+                      surface_support={k: support.get(k) for k in ('status', 'removed_area_fraction', 'faces',
+                                                                   'faces_removed', 'observed_points')})
         result.update(route_seconds=round(time.perf_counter() - began, 1), registration=registration, anchor=anchor,
                       frames_tracked=diagnostics.get('frames_tracked'), keyframes=diagnostics.get('keyframes'))
         if registration.get('status') not in ('consistent', 'inconsistent'):

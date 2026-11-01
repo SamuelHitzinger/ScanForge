@@ -9,6 +9,7 @@ route's sparse pose contender; this module reuses its environment/probe/depth he
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -25,7 +26,7 @@ from PIL import Image
 from ...config import settings
 from .. import labels, transitions as transition_policy
 from ..provenance import atomic_json, mask_directory, sha256
-from .bundlesdf import (DEFAULT_IMAGE, UPSTREAM_COMMIT, EnvironmentBlocked, _code_hash, _command,
+from .bundlesdf import (DEFAULT_IMAGE, SCRIPTS, UPSTREAM_COMMIT, EnvironmentBlocked, _code_hash, _command,
                         _depth_mm, _inside, _read, _usable, _wsl_path, probe_environment)
 from . import surface_support
 from .contract import Component, FramePose, PoseResult, backend_block, orthonormalize, write_revision
@@ -49,13 +50,26 @@ ROUTE_DEFAULTS = {
     # pixels within EDGE_BAND_PX of an edge); None keeps them. A truncated view's mask edge is not
     # the object's edge and its partial cloud registers confidently but wrongly.
     "edge_cut_max_px": None,
+    # Temporal depth consistency of the global refinement's depth (scanforge_route.py
+    # filter_refinement_depth): overrides of its DEPTH_DEFAULTS ({} = the defaults); None = upstream
+    # (raw video depth). Silhouette / depth-jump pixels of the upsampled LiDAR fused into spiky
+    # sheets on a real capture (docs/BUNDLESDF-ROUTE.md "Depth consistency").
+    "depth_consistency": {},
     # BundleSDF's frame 0 (the anchor): upstream fixes the object frame and its first model on it.
     # The video starts at the first frame that passes every anchor check (_anchor); leading frames
     # only, so no gap opens inside the video, and a recording without such a frame fails instead
     # of starting on a bad one. Both real recordings began on a bad anchor (duck: a sliver of hat
     # at the border; second recording: an underexposed, border-cut frame 0, after which every
     # pose was off by ~0.1-0.2 m). None switches the single check off.
-    "lead_min_area_fraction": .7,  # object area >= this x the median object area
+    # PHYSICAL object size, area x (median object depth)^2, >= this x its median: the whole object,
+    # wherever it is. Apparent area skipped every frame of an object lying farther away (the fast
+    # tier's pick-up slice started after the pick-up).
+    "lead_min_area_fraction": .7,
+    # median object depth <= this x its median: the anchor sees the object at the recording's usual
+    # distance (fewer and noisier LiDAR samples farther away). The duck recording's approach frames
+    # 97-122 are whole but 1.3-1.6x farther; its entry frames registered ~62 mm off in an earlier run.
+    # Provisional value (1.2-1.25 gave the same anchors on both real recordings, 1.4 did not).
+    "anchor_max_depth_ratio": 1.25,
     # mean luma of the frame and of the object's box >= this x their medians (second recording:
     # frame 0 at 85 while auto-exposure ramped, ~140 a second later)
     "anchor_min_luma_fraction": .7,
@@ -73,8 +87,9 @@ ROUTE_DEFAULTS = {
 EDGE_BAND_PX = 3
 # An anchor's object may touch the border by at most this many pixels (edge_cut_max_px if set).
 ANCHOR_EDGE_MAX_PX = 20
-_NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_scale", "edge_cut_max_px",
-             "lead_min_area_fraction", "anchor_min_luma_fraction", "anchor_min_depth_fraction", "stall_timeout_s")
+_NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_scale", "edge_cut_max_px", "depth_consistency",
+             "lead_min_area_fraction", "anchor_max_depth_ratio", "anchor_min_luma_fraction",
+             "anchor_min_depth_fraction", "stall_timeout_s")
 # runner.py reads these; the host sets them only from cfg["test_faults"].
 TEST_FAULTS = {"kill_worker_after_s": "SCANFORGE_TEST_KILL_WORKER_AFTER_S",
                "stall_after_s": "SCANFORGE_TEST_STALL_AFTER_S"}
@@ -163,7 +178,8 @@ def _edge_pixels(mask):
     return int(mask.sum() - inner)
 
 
-_ANCHOR_ADVICE = {"object_too_small": "the object is small in the picture",
+_ANCHOR_ADVICE = {"object_too_small": "only part of the object is visible",
+                  "object_farther_than_usual": "the object is farther away than in the rest of the recording",
                   "object_cut_by_image_border": "the object is cut by the image border",
                   "underexposed": "the picture is darker than the rest of the recording",
                   "no_paired_depth": "the frame has no depth",
@@ -181,15 +197,19 @@ def _reason_counts(skipped):
 def _anchor(root, frames, statuses, masks, size, inference, cfg):
     """BundleSDF's frame 0: the first usable tracking frame (time order) that passes every check.
 
-    Checks: object area >= lead_min_area_fraction x the median object area of usable frames;
-    object not cut by the border (<= edge_cut_max_px or ANCHOR_EDGE_MAX_PX pixels in the edge
-    band); mean luma of the whole frame and of the object's bounding box >= anchor_min_luma_fraction
-    x their medians over usable frames; paired depth with valid depth (the input video's own
-    validity, so the frame cannot be dropped later) on >= anchor_min_depth_fraction of the object.
-    Images and labels are compared on the inference grid exactly as prepare_route_input writes
-    them. Returns (id, report); raises AnchorError when no frame qualifies.
+    Checks: physical object size, area x (median object depth)^2, >= lead_min_area_fraction x its
+    median; median object depth <= anchor_max_depth_ratio x its median (both medians over the
+    whole, depth-backed usable frames: not border-cut, enough object depth); object not cut by the
+    border (<= edge_cut_max_px or ANCHOR_EDGE_MAX_PX pixels in the edge band); mean luma of the
+    whole frame and of the object's bounding box >= anchor_min_luma_fraction x their medians over
+    usable frames; paired depth with valid depth (the input video's own validity, so the frame
+    cannot be dropped later) on >= anchor_min_depth_fraction of the object. Images, labels and
+    depth are compared on the inference grid exactly as prepare_route_input writes them.
+    Returns (id, report); raises AnchorError when no frame qualifies.
     """
     rows = []
+    depth_fraction = cfg["anchor_min_depth_fraction"]
+    edge_limit = cfg["edge_cut_max_px"] if cfg["edge_cut_max_px"] is not None else ANCHOR_EDGE_MAX_PX
     for f in frames:
         fid = int(f["id"])
         if f.get("use", {}).get("track") is not True or not _usable(statuses.get(fid, {})):
@@ -204,19 +224,34 @@ def _anchor(root, frames, statuses, masks, size, inference, cfg):
         if gray.shape[::-1] != tuple(size):
             gray = cv2.resize(gray, size, interpolation=cv2.INTER_AREA)
         obj = label == labels.OBJECT
+        area = int(obj.sum())
         box = 0.
-        if obj.any():
+        if area:
             ys, xs = np.nonzero(obj)
             box = float(gray[ys.min():ys.max() + 1, xs.min():xs.max() + 1].mean())
-        rows.append({"frame": f, "id": fid, "obj": obj, "area": int(obj.sum()), "edge": _edge_pixels(obj),
-                     "luma": float(gray.mean()), "object_luma": box})
+        depth_valid = z = None
+        path = root / f"hh/depth/f_{fid:06d}.npz"
+        if area and f.get("depth") is not None and path.exists():
+            mm = _depth_mm(path, inference)[obj]
+            depth_valid = int((mm > 0).sum()) / area
+            z = float(np.median(mm[mm > 0])) / 1000 if depth_valid else None
+        rows.append({"id": fid, "area": area, "edge": _edge_pixels(obj), "luma": float(gray.mean()),
+                     "object_luma": box, "depth_valid": depth_valid, "depth_m": z,
+                     "physical": area * z * z if z else None})
     if not rows:
         raise AnchorError("BundleSDF cannot start: no tracking frame has a usable object mask.")
     median = {k: float(np.median([r[k] for r in rows])) for k in ("area", "luma", "object_luma")}
+    # Size and distance references: the whole object with depth (a border-cut or depth-less view
+    # says nothing about the object's size); every frame with depth if there is none such.
+    whole = [r for r in rows if r["physical"] and r["edge"] <= edge_limit
+             and (depth_fraction is None or r["depth_valid"] >= depth_fraction)] or [r for r in rows if r["physical"]]
+    for key in ("physical", "depth_m"):
+        median[key] = float(np.median([r[key] for r in whole])) if whole else None
     area_fraction, luma_fraction = cfg["lead_min_area_fraction"], cfg["anchor_min_luma_fraction"]
-    depth_fraction = cfg["anchor_min_depth_fraction"]
-    edge_limit = cfg["edge_cut_max_px"] if cfg["edge_cut_max_px"] is not None else ANCHOR_EDGE_MAX_PX
-    checks = {"min_area_px": area_fraction * median["area"] if area_fraction is not None else None,
+    depth_ratio = cfg["anchor_max_depth_ratio"]
+    checks = {"min_physical_px_m2": area_fraction * median["physical"]
+              if area_fraction is not None and median["physical"] else None,
+              "max_depth_m": depth_ratio * median["depth_m"] if depth_ratio is not None and median["depth_m"] else None,
               "max_edge_px": edge_limit,
               "min_luma": luma_fraction * median["luma"] if luma_fraction is not None else None,
               "min_object_luma": luma_fraction * median["object_luma"] if luma_fraction is not None else None,
@@ -224,27 +259,26 @@ def _anchor(root, frames, statuses, masks, size, inference, cfg):
     skipped = {}
     for r in rows:
         reasons = []
-        if r["area"] == 0 or (checks["min_area_px"] is not None and r["area"] < checks["min_area_px"]):
+        if r["area"] == 0 or (checks["min_physical_px_m2"] is not None and r["physical"] is not None
+                              and r["physical"] < checks["min_physical_px_m2"]):
             reasons.append("object_too_small")
+        if checks["max_depth_m"] is not None and r["depth_m"] is not None and r["depth_m"] > checks["max_depth_m"]:
+            reasons.append("object_farther_than_usual")
         if r["edge"] > edge_limit:
             reasons.append("object_cut_by_image_border")
         if checks["min_luma"] is not None and (r["luma"] < checks["min_luma"]
                                                or r["object_luma"] < checks["min_object_luma"]):
             reasons.append("underexposed")
-        depth_valid = None
-        if not reasons:  # depth last: the expensive check, only for otherwise good candidates
-            path = root / f"hh/depth/f_{r['id']:06d}.npz"
-            if r["frame"].get("depth") is None or not path.exists():
-                reasons.append("no_paired_depth")
-            else:
-                depth_valid = int((r["obj"] & (_depth_mm(path, inference) > 0)).sum()) / r["area"]
-                if depth_valid == 0 or (depth_fraction is not None and depth_valid < depth_fraction):
-                    reasons.append("too_little_object_depth")
+        if r["area"] and r["depth_valid"] is None:
+            reasons.append("no_paired_depth")
+        elif r["area"] and (r["depth_valid"] == 0 or (depth_fraction is not None and r["depth_valid"] < depth_fraction)):
+            reasons.append("too_little_object_depth")
         if not reasons:
             return r["id"], {"frame_id": r["id"], "checks": checks,
-                             "measured": {"area_px": r["area"], "edge_px": r["edge"], "luma": round(r["luma"], 1),
-                                          "object_luma": round(r["object_luma"], 1),
-                                          "depth_fraction": round(depth_valid, 3)},
+                             "measured": {"area_px": r["area"], "depth_m": round(r["depth_m"], 4),
+                                          "physical_px_m2": round(r["physical"], 2), "edge_px": r["edge"],
+                                          "luma": round(r["luma"], 1), "object_luma": round(r["object_luma"], 1),
+                                          "depth_fraction": round(r["depth_valid"], 3)},
                              "skipped_counts": _reason_counts(skipped), "skipped": {str(k): v for k, v in list(skipped.items())[:500]}}
         skipped[r["id"]] = reasons
     counts = _reason_counts(skipped)
@@ -377,7 +411,7 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
                          f"({stream['cadence_fps'] or 0:.1f} fps over {duration:.1f} s); BundleSDF tracking needs "
                          f"at least {settings.bundlesdf_min_fps:g} fps. Omitted: {omitted}")
     options = {k: cfg[k] for k in ("refine_steps", "n_train_image", "n_rand", "chunk", "netchunk", "texture", "tex_res",
-                                   "keyframe_min_rot", "online_down_scale")}
+                                   "keyframe_min_rot", "online_down_scale", "depth_consistency")}
     manifest = dict(route="bundlesdf", intrinsics=inference,
                     track_intrinsics={"width": track_size[0], "height": track_size[1],
                                       "K": K_track.reshape(-1).tolist(), "model": "PINHOLE"},
@@ -414,6 +448,52 @@ def _rigid(T):
             or np.linalg.det(T[:3, :3]) < .999 or not np.allclose(T[3], [0, 0, 0, 1], atol=1e-10)):
         return None
     return orthonormalize(T)
+
+
+DEPTH_REPORT, DEPTH_REJECTED = "scanforge_depth_filter.json", "scanforge_depth_rejected.npz"
+
+
+def _depth_consistency(native_dir: Path, manifest: dict):
+    """(report, {frame id: rejected (H, W) bool}) of the container's depth consistency filter.
+
+    The report keeps the totals and the lowest per-frame kept fractions; status "off" when the run
+    did not ask for the filter. A run that asked for it and wrote no report ran an image without
+    the patch (fails: the result would silently be unfiltered)."""
+    requested = (manifest.get("options") or {}).get("depth_consistency") is not None
+    path = native_dir / DEPTH_REPORT
+    if not path.exists():
+        if requested:
+            raise ValueError("BundleSDF ran without the depth consistency filter it was asked for: rebuild the "
+                             "image (scripts/bundlesdf, docker build)")
+        return {"status": "off"}, {}
+    report = _read(path)
+    if not requested:
+        raise ValueError("BundleSDF filtered the depth although this run did not ask for it (environment leak?)")
+    helper = SCRIPTS / "scanforge_route.py"
+    expected = hashlib.sha256(helper.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    if report.get("implementation_sha256") != expected:
+        raise ValueError("BundleSDF ran a different depth consistency filter than this server's "
+                         "scripts/bundlesdf/scanforge_route.py: rebuild the image")
+    rejected = {}
+    if report.get("status") == "applied":
+        size = (manifest["intrinsics"]["height"], manifest["intrinsics"]["width"])
+        known = set(manifest["components"][0]["frame_ids"])
+        with np.load(native_dir / DEPTH_REJECTED, allow_pickle=False) as data:
+            shape = tuple(int(x) for x in data["__shape__"])
+            if shape != size:
+                raise ValueError(f"depth consistency masks are {shape}, the video is {size}")
+            for name in data.files:
+                if name == "__shape__":
+                    continue
+                fid = int(name.removeprefix("f_"))
+                if fid not in known:
+                    raise ValueError(f"depth consistency mask for frame {fid}, which is not in the video")
+                rejected[fid] = np.unpackbits(data[name], count=size[0] * size[1]).reshape(size).astype(bool)
+    frames = report.pop("frames", [])
+    report["frames_filtered"] = sum(1 for f in frames if "kept" in f)
+    report["lowest_kept"] = sorted(({"frame": f["frame"], "kept": f["kept"]} for f in frames if "kept" in f),
+                                   key=lambda f: f["kept"])[:5]
+    return report, rejected
 
 
 def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = None,
@@ -495,8 +575,9 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
     if supported_name in texture:
         raise ValueError(f"textured mesh file name clash: {supported_name}")
     refined_poses = {fid: f.T_CO for fid, f in frames.items() if f.valid}
+    depth_check, rejected = _depth_consistency(obj.parent, manifest)
     support = surface_support.clip_unsupported(dest / obj.name, dest / supported_name, sequence, refined_poses,
-                                               manifest["intrinsics"]["K"])
+                                               manifest["intrinsics"]["K"], rejected=rejected)
     support["unclipped"] = f"geometry/{obj.name}"
     from .registration_check import registration_consistency
     registration = registration_consistency(dest / obj.name, sequence, refined_poses, manifest["intrinsics"]["K"])
@@ -516,6 +597,7 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
                                   "texture_files": [f"geometry/{n}" for n in texture],
                                   "coverage": coverage, "stream": manifest.get("stream", {}), "failed_frames": failed,
                                   "surface_support": support, "registration": registration,
+                                  "depth_consistency": depth_check,
                                   "anchor": manifest.get("anchor"),
                                   "settings": nc.get("settings", {}), "deviations": native.get("deviations", []),
                                   "note": "Depth-derived metre gauge (device depth); not E3-calibrated.",

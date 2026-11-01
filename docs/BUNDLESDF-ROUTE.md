@@ -296,7 +296,8 @@ recording makes 184-231 keyframes at 10 deg) and upstream waited for it.
 ### Fast test tier hardening (2026-11-01)
 
 - **Anchor fails closed** (`route._anchor`): BundleSDF's frame 0 is the first usable tracking
-  frame with object area >= `lead_min_area_fraction` (0.7) x the median, no border cut (<= 20
+  frame with object size >= `lead_min_area_fraction` (0.7) x the median (physical size since
+  2026-11-01, see "Depth consistency" below), no border cut (<= 20
   edge-band pixels or `edge_cut_max_px`), mean luma of the frame and of the object's box >=
   `anchor_min_luma_fraction` (0.7) x their medians, and valid depth (the input's own validity)
   on >= `anchor_min_depth_fraction` (0.5) of the object. Earlier frames are omitted
@@ -351,3 +352,111 @@ Measured at production settings:
   consistent, 1.2 mm;
 - synthetic box: 573 -> 1 pieces; against the true shape, product mesh median 2.54 -> 2.44 mm, p90
   5.5 -> 4.7 mm, > 5 mm 13.8 -> 8.0 %, coverage 82.6 -> 85.4 %.
+
+### Depth consistency for the global refinement (2026-11-01)
+
+**Problem.** The real model had irregular black sheets radiating from the toy. The previous diagnosis
+blamed the glossy black hat. Reprojecting each frame's object depth into its temporal neighbours, using
+BundleTrack's online poses, shows otherwise: the cone's and hat's own depth agrees to 1-3 mm. The
+disagreement sits in a band along every silhouette and depth jump, and on thin parts (feet).
+
+That band is mixed ("flying") pixels. The recordings are AVFoundation LiDAR, unfiltered and without
+confidence, 256x192, nearest-neighbour registered to the 640x480 inference grid.
+
+Upstream filters the depth BundleTrack tracks on (erode, bilateral, edge-normal test, `config_ho3d.yml`).
+`run_global_nerf`, however, reads the RAW video depth (`reader.get_depth`). That raw depth trains the final
+SDF and seeds its octree and `keep_supported`.
+
+On the saved real slice run, only 11.6 % of the delivered mesh area lacks object depth within 4 mm when
+all depth counts. With only consistent depth it is 62.6 %, and the unsupported part is the sheets.
+
+**Where.** Inside the container, between tracking and global refinement (`patch_route.py` hook after the
+keyframes are loaded, before `compute_scene_bounds`). Object poses exist only after BundleTrack: the
+object moves in the hand, so phone poses do not relate object surfaces. Estimating our own per-pair ICP in
+`prepare_route_input` would add a second pose estimator. Tracking keeps upstream's own depth handling.
+
+**Rule** (`scanforge_route.filter_refinement_depth`, Merrell et al. 2007 visibility-based fusion; MVS
+geometric consistency as in COLMAP / MVSNet; the "stable after repeated observation" idea of point-based
+RGB-D fusion, Keller et al. 2013). Every keyframe object pixel with depth is mapped into the tracked frames
+at +-1, 2, 4, 8, 16 positions (FAIL frames excluded; only relative poses of nearby frames are used).
+
+A neighbour votes only if:
+- the pair is reliable: the median |residual| on both frames' eroded interiors is <= 3 mm over >= 200 px;
+- the point moved >= 3 px in the image (otherwise it is the same upsampled sensor footprint).
+
+Each pixel then falls into one of three classes:
+- *supported*: >= 2 neighbours see the object within max(5 mm, 2 % z), and they outnumber contradictions;
+- *contradicted*: a neighbour sees clearly BEHIND the point through a pixel that is not excluded (a
+  free-space violation);
+- *unknown*: otherwise.
+
+Kept: supported pixels, plus unknown pixels outside the edge band (3 px from the silhouette or from a
+> 10 mm depth jump). A frame with < 2 reliable pairs keeps everything except contradicted pixels.
+
+Dropped pixels lose depth and object label and become exclusions: never free space, like `unavailable/`.
+Texturing gets the unfiltered object masks back, since the RGB there is valid.
+
+The container writes `scanforge_depth_filter.json` (totals, per-frame kept fraction, digest of the filter
+code) and `scanforge_depth_rejected.npz`. The host:
+- uses the rejections in the honest-surface clip (after the silhouette erosion);
+- reports `diagnostics.depth_consistency`;
+- warns when < 30 % is kept (then nothing is applied);
+- FAILS when the filter was asked for but not run (stale image), when it ran although not asked for, or
+  when the container's filter code differs from the server's (`scanforge_route.py` changed, image not
+  rebuilt; this caught a real stale-image run during the measurements).
+
+Route config `depth_consistency`: `{}` (default, the defaults) | overrides | `None` (upstream raw depth,
+sent explicitly as `off`).
+
+**Measured** (fast tier, production settings, %TEMP%\sf-depth\runs).
+- Real slice `rec2_pickup`, anchor 252, one run each:
+
+  | | off | on |
+  |---|---|---|
+  | registration (within 5 mm / median) | 100 % / 1.23 mm | 100 % / 1.20 mm |
+  | kept / supported / contradicted depth | | 76.9 / 69.8 / 19.6 % |
+  | surface in seen-empty space, held-out frames, median / p90 (masks only, `silhouette_eval.py`) | 25.6 / 40.9 % | 18.2 / 25.9 % |
+  | silhouette coverage | 99.9 % | 98.2 % |
+  | product mesh area / extents | 644 cm2 / 120x142x115 mm | 310 cm2 / 107x120x90 mm |
+
+- Synthetic `hand_object`, PAIRED: the same saved tracking, global refinement rerun with the filter
+  off / on (`--mode global_refine`; upstream seeds it):
+
+  | | off | on |
+  |---|---|---|
+  | product median | 2.39 mm | 2.33 mm |
+  | p90 | 5.49 mm | 5.06 mm |
+  | > 5 mm | 12.8 % | 10.6 % |
+  | coverage | 83.3 % | 83.7 % |
+  | refined poses | 1.50 deg / 6.7 mm | 1.48 deg / 6.6 mm |
+
+  Full unpaired runs vary far more than this. With the filter on: p90 7.14 / 4.57 / 5.67 mm, coverage
+  65.7 / 85.1 / 80.3 %. With it off: p90 5.47 / 5.52 mm, coverage 82.5 / 83.2 %. The spread follows the
+  refined rotation error (1.26-2.15 deg). The earlier 2.44 / 4.7 / 85 % baseline was one favourable
+  tracking run.
+
+**Limits.**
+- A spurious point BEHIND the true surface and away from any edge only ever sees "something in front"
+  (occlusion, no evidence), so it is kept.
+- A clean thin part seen by < 2 moving neighbours is unknown; it is dropped when it lies in the edge band.
+- The rule is calibrated on one real slice and one synthetic case.
+- 18 % of the filtered real surface still lies in space the camera saw as empty. That is the neural SDF
+  closing unconstrained regions near the object, not depth noise. A silhouette (space-carving) clip of
+  the product mesh is the obvious next step.
+
+**Anchor by physical size.** `lead_min_area_fraction` now compares area x (median object depth)^2.
+`anchor_max_depth_ratio` (1.25) requires the object at <= 1.25 x the median distance. Both medians come
+from whole (not border-cut), depth-backed frames. New skip reason: `object_farther_than_usual`. Anchors:
+
+| input | before | after |
+|---|---|---|
+| rec2_pickup slice | 324 (after the pick-up) | 252 (the first frame: the route tier now covers the pick-up) |
+| duck recording | 123 | 118 |
+| second recording | 8 | 8 |
+
+Physical size alone would start the duck at 97. Frames 97-122 show the whole duck while it is brought
+in, at 1.3-1.6 x the usual distance; the earlier entry frames registered ~62 mm off. The 1.25 cap is
+provisional (1.2-1.25 give the same anchors, 1.4 does not), and there is still no absolute
+sensor-sample requirement.
+Checked with the committed `_anchor` on both recordings (CPU): duck 118, second recording 8, slice 252. Depth
+is now read for every candidate: 20-24 s per full recording, before the container starts.

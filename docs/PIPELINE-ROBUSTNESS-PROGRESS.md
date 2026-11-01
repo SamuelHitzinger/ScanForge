@@ -78,3 +78,41 @@ paths, never push. One GPU job at a time. Say so before restarting the server (p
      agree on that surface), measured on the real slice (production) and synthetic GT (no regression);
   2. first-frame anchor by physical size (area x depth^2) so the route tier really covers the pick-up;
   3. optionally: record ARKit depth confidence in the phone app and drop low-confidence object depth.
+
+## 2026-11-01/02 night: depth consistency + physical anchor (resume here)
+Study workspace: %TEMP%\sf-depth (proto.py/filt.py/synth_eval.py/anchor_study.py; copy of the saved real-slice
+production run in rec2_prod/; upstream sources in upstream/; brief for Sol: PLAN-FOR-CRITIQUE.md).
+- The recordings are AVFoundation LiDAR, unfiltered, no confidence (bundle manifest depth_source).
+- Finding: the black sheets are NOT mainly hat depth. Reprojected into temporal neighbours with BundleTrack's online
+  poses, the cone's own depth agrees (median 1-3 mm); disagreement sits on silhouette / depth-discontinuity bands and
+  thin parts (mixed pixels of the upsampled 256x192 sensor). Upstream's global refinement reads the RAW video depth
+  (BundleTrack filters only its own tracking depth). With filter-kept depth only, 62.6 % of the delivered mesh area
+  has no support within 4 mm (all depth: 11.6 %); the unsupported part is the sheets. Synthetic: 97.8 % kept,
+  kept points 0.60 mm from GT.
+- Anchor study (size+edge only): slice 324 -> 252 (physical), duck 123 -> 97 (physical) / 118 (physical + depth
+  <= 1.25 x median), second recording 4 -> 6 (then luma -> 8).
+- Plan sent to Sol for critique (delegate_task). Next: fold critique in, implement A (container filter) + B (anchor),
+  rebuild image, measure.
+- Sol critique folded in: texture keeps the unfiltered masks; pair gating by interior residual; votes only from
+  neighbours where the point moved >= 3 px; supported / contradicted / unknown (unknown kept except in the edge
+  band); strict agree > violate; keep masks applied after the silhouette erosion; missing report when requested
+  fails; anchor references from whole, depth-backed frames.
+- Built (uncommitted): scanforge_route.filter_refinement_depth + patch_route hooks (image rebuilt, build-route-8.log),
+  runner env SCANFORGE_DEPTH_CONSISTENCY, route config depth_consistency ({} default), surface_support rejected
+  masks, stage summary/warning, physical anchor + anchor_max_depth_ratio 1.25, fast tier --route-config.
+  Tests: test_hh_depth_consistency.py (6), anchor test; suite 1140 passed / 27 skipped.
+- GPU runs (%TEMP%\sf-depth\runs, production, new anchor 252): real off/on registration consistent (1.23/1.20 mm);
+  filter kept 76.9 %; held-out mask check (silhouette_eval.py): surface in seen-empty space 25.6 -> 18.2 % (median),
+  coverage 99.9 -> 98.2 %, area 644 -> 310 cm2. Synthetic ON: product p90 4.7 -> 7.1 mm, coverage 85 -> 66 %, poses
+  worse too (rot 1.2 -> 2.2 deg) -> running controls synth_off + synth_on2 (run_ctrl.sh) to separate run variance.
+- Sol implementation review: 3 findings, fixed (frames with < 2 reliable pairs keep their depth; off is sent
+  explicitly and an unrequested report fails; the container report carries the filter code digest, checked by the
+  host). The digest check caught a stale-image run (real_on2) live. Image rebuilt (build-route-9.log).
+- Paired synthetic test (same saved tracking, refinement only, %TEMP%\sf-depth\paired): off -> on product median
+  2.39 -> 2.33, p90 5.49 -> 5.06, >5 mm 12.8 -> 10.6 %, coverage 83.3 -> 83.7 %; poses unchanged. Unpaired run spread
+  (p90 4.6-7.1) is tracking variance. synth_on3 peaked at 15.3 GB board memory (once, overlapping CPU test runs);
+  other runs 6.9-8.3 GB.
+- Anchors with the committed code: duck 118, second recording 8, slice 252. Suite 1142 passed / 27 skipped.
+- Docs: BUNDLESDF-ROUTE.md "Depth consistency for the global refinement". Next: commit, final production runs on the
+  committed code (real + synthetic), stamping runs, then the full second recording (filter on, then off) into
+  data\fast_tier\results\2026-11-01-full-recording (driver %TEMP%\sf-depth\full\full.py).

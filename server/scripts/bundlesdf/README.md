@@ -22,9 +22,15 @@ orient -> export`.
   recorded); hard failures: first frame, worker traceback, timeout, <2 refined keyframes.
   Publishes `poses/bundlesdf/<rev>/geometry/textured_mesh.obj` + `material.mtl` +
   `material_0.png`. The video starts at the anchor (BundleSDF's frame 0): the first usable
-  frame whose object is >= 0.7 x the median area, not border-cut, well exposed (frame and
-  object-box luma >= 0.7 x median) and has depth on >= 50 % of the object; none qualifying fails
-  the job with the reasons. Only globally refined keyframes are valid poses, other tracked frames keep
+  frame whose object has >= 0.7 x the median PHYSICAL size (area x depth^2) at <= 1.25 x the median
+  distance, is not border-cut, is well exposed (frame and object-box luma >= 0.7 x median) and has
+  depth on >= 50 % of the object; none qualifying fails the job with the reasons.
+  Global refinement depth: temporal consistency filter (`scanforge_route.filter_refinement_depth`,
+  route config `depth_consistency`, env `SCANFORGE_DEPTH_CONSISTENCY` JSON or `off`): keyframe depth
+  that neighbouring frames (online poses) contradict, or that is unconfirmed on an edge, is dropped
+  and excluded before the refinement; texturing keeps the full masks; report
+  `scanforge_depth_filter.json`, rejected pixels `scanforge_depth_rejected.npz` (also used by the
+  honest-surface clip). docs/BUNDLESDF-ROUTE.md "Depth consistency". Only globally refined keyframes are valid poses, other tracked frames keep
   provisional tracking poses (invalid). Selects component 0.
   Honest surface (`poses/surface_support.py`): the product geometry is
   `geometry/textured_mesh_supported.obj` — faces whose vertices lie farther than

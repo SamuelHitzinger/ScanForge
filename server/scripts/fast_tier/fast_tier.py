@@ -263,6 +263,8 @@ def main(argv=None):
     ap.add_argument('--cases', default='')
     ap.add_argument('--gt', default=None, help='hand-checked GT masks dir of the duck job (gt_prompts.json beside it)')
     ap.add_argument('--out', default=None)
+    ap.add_argument('--route-config', default=None,
+                    help='route: JSON overrides of the route settings for a measurement run (never stamps validation)')
     a = ap.parse_args(argv)
     root = root_dir(a.out)
     names = [c for c in a.cases.split(',') if c] or None
@@ -273,8 +275,9 @@ def main(argv=None):
     from scanforge_server.handheld import validation
     if a.command == 'route':
         import route_tier
-        result = route_tier.run(root, (names or ['rec2_pickup'])[0], a.faults, a.quality == 'production')
-        if not result['failures'] and a.out is None and a.quality == 'fast':
+        overrides = json.loads(a.route_config) if a.route_config else None
+        result = route_tier.run(root, (names or ['rec2_pickup'])[0], a.faults, a.quality == 'production', overrides)
+        if not result['failures'] and a.out is None and a.quality == 'fast' and not overrides:
             validation.record('bundlesdf', {'case': result['case'], 'faults': bool(a.faults)})
         return 0 if not result['failures'] else 1
     summary = run_masks(root, names, a.gt)

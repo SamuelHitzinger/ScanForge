@@ -30,7 +30,8 @@ def anchor_job(tmp_path, specs, n=20):
     (root / "hh/masks/current.json").write_text(json.dumps({"revision": rev}))
     frames, statuses = [], []
     for i in range(n):
-        spec = {"box": GOOD, "luma": 140, "object_luma": None, "depth": "ok", "identity": "tracking", **specs.get(i, {})}
+        spec = {"box": GOOD, "luma": 140, "object_luma": None, "depth": "ok", "identity": "tracking", "z": .4,
+                **specs.get(i, {})}
         frames.append(dict(id=i, t=i / 30, depth=None if spec["depth"] == "none" else {"t": i / 30},
                            use={"track": True, "pose": False}))
         statuses.append(dict(id=i, identity_status=spec["identity"], tracklet_id=1))
@@ -42,7 +43,7 @@ def anchor_job(tmp_path, specs, n=20):
         if spec["object_luma"] is not None:
             img[y0:y1, x0:x1] = spec["object_luma"]
         Image.fromarray(img).save(root / f"hh/track/f_{i:06d}.jpg", quality=95)
-        z = np.full((60, 80), .4, np.float32)
+        z = np.full((60, 80), spec["z"], np.float32)
         if spec["depth"] == "sparse":
             z[y0 + (y1 - y0) // 5:y1, x0:x1] = 0  # only the top fifth of the object has depth
         if spec["depth"] != "none":
@@ -95,6 +96,19 @@ def test_each_anchor_check_can_be_switched_off(tmp_path):
     assert anchor(lead_min_area_fraction=None) == 3          # the tiny one
     assert anchor(anchor_min_depth_fraction=None) == 5       # some object depth is still required
     assert anchor(edge_cut_max_px=1000) == 2                 # the border-cut one
+
+
+def test_the_anchor_compares_physical_size_and_the_usual_distance(tmp_path):
+    """Area x depth^2, not apparent area: an object lying a little farther away is a whole view
+    (the fast tier's pick-up slice started after the pick-up); much farther than usual is not."""
+    from scanforge_server.handheld.poses import bundlesdf_route as route
+    root = anchor_job(tmp_path, {0: {"box": (20, 32, 30, 42), "z": .8},     # 12x12 px at 2x the distance
+                                 1: {"box": (20, 40, 30, 50), "z": .48}})   # 20x20 px (0.64 x area) at 1.2x
+    anchor = route.prepare_route_input(root, root / "hh/work/input")["anchor"]
+    assert anchor["frame_id"] == 1 and anchor["skipped"] == {"0": ["object_farther_than_usual"]}
+    assert anchor["measured"]["depth_m"] == pytest.approx(.48) and anchor["checks"]["max_depth_m"] == pytest.approx(.5)
+    root = anchor_job(tmp_path / "nocap", {0: {"box": (20, 32, 30, 42), "z": .8}})
+    assert route.prepare_route_input(root, root / "hh/work/input", {"anchor_max_depth_ratio": None})["anchor"]["frame_id"] == 0
 
 
 def test_no_qualifying_anchor_is_a_clear_error_not_a_silent_start(tmp_path, monkeypatch):

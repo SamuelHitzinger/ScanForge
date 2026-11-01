@@ -291,6 +291,12 @@ def route_environment(options):
             deviations.append(f"{key}={float(value):g} (upstream {upstream})")
     if not options.get("texture", True):
         deviations.append("texture disabled (upstream get_texture=True)")
+    if options.get("depth_consistency") is not None:
+        # dict of scanforge_route.DEPTH_DEFAULTS overrides ({} = the defaults); None = upstream.
+        env["SCANFORGE_DEPTH_CONSISTENCY"] = json.dumps(options["depth_consistency"], sort_keys=True)
+        deviations.append("global refinement depth: temporal consistency filter (ScanForge)")
+    else:  # explicit: an inherited environment must not switch it on behind the manifest's back
+        env["SCANFORGE_DEPTH_CONSISTENCY"] = "off"
     return env, deviations
 
 

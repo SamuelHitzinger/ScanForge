@@ -118,6 +118,21 @@ PATCHES = [
      "    mesh = largest\n    from scanforge_route import keep_supported\n"
      "    mesh = keep_supported(mesh, pcd_normalized, self.cfg_nerf['sc_factor'])\n"
      "    mesh.export(f'{self.debug_dir}/mesh_cleaned.obj')"),
+    # Temporal depth consistency (scanforge_route.filter_refinement_depth, off unless
+    # SCANFORGE_DEPTH_CONSISTENCY is set): the global refinement reads the RAW video depth, whose
+    # flying pixels at silhouettes/depth jumps fused into spiky sheets on a real capture. Applied
+    # after the keyframes are loaded, before compute_scene_bounds (octree, keep_supported cloud)
+    # and training; texturing gets the unfiltered object masks back.
+    ("bundlesdf.py",
+     "    glcam_in_obs = cam_in_obs@glcam_in_cvcam\n\n    self.cfg_nerf['sc_factor'] = None",
+     "    from scanforge_route import filter_refinement_depth\n"
+     "    scanforge_texture_masks = filter_refinement_depth(reader, frame_ids, depths, masks, occ_masks, self.debug_dir)\n"
+     "    glcam_in_obs = cam_in_obs@glcam_in_cvcam\n\n    self.cfg_nerf['sc_factor'] = None"),
+    ("bundlesdf.py",
+     "      phase('texturing')\n      mesh = nerf.mesh_texture_from_train_images(",
+     "      phase('texturing')\n      from scanforge_route import restore_texture_masks\n"
+     "      restore_texture_masks(nerf, scanforge_texture_masks)\n"
+     "      mesh = nerf.mesh_texture_from_train_images("),
     # R4: Trimesh 5 removed these methods; same operations through update_faces.
     ("nerf_runner.py",
      "    mesh.merge_vertices()\n    mesh.remove_duplicate_faces()\n    mesh = mesh.unwrap()",
