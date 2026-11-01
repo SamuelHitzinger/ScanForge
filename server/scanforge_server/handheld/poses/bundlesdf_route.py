@@ -50,8 +50,10 @@ ROUTE_DEFAULTS = {
     "edge_cut_max_px": None,
     # Start the video at the first frame that shows the whole object (not cut by the border, at
     # least this fraction of the median object area): upstream fixes the object frame and its
-    # first model on frame 0. Leading frames only, so no gap opens inside the video.
-    "lead_min_area_fraction": None,
+    # first model on frame 0. Leading frames only, so no gap opens inside the video. Both real
+    # recordings began on a bad anchor (duck: a sliver of hat at the border; second recording:
+    # an underexposed, border-cut frame 0, after which every pose was off by ~0.1-0.2 m).
+    "lead_min_area_fraction": .7,
     # Runs of the whole route when the registration check finds the result inconsistent; the most
     # consistent attempt is kept (bundlesdf_stage.py). Each extra attempt costs a full run.
     "attempts": 2,

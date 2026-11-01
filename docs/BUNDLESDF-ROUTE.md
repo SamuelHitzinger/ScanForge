@@ -261,3 +261,14 @@ Tools: depth of every frame moved into the object frame by its pose, compared wi
   the video at the first whole view (only leading frames are dropped).
 - Export thumbnail: the tracked frame with the largest object (rotated upright), not the first
   recorded frame (which was a covered lens).
+
+### Second real recording (2026-11-01, job 20261101-012908-c52ec0)
+
+Attempt 1 of the route: only 4.5 % of 198 refined keyframes within 5 mm of the mesh (median
+110 mm), 61 FAIL frames, the disagreeing span starting at the first frame. That first frame
+(id 0) was underexposed (auto-exposure still ramping, brightness 85 vs ~140 a second later)
+with the object cut by the border; a review tap had made it a trusted anchor, so it became
+BundleSDF's frame 0, on which upstream fixes the object frame and its first model. The duck
+recording also began on a bad anchor (a sliver of hat at the border). `lead_min_area_fraction`
+0.7 is now the default: the video starts at the first whole view (second recording: frame 4;
+duck: frame 123).
