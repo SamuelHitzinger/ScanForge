@@ -172,3 +172,25 @@ Resources of the tracker run (RTX 5080, bf16): 3.0 GB peak VRAM, 6.9 s model loa
 frames are the lens-covered pre-roll before the duck enters the view. The one GT frame
 below 0.8 (0.74) is frame 82, where only the hat tip is in view at the image edge and the
 8 px no-hand band removes a large share of it.
+
+## Review without wasted rounds (2026-11-01)
+
+The second real recording (job 20261101-012908-c52ec0) needed two rounds of taps, each a full
+re-segmentation of all 1200 frames (~5 min), before it was approved. The 19 frames the review
+showed as uncertain (601, 847-875) were already correctly segmented: the colour guard had flagged
+a newly seen side of the toy in shadow (agreement 0.45-0.60 against the 0.6 cutoff; accepted
+frames median 0.95; the failures the guard exists for, empty sheet / unseen hand / another
+object, score ~0). The phone always creates jobs with auto_confirm off, so every recording also
+waited for a tap even when nothing needed one.
+
+- `guard_object_colour` 0.6 -> 0.3.
+- The report is `needs_review` only when the result needs the user (`review_needs`): fewer than
+  90 % of the frames showing the object usable, an uncertain stretch longer than 2 s, or no
+  usable frame. Scattered uncertain frames are left out of reconstruction as before.
+- `settings.handheld_auto_review` (default on, env `SCANFORGE_HH_AUTO_REVIEW=0` to disable): a
+  clean ("ok") mask revision passes the object review by itself the first time it reaches the
+  gate, also the rerun after the user's corrections, and is recorded as
+  `review_approval.auto`. A revision already approved once waits for the user (reopening the
+  review from a finished scan means "let me look again").
+- Applied to the reports of both real recordings: neither would have stopped (the new
+  recording's 19 colour flags all clear; the duck job's uncertain frames are scattered).

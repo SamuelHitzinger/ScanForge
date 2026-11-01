@@ -61,10 +61,16 @@ TRACKER_CONFIG = {
     'proposal_max_fraction': .8, 'proposal_min_quality': .65, 'seed_extent_ratio': 1.5,
     'depth_min_samples': 16, 'depth_max_spread_m': .25,
     # Guards. Presence uses SAM's object-score logit; the others mark a frame uncertain.
-    'presence_logit': 0., 'min_visible_fraction': .002, 'guard_object_colour': .6,
+    # Colour agreement: correct masks of a newly seen, differently lit side scored 0.45-0.60 on a
+    # real capture (seed colours only); the empty sheet, an unseen hand or another object ~0.
+    'presence_logit': 0., 'min_visible_fraction': .002, 'guard_object_colour': .3,
     'area_window': 10, 'area_jump': 2.5,
     'depth_slack_m': .06, 'depth_max_speed_m_s': 1., 'depth_spread_multiplier': 3.,
     'contact_band_px': 3., 'no_hand_band_px': 8., 'review_spread_count': 12,
+    # The report asks for the user only when the result needs it: fewer usable frames than this
+    # share of those showing the object, or an uncertain stretch longer than this. A few
+    # uncertain frames are simply left out of reconstruction (jobs.auto_review_revision).
+    'review_min_usable_fraction': .9, 'review_max_uncertain_s': 2.,
 }
 
 
@@ -442,6 +448,29 @@ class TrackerModels:
             self.torch.cuda.empty_cache()
 
 
+def review_needs(rows, frames, config):
+    """Why the result needs the user, [] when it does not. Confidently absent frames (out of view,
+    lens covered) and excluded frames never count; uncertain frames are left out of
+    reconstruction, so only many of them or a long stretch is worth the user's time."""
+    usable = sum(reconstruction_usable(r) for r in rows)
+    if not usable:
+        return ['no usable frame']
+    present = sum(r['identity_status'] in ('tracking', 'uncertain') and not r.get('excluded') for r in rows)
+    reasons = []
+    if usable / max(present, 1) < config['review_min_usable_fraction']:
+        reasons.append(f'only {usable} of {present} frames showing the object are usable')
+    longest, start = 0., None
+    for row, frame in zip(rows, frames):
+        if row['identity_status'] == 'uncertain' and not row.get('excluded'):
+            start = frame['t'] if start is None else start
+            longest = max(longest, frame['t'] - start)
+        else:
+            start = None
+    if longest > config['review_max_uncertain_s']:
+        reasons.append(f'an uncertain stretch of {longest:.1f} s')
+    return reasons
+
+
 def run_tracker(job_dir, request, models):
     """Tracker-first counterpart of segment_video.run_masks with the same outputs."""
     root = Path(job_dir)
@@ -688,15 +717,14 @@ def run_tracker(job_dir, request, models):
     for frame in frames:
         name = f'f_{frame["id"]:06d}.jpg'
         shutil.copy2(root / 'hh/seg/thumbs' / name, stage / 'thumbs' / name)
-    # Frames where the target is confidently absent (out of view, lens covered) are simply
-    # unusable; only doubtful frames, or no usable frame at all, ask for a review.
-    needs_review = any(r['identity_status'] == 'uncertain' and not r.get('excluded') for r in rows_list)
-    needs_review |= not any(reconstruction_usable(r) for r in rows_list)
+    review_reasons = review_needs(rows_list, frames, cfg)
+    needs_review = bool(review_reasons)
     counts = dict(Counter(row['identity_status'] for row in rows_list))
     elapsed = time.perf_counter() - start
     resources = models.resources()
     resources.update(seconds=elapsed, seconds_per_frame=elapsed / len(frames), frame_seconds=timings)
     report = {'version': 1, 'segmenter': 'tracker', 'status': 'needs_review' if needs_review else 'ok',
+              'review_reasons': review_reasons,
               'identity_config': cfg, 'identity_calibration': 'provisional', 'model_revisions': MODEL_REVISIONS,
               'frames': rows_list, 'counts': counts, 'warnings': warnings, 'corrections': corrections,
               'resources': resources}

@@ -46,6 +46,9 @@ class Settings:
     # Mask segmenter of NEW handheld jobs: "tracker" (docs/SEGMENTATION-TRACKER.md) or
     # "identity". Stored jobs keep theirs; a job without the field uses "identity".
     handheld_segmenter: str = os.environ.get("SCANFORGE_HH_SEGMENTER", "tracker")
+    # A handheld scan whose segmentation is clean ("ok") continues past the object review by
+    # itself (jobs.auto_review_revision); a doubtful one still waits for the user.
+    handheld_auto_review: bool = os.environ.get("SCANFORGE_HH_AUTO_REVIEW", "1") != "0"
     # BundleSDF tracks frame to frame; below this RGB-D cadence it is refused, not run.
     bundlesdf_min_fps: float = 10.0
 

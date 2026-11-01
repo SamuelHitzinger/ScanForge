@@ -431,3 +431,33 @@ def test_frames_with_neither_target_nor_hand_are_empty_lost_and_need_no_review(t
         lab = labels.load(tmp_path / req['staging'] / f'labels_track/f_{fid:06d}.png')
         assert not (lab == labels.OBJECT).any() and not (lab == labels.OCCLUDER).any()
     assert report['status'] == 'ok' and rows[6]['tracklet_id'] == 't6'
+
+
+def test_review_is_requested_only_when_the_result_needs_it():
+    from scanforge_server.handheld.track_video import review_needs
+    cfg = tracker_config()
+    frames = [{'id': i, 't': i / 16} for i in range(200)]
+    def rows(statuses):
+        return [{'id': i, 'identity_status': s, 'tracklet_id': 't0' if s == 'tracking' else None}
+                for i, s in enumerate(statuses)]
+    lens_covered = ['lost'] * 40  # confidently absent frames never count
+    assert review_needs(rows(lens_covered + ['tracking'] * 150 + ['uncertain'] * 10), frames, cfg) == []
+    long_run = review_needs(rows(lens_covered + ['tracking'] * 120 + ['uncertain'] * 40), frames, cfg)
+    assert any('uncertain stretch' in r for r in long_run)
+    scattered = ['tracking', 'tracking', 'tracking', 'uncertain'] * 40
+    assert any('usable' in r for r in review_needs(rows(lens_covered + scattered), frames, cfg))
+    assert review_needs(rows(['lost'] * 200), frames, cfg) == ['no usable frame']
+
+
+def test_a_newly_seen_differently_lit_side_is_not_a_colour_failure():
+    """Seed colours only: half the mask in an unseen darker shade still agrees enough; the empty
+    sheet does not."""
+    cfg = tracker_config()
+    image, body, hat = duck()
+    ratio_model = ColourModel(image, body | hat, cfg)
+    shaded = image.copy()
+    shaded[40:80, 40:60] = (60, 20, 50)  # the purple in shadow, never seen at the seed
+    assert Guard(cfg).judge(body | hat, 3., ratio_model.log_ratio(shaded), np.zeros_like(body), 0.)[0] == 'tracking'
+    sheet = np.zeros_like(body)
+    sheet[0:30, 0:100] = True
+    assert Guard(cfg).judge(sheet, 3., ratio_model.log_ratio(image), np.zeros_like(body), 0.)[1] == 'colour'

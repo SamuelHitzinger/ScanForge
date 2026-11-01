@@ -224,6 +224,7 @@ def test_handheld_stages_run_in_order(app_mod, hh, monkeypatch):
 def test_review_gate_pauses_then_continues(app_mod, hh, monkeypatch):
     calls = []
     _fake_modules(monkeypatch, hh, calls)
+    monkeypatch.setattr(sys.modules["scanforge_server.jobs"].settings, "handheld_auto_review", False)
     c = _client(app_mod)
     job = app_mod.store.create("hh", "handheld", auto_confirm=False)
     app_mod.worker.enqueue(job["id"])
@@ -234,6 +235,18 @@ def test_review_gate_pauses_then_continues(app_mod, hh, monkeypatch):
     assert c.post(f"/api/jobs/{job['id']}/review", json={"action": "confirm"}).status_code == 200
     assert _wait(app_mod, job["id"])["status"] == "done"
     assert calls == RUN_ORDER
+
+
+def test_clean_segmentation_continues_without_a_confirm_and_records_it(app_mod, hh, monkeypatch):
+    """The phone always asks to confirm; a clean ("ok") revision is approved by itself once."""
+    calls = []
+    _fake_modules(monkeypatch, hh, calls)
+    monkeypatch.setattr(sys.modules["scanforge_server.jobs"].settings, "handheld_auto_review", True)
+    job = app_mod.store.create("hh", "handheld", auto_confirm=False)
+    app_mod.worker.enqueue(job["id"])
+    j = _wait(app_mod, job["id"])
+    assert j["status"] == "done" and calls == RUN_ORDER
+    assert j["review_approval"]["auto"] is True and j["review_approval"]["gate"] == "review"
 
 
 @pytest.mark.parametrize("seg_status", ["needs_review", "unknown", None])

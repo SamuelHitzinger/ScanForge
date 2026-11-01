@@ -71,10 +71,30 @@ def review_passes(job: dict, job_dir: Path, gate: str = "review") -> bool:
             # This gate is conditional: stage 4b explicitly requests additional review.
             return not (isinstance(report, dict) and
                         (status == "needs_review" or report.get("needs_review") is True))
+        if status == "ok" and auto_review_revision(job, job_dir) is not None:
+            return True
     else:
         kf = job_dir / "seg" / "keyframes.json"
         status = json.loads(kf.read_text(encoding="utf-8")).get("status") if kf.exists() else None
     return bool(job.get("auto_confirm")) and status == "ok"
+
+
+def auto_review_revision(job: dict, job_dir: Path) -> str | None:
+    """The handheld mask revision the review gate may approve by itself, else None.
+
+    A clean segmentation ("ok") continues without the user (settings.handheld_auto_review) the
+    first time its revision reaches the gate, including the rerun after the user's corrections.
+    A revision already approved once is not: reopening the review from a finished scan means the
+    user wants to look again. The phone always asks for confirmation (auto_confirm false), so
+    without this every recording waited for a tap even when nothing needed one."""
+    if not settings.handheld_auto_review or job.get("input_type") != "handheld":
+        return None
+    from .handheld.provenance import current_mask_revision
+    revision = current_mask_revision(job_dir)
+    approved = job.get("review_approval") or {}
+    if revision is None or approved.get("mask_revision") == revision:
+        return None
+    return revision
 
 
 def new_id() -> str:
@@ -290,6 +310,11 @@ class Worker:
                 if name == "review" or (handheld and name == "review2"):
                     job = self.store.get(job_id)
                     if review_passes(job, job_dir, name):
+                        if handheld and name == "review" and not job.get("auto_confirm"):
+                            revision = auto_review_revision(job, job_dir)
+                            if revision is not None:
+                                self.store.update(job_id, {"review_approval": {
+                                    "gate": name, "mask_revision": revision, "auto": True}})
                         if provenance:
                             provenance.publish()
                         else:
