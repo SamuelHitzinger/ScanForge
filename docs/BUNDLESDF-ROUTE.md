@@ -45,6 +45,13 @@ route; give the route its own reset table), the worker's `poses`/`identity` spec
 BundleSDF implementation/image digest are inputs of the `bundlesdf` stage). The web UI reads the
 stage list the server sends; check that, no `web/` edits (another thread owns them).
 
+Code fingerprints are per stage (2026-11-01, `handheld/provenance.py`): each stage record holds
+the digest of its own module's import closure plus declared subprocess modules and script files,
+so a BundleSDF fix no longer reruns ingest or masks. Records written before the switch hold the
+old whole-package digest: every stored job reruns each stage once on its next start.
+`python -m scanforge_server.handheld.provenance stale <job_dir>` (from `server/`) lists which
+stage records a restart would rerun because their code changed.
+
 **R2 — input = a dense RGB-D stream (fixes D1, D4).** For the route, ingest selects frames for
 tracking density, not sparse coverage: every RGB frame that has paired depth, up to the recorded
 depth rate, capped at `hh_track_hard_cap` (1200; ≈40 s at 30 fps, ≈80 s at 15 fps). If the clip is
@@ -285,3 +292,33 @@ recording makes 184-231 keyframes at 10 deg) and upstream waited for it.
 - **Memory fallback** (`route.WorkerDied`, `route.lighter`): the stage reruns such an attempt with
   half the online SDF resolution again and 1.5x the keyframe spacing (10 deg / 2 -> 15 deg / 4);
   a completed earlier attempt is kept if the last one dies; every attempt is reported.
+
+### Fast test tier hardening (2026-11-01)
+
+- **Anchor fails closed** (`route._anchor`): BundleSDF's frame 0 is the first usable tracking
+  frame with object area >= `lead_min_area_fraction` (0.7) x the median, no border cut (<= 20
+  edge-band pixels or `edge_cut_max_px`), mean luma of the frame and of the object's box >=
+  `anchor_min_luma_fraction` (0.7) x their medians, and valid depth (the input's own validity)
+  on >= `anchor_min_depth_fraction` (0.5) of the object. Earlier frames are omitted
+  (`before_anchor_frame`); the anchor, its measurements and why each earlier candidate was
+  skipped are in `diagnostics.anchor` and the stage summary. No qualifying frame: the job fails
+  with the reasons (`route.AnchorError`), never a silent untrimmed start. Real recordings
+  (CPU check): duck anchor 123 (unchanged); second recording 8 instead of 4 (frames 4 and 6
+  were still dark: object-box luma below 0.7 x the median while auto-exposure ramped).
+- **Stall watchdog** (`runner.run_checked`): no upstream output for `stall_timeout_s` (default
+  1200 s; upstream prints ~130 lines per tracked frame and every 50 training steps) stops the
+  process group with `SCANFORGE_STALLED` -> `route.RouteStalled`. The stage retries it with
+  `lighter()` like a dead worker (the hangs seen were GPU-memory related; it costs nothing beyond
+  the `attempts` budget) and reports `stalled` attempts. Zombie detection now means "a zombie
+  for >= 30 s" (unchanged at the default 30 s check interval; checks run every
+  min(30 s, timeout / 4)). Any exception around the container run, cancel and callback errors
+  included, removes the named container.
+- **Test-only faults** (`cfg["test_faults"]`, passed as `-e` to the container only when set):
+  `kill_worker_after_s` SIGKILLs upstream's largest child (zombie watchdog must fire),
+  `stall_after_s` SIGSTOPs upstream's process group (stall watchdog must fire).
+  `scripts/bundlesdf/fault_check.py <job>` checks both in the container (run by hand).
+- **Registration `unmeasured`** is no longer a silent success: the job warns that consistency
+  could not be checked (no retry).
+- **`route.fast_route_config()`**: refine_steps 150, n_train_image 32, tex_res 256, 1 attempt,
+  keyframe/online settings as the route defaults. Fast tier smoke runs only, not a quality
+  setting.

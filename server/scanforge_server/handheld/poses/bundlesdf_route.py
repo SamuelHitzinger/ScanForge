@@ -30,8 +30,9 @@ from .bundlesdf import (DEFAULT_IMAGE, UPSTREAM_COMMIT, EnvironmentBlocked, _cod
 from . import surface_support
 from .contract import Component, FramePose, PoseResult, backend_block, orthonormalize, write_revision
 
-__all__ = ["EnvironmentBlocked", "ROUTE_DEFAULTS", "route_config", "prepare_route_input",
-           "convert_route_output", "publish_route_result", "run_route", "image_id"]
+__all__ = ["EnvironmentBlocked", "WorkerDied", "RouteStalled", "AnchorError", "ROUTE_DEFAULTS", "route_config",
+           "fast_route_config", "prepare_route_input", "convert_route_output", "publish_route_result", "run_route",
+           "image_id"]
 
 ROUTE_DEFAULTS = {
     "runtime": "docker", "image": DEFAULT_IMAGE, "max_side": 640, "timeout_s": 10800, "probe_timeout_s": 180,
@@ -48,23 +49,88 @@ ROUTE_DEFAULTS = {
     # pixels within EDGE_BAND_PX of an edge); None keeps them. A truncated view's mask edge is not
     # the object's edge and its partial cloud registers confidently but wrongly.
     "edge_cut_max_px": None,
-    # Start the video at the first frame that shows the whole object (not cut by the border, at
-    # least this fraction of the median object area): upstream fixes the object frame and its
-    # first model on frame 0. Leading frames only, so no gap opens inside the video. Both real
-    # recordings began on a bad anchor (duck: a sliver of hat at the border; second recording:
-    # an underexposed, border-cut frame 0, after which every pose was off by ~0.1-0.2 m).
-    "lead_min_area_fraction": .7,
+    # BundleSDF's frame 0 (the anchor): upstream fixes the object frame and its first model on it.
+    # The video starts at the first frame that passes every anchor check (_anchor); leading frames
+    # only, so no gap opens inside the video, and a recording without such a frame fails instead
+    # of starting on a bad one. Both real recordings began on a bad anchor (duck: a sliver of hat
+    # at the border; second recording: an underexposed, border-cut frame 0, after which every
+    # pose was off by ~0.1-0.2 m). None switches the single check off.
+    "lead_min_area_fraction": .7,  # object area >= this x the median object area
+    # mean luma of the frame and of the object's box >= this x their medians (second recording:
+    # frame 0 at 85 while auto-exposure ramped, ~140 a second later)
+    "anchor_min_luma_fraction": .7,
+    "anchor_min_depth_fraction": .5,  # object pixels with valid depth
     # Runs of the whole route when the registration check finds the result inconsistent; the most
     # consistent attempt is kept (bundlesdf_stage.py). Each extra attempt costs a full run.
     "attempts": 2,
+    # Runner watchdog: upstream prints several lines per tracked frame and every 50 training
+    # steps; this long without any output is a hung run (RouteStalled). None disables it.
+    "stall_timeout_s": 1200,
+    # TEST ONLY (fast tier / scripts/bundlesdf/fault_check.py): deterministic faults injected by
+    # the runner, e.g. {"kill_worker_after_s": 120} or {"stall_after_s": 120}. Never set in jobs.
+    "test_faults": None,
 }
 EDGE_BAND_PX = 3
+# An anchor's object may touch the border by at most this many pixels (edge_cut_max_px if set).
+ANCHOR_EDGE_MAX_PX = 20
 _NULLABLE = ("n_rand", "chunk", "netchunk", "keyframe_min_rot", "online_down_scale", "edge_cut_max_px",
-             "lead_min_area_fraction")
+             "lead_min_area_fraction", "anchor_min_luma_fraction", "anchor_min_depth_fraction", "stall_timeout_s")
+# runner.py reads these; the host sets them only from cfg["test_faults"].
+TEST_FAULTS = {"kill_worker_after_s": "SCANFORGE_TEST_KILL_WORKER_AFTER_S",
+               "stall_after_s": "SCANFORGE_TEST_STALL_AFTER_S"}
+STALL_ENV = "SCANFORGE_STALL_TIMEOUT_S"
 
 
 class WorkerDied(RuntimeError):
     """A BundleSDF worker died without a traceback (runner watchdog); usually GPU memory."""
+
+
+class RouteStalled(WorkerDied):
+    """Upstream printed nothing for stall_timeout_s (runner watchdog). Seen causes of a hang are a
+    worker blocked or thrashing on GPU memory, so the stage retries it like a dead worker."""
+
+
+class AnchorError(ValueError):
+    """No frame of the recording can be BundleSDF's frame 0; the message says why (user-facing)."""
+
+
+def fast_route_config(cfg: dict | None = None) -> dict:
+    """FAST TEST TIER ONLY, not a quality setting: a short smoke run that exercises every phase
+    (tracking, global refinement, texturing, conversion) with low refinement and texture settings
+    and a single attempt. Keyframe / online SDF settings stay the route defaults, so the tracking
+    phase's memory behaviour is the production one. ``cfg`` overrides these values."""
+    return route_config({"refine_steps": 150, "n_train_image": 32, "tex_res": 256, "attempts": 1, **(cfg or {})})
+
+
+def container_env(cfg: dict) -> dict:
+    """Environment for runner.py: the stall timeout, plus test faults only when cfg sets them."""
+    env = {}
+    if cfg.get("stall_timeout_s") is not None:
+        if not float(cfg["stall_timeout_s"]) > 0:
+            raise ValueError("stall_timeout_s must be positive (or None to disable the watchdog)")
+        env[STALL_ENV] = f"{float(cfg['stall_timeout_s']):g}"
+    faults = cfg.get("test_faults") or {}
+    unknown = set(faults) - set(TEST_FAULTS)
+    if unknown:
+        raise ValueError(f"unknown test_faults {sorted(unknown)}; known: {sorted(TEST_FAULTS)}")
+    for key, value in faults.items():
+        if value is not None:
+            if not float(value) > 0:
+                raise ValueError(f"test_faults.{key} must be a positive number of seconds")
+            env[TEST_FAULTS[key]] = f"{float(value):g}"
+    return env
+
+
+def _with_env(cmd: list[str], cfg: dict, env: dict) -> list[str]:
+    """``cmd`` from bundlesdf._command with ``env`` set for runner.py inside the container/distro."""
+    if not env:
+        return cmd
+    pairs = [f"{k}={v}" for k, v in sorted(env.items())]
+    if cfg.get("runtime", "docker") == "docker":
+        i = cmd.index("/scanforge/runner.py") - 2  # ... <image> python /scanforge/runner.py <args>
+        return cmd[:i] + [x for pair in pairs for x in ("-e", pair)] + cmd[i:]
+    i = cmd.index("--") + 1  # wsl -d <distro> -- timeout ...
+    return cmd[:i] + ["env", *pairs] + cmd[i:]
 
 
 def lighter(cfg: dict) -> dict:
@@ -97,27 +163,95 @@ def _edge_pixels(mask):
     return int(mask.sum() - inner)
 
 
-def _lead_start(frames, statuses, masks, size, cfg):
-    """Id of the first usable frame whose object is not cut by the border and covers at least
-    ``lead_min_area_fraction`` of the median object area of usable frames (None: no such frame)."""
+_ANCHOR_ADVICE = {"object_too_small": "the object is small in the picture",
+                  "object_cut_by_image_border": "the object is cut by the image border",
+                  "underexposed": "the picture is darker than the rest of the recording",
+                  "no_paired_depth": "the frame has no depth",
+                  "too_little_object_depth": "too little of the object has depth"}
+
+
+def _reason_counts(skipped):
+    counts = {}
+    for reasons in skipped.values():
+        for reason in reasons:
+            counts[reason] = counts.get(reason, 0) + 1
+    return counts
+
+
+def _anchor(root, frames, statuses, masks, size, inference, cfg):
+    """BundleSDF's frame 0: the first usable tracking frame (time order) that passes every check.
+
+    Checks: object area >= lead_min_area_fraction x the median object area of usable frames;
+    object not cut by the border (<= edge_cut_max_px or ANCHOR_EDGE_MAX_PX pixels in the edge
+    band); mean luma of the whole frame and of the object's bounding box >= anchor_min_luma_fraction
+    x their medians over usable frames; paired depth with valid depth (the input video's own
+    validity, so the frame cannot be dropped later) on >= anchor_min_depth_fraction of the object.
+    Images and labels are compared on the inference grid exactly as prepare_route_input writes
+    them. Returns (id, report); raises AnchorError when no frame qualifies.
+    """
     rows = []
     for f in frames:
         fid = int(f["id"])
         if f.get("use", {}).get("track") is not True or not _usable(statuses.get(fid, {})):
             continue
-        path = masks / f"labels_track/f_{fid:06d}.png"
-        if not path.exists():
+        lab, rgb = masks / f"labels_track/f_{fid:06d}.png", root / f"hh/track/f_{fid:06d}.jpg"
+        if not lab.exists() or not rgb.exists():
             continue
-        label = labels.load(path)
+        label = labels.load(lab)
+        gray = cv2.cvtColor(np.array(Image.open(rgb).convert("RGB")), cv2.COLOR_RGB2GRAY)
         if label.shape[::-1] != tuple(size):
             label = cv2.resize(label, size, interpolation=cv2.INTER_NEAREST_EXACT)
+        if gray.shape[::-1] != tuple(size):
+            gray = cv2.resize(gray, size, interpolation=cv2.INTER_AREA)
         obj = label == labels.OBJECT
-        rows.append((fid, int(obj.sum()), _edge_pixels(obj)))
+        box = 0.
+        if obj.any():
+            ys, xs = np.nonzero(obj)
+            box = float(gray[ys.min():ys.max() + 1, xs.min():xs.max() + 1].mean())
+        rows.append({"frame": f, "id": fid, "obj": obj, "area": int(obj.sum()), "edge": _edge_pixels(obj),
+                     "luma": float(gray.mean()), "object_luma": box})
     if not rows:
-        return None
-    floor = cfg["lead_min_area_fraction"] * float(np.median([r[1] for r in rows]))
-    limit = cfg["edge_cut_max_px"] if cfg["edge_cut_max_px"] is not None else 20
-    return next((fid for fid, area, edge in rows if area >= floor and edge <= limit), None)
+        raise AnchorError("BundleSDF cannot start: no tracking frame has a usable object mask.")
+    median = {k: float(np.median([r[k] for r in rows])) for k in ("area", "luma", "object_luma")}
+    area_fraction, luma_fraction = cfg["lead_min_area_fraction"], cfg["anchor_min_luma_fraction"]
+    depth_fraction = cfg["anchor_min_depth_fraction"]
+    edge_limit = cfg["edge_cut_max_px"] if cfg["edge_cut_max_px"] is not None else ANCHOR_EDGE_MAX_PX
+    checks = {"min_area_px": area_fraction * median["area"] if area_fraction is not None else None,
+              "max_edge_px": edge_limit,
+              "min_luma": luma_fraction * median["luma"] if luma_fraction is not None else None,
+              "min_object_luma": luma_fraction * median["object_luma"] if luma_fraction is not None else None,
+              "min_depth_fraction": depth_fraction, "medians": median}
+    skipped = {}
+    for r in rows:
+        reasons = []
+        if r["area"] == 0 or (checks["min_area_px"] is not None and r["area"] < checks["min_area_px"]):
+            reasons.append("object_too_small")
+        if r["edge"] > edge_limit:
+            reasons.append("object_cut_by_image_border")
+        if checks["min_luma"] is not None and (r["luma"] < checks["min_luma"]
+                                               or r["object_luma"] < checks["min_object_luma"]):
+            reasons.append("underexposed")
+        depth_valid = None
+        if not reasons:  # depth last: the expensive check, only for otherwise good candidates
+            path = root / f"hh/depth/f_{r['id']:06d}.npz"
+            if r["frame"].get("depth") is None or not path.exists():
+                reasons.append("no_paired_depth")
+            else:
+                depth_valid = int((r["obj"] & (_depth_mm(path, inference) > 0)).sum()) / r["area"]
+                if depth_valid == 0 or (depth_fraction is not None and depth_valid < depth_fraction):
+                    reasons.append("too_little_object_depth")
+        if not reasons:
+            return r["id"], {"frame_id": r["id"], "checks": checks,
+                             "measured": {"area_px": r["area"], "edge_px": r["edge"], "luma": round(r["luma"], 1),
+                                          "object_luma": round(r["object_luma"], 1),
+                                          "depth_fraction": round(depth_valid, 3)},
+                             "skipped_counts": _reason_counts(skipped), "skipped": {str(k): v for k, v in list(skipped.items())[:500]}}
+        skipped[r["id"]] = reasons
+    counts = _reason_counts(skipped)
+    text = "; ".join(f"{n} frame(s): {_ANCHOR_ADVICE[k]}" for k, n in sorted(counts.items(), key=lambda kv: -kv[1]))
+    raise AnchorError(f"BundleSDF cannot start: none of the {len(rows)} usable frames shows the whole object "
+                      f"well exposed and with depth ({text}). Record again with the whole object in view the "
+                      "whole time, evenly lit, 25-40 cm from the phone.")
 
 
 def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = None) -> dict:
@@ -127,7 +261,8 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
     K scaled to that grid exactly as the adapter maps working -> tracking pixels, then to
     max_side for inference; depth is re-registered into that grid by its own K. Tracking frames
     with unusable identity, no paired depth or no object pixels with depth are omitted and
-    counted. No splitting at events or gaps: BundleTrack decides per frame (Frame.FAIL).
+    counted, as are the frames before the anchor (_anchor; AnchorError when there is none). No
+    splitting at events or gaps: BundleTrack decides per frame (Frame.FAIL).
     """
     cfg = route_config(cfg)
     root, destination = Path(job_dir).resolve(), Path(destination).resolve()
@@ -174,7 +309,7 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
     for folder in ["rgb", "depth", "masks", "occluders", "unavailable"]:
         (seq / folder).mkdir(parents=True)
     excluded, used, times = {}, [], []
-    lead_start = _lead_start(frames, statuses, masks, size, cfg) if cfg["lead_min_area_fraction"] is not None else None
+    anchor_id, anchor = _anchor(root, frames, statuses, masks, size, inference, cfg)
     for f in frames:
         fid = int(f["id"])
         if f.get("use", {}).get("track") is not True:
@@ -184,8 +319,8 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
         if not _usable(statuses.get(fid, {})):
             excluded[str(fid)] = "identity_not_tracking"
             continue
-        if lead_start is not None and fid < lead_start:
-            excluded[str(fid)] = "before_first_whole_view"
+        if fid < anchor_id:
+            excluded[str(fid)] = "before_anchor_frame"
             continue
         if f.get("depth") is None or not depth.exists():
             excluded[str(fid)] = "no_paired_depth"
@@ -220,6 +355,8 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
         times.append(float(f["t"]))
     if len(used) < 2:
         raise ValueError("BundleSDF: fewer than two usable RGB-D frames of the object")
+    if used[0] != anchor_id:  # _anchor applies every omission rule above; a mismatch is a bug
+        raise RuntimeError(f"BundleSDF input starts at frame {used[0]}, not at the anchor frame {anchor_id}")
     np.savetxt(seq / "cam_K.txt", K)
     gaps = np.diff(times)
     track_ids = [int(f["id"]) for f in frames if f.get("use", {}).get("track") is True]
@@ -231,7 +368,8 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
     duration = times[-1] - times[0]
     stream = {"tracking_frames": len(track_ids), "input_frames": len(used), "omitted": omitted,
               "duration_s": duration, "cadence_fps": (len(used) - 1) / duration if duration > 0 else None,
-              "longest_gap_s": float(gaps.max()), "longest_gap_after": used[int(gaps.argmax())]}
+              "longest_gap_s": float(gaps.max()), "longest_gap_after": used[int(gaps.argmax())],
+              "anchor_frame": anchor_id}
     # Ingest checked the recorded cadence; omitted frames (lost identity, mask edits, no depth)
     # can thin it below what frame-to-frame tracking needs, so check what is actually fed.
     if (stream["cadence_fps"] or 0) < settings.bundlesdf_min_fps:
@@ -245,7 +383,8 @@ def prepare_route_input(job_dir: Path, destination: Path, cfg: dict | None = Non
                                       "K": K_track.reshape(-1).tolist(), "model": "PINHOLE"},
                     working_intrinsics=working, components=[{"id": 0, "frame_ids": used, "tracklet_id": None}],
                     excluded=excluded, frame_ids=[int(f["id"]) for f in frames], mask_revision=masks.name,
-                    input_fingerprint=fingerprints, transitions=transitions, stream=stream, options=options)
+                    input_fingerprint=fingerprints, transitions=transitions, stream=stream, options=options,
+                    anchor=anchor)
     atomic_json(destination / "manifest.json", manifest)
     return manifest
 
@@ -377,6 +516,7 @@ def convert_route_output(manifest: dict, output_dir: Path, cfg: dict | None = No
                                   "texture_files": [f"geometry/{n}" for n in texture],
                                   "coverage": coverage, "stream": manifest.get("stream", {}), "failed_frames": failed,
                                   "surface_support": support, "registration": registration,
+                                  "anchor": manifest.get("anchor"),
                                   "settings": nc.get("settings", {}), "deviations": native.get("deviations", []),
                                   "note": "Depth-derived metre gauge (device depth); not E3-calibrated.",
                                   "transitions": {"events": events, "verified_connections": [], "splits": []}})
@@ -430,6 +570,20 @@ _GLOBAL = "Start training"  # printed by run_global_nerf only
 PHASE_MARKER = "SCANFORGE_PHASE"
 
 
+# runner.py watchdog markers (printed by the runner, also in its final error message).
+WORKER_DIED = "SCANFORGE_WORKER_DIED"
+STALLED = "SCANFORGE_STALLED"
+
+
+def _remove_container(cfg, name):
+    if cfg.get("runtime", "docker") != "docker":
+        return
+    try:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def run_route(job_dir: Path, cfg: dict | None = None, *, progress=None, cancel=None) -> PoseResult:
     """probe -> prepare -> run -> convert -> publish; the caller selects the revision."""
     from ...pipeline.tools import Cancelled, ToolError, run as run_tool
@@ -465,24 +619,27 @@ def run_route(job_dir: Path, cfg: dict | None = None, *, progress=None, cancel=N
             say(.9 + .08 * int(m.group(1)) / max(1, int(m.group(2))), "Texturing the surface")
     name = "scanforge-bundlesdf-" + uuid.uuid4().hex
     run_path = "/job" if cfg.get("runtime", "docker") == "docker" else _wsl_path(work, cfg)
-    cmd = _command(cfg, ["--work", run_path], work=work, name=name)
+    cmd = _with_env(_command(cfg, ["--work", run_path], work=work, name=name), cfg, container_env(cfg))
     started = time.monotonic()
-    died = []
+    died, stalled = [], []
 
     def watch_line(line):
-        if "SCANFORGE_WORKER_DIED" in line:
+        if STALLED in line:
+            stalled.append(line.strip())
+        elif WORKER_DIED in line:
             died.append(line.strip())
         on_line(line)
     try:
         run_tool(cmd, work / "run.log", cancel=cancel, on_line=watch_line, timeout=float(cfg["timeout_s"]))
-    except (Cancelled, ToolError, OSError) as e:
-        if cfg.get("runtime", "docker") == "docker":
-            try:  # killing the docker CLI does not stop the container
-                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
-            except (OSError, subprocess.SubprocessError):
-                pass
-        if isinstance(e, Cancelled):
-            raise
+    except BaseException as e:
+        # Cancel, timeout, a failed run or an error in a callback: killing (or abandoning) the
+        # docker CLI does not stop the container, which would keep the GPU busy.
+        _remove_container(cfg, name)
+        if not isinstance(e, (ToolError, OSError)):
+            raise  # Cancelled included
+        if stalled:
+            raise RouteStalled(f"BundleSDF made no progress for {cfg['stall_timeout_s']} s (no output) and "
+                               f"was stopped; see {work / 'run.log'}") from e
         if died:
             raise WorkerDied(f"a BundleSDF worker died without a traceback (most likely out of GPU memory); "
                              f"see {work / 'run.log'}") from e

@@ -10,7 +10,7 @@ from __future__ import annotations
 from ..pipeline.tools import ToolError
 from .poses import bundlesdf_route as route
 from .poses import contract
-from .poses.bundlesdf import UPSTREAM_COMMIT, _code_hash
+from .poses.bundlesdf import CODE_ROOTS, UPSTREAM_COMMIT, _code_hash, implementation_files
 from .provenance import StageProvenance, declare, mask_directory, tracked
 
 
@@ -43,7 +43,13 @@ def summary(result) -> dict:
             "failed_frames": d["failed_frames"][:50], "settings": d["settings"], "vertices": comp.points,
             "surface_support": {k: (d.get("surface_support") or {}).get(k)
                                 for k in ("status", "removed_area_fraction", "removed_face_fraction")},
-            "registration": {k: v for k, v in (d.get("registration") or {}).items() if k != "per_frame_mm"}}
+            "registration": {k: v for k, v in (d.get("registration") or {}).items() if k != "per_frame_mm"},
+            "anchor": {k: (d.get("anchor") or {}).get(k) for k in ("frame_id", "measured", "skipped_counts")}}
+
+
+def _attempt_text(tried) -> str:
+    return ", ".join(f"{t['agreeing_fraction']:.0%}" if t["agreeing_fraction"] is not None else str(t["status"])
+                     for t in tried)
 
 
 def warnings_for(result) -> list[str]:
@@ -66,12 +72,18 @@ def warnings_for(result) -> list[str]:
                    f"of checked keyframes lie within {registration['agree_mm']:g} mm of it (longest disagreeing "
                    f"span: frames {registration['longest_disagreeing_span']}). Parts of the recording were registered "
                    "inconsistently, so the model is likely distorted.")
+    elif registration.get("status") != "consistent":
+        # 'unmeasured' (no keyframe had enough object depth to compare) or missing: not a success.
+        out.append("BundleSDF's registration consistency could not be checked (no refined keyframe had enough "
+                   "object depth to compare with the surface); the model may be distorted without a warning.")
     if (stream.get("longest_gap_s") or 0) > .5:
         out.append(f"The RGB-D video has a {stream['longest_gap_s']:.1f} s gap; tracking may not bridge it.")
     return out
 
 
-@tracked(inputs=_inputs, config=_config, model_revisions=_models)
+# The container scripts (runner.py, patch, Dockerfile) are code of this stage too.
+@tracked(inputs=_inputs, config=_config, model_revisions=_models,
+         code={'modules': list(CODE_ROOTS), 'files': implementation_files})
 def st_bundlesdf(ctx):
     own = not hasattr(ctx, "provenance") or ctx.provenance.name != "bundlesdf"
     if own:
@@ -90,10 +102,14 @@ def st_bundlesdf(ctx):
             try:
                 run = route.run_route(ctx.job_dir, cfg, cancel=ctx.cancel,
                                       progress=lambda f, text="", _l=label: ctx.progress(f, (text or "") + _l))
-            except route.WorkerDied:
+            except route.WorkerDied as e:
                 # Out of GPU memory (a long or heavily turned recording makes many keyframes):
-                # the next attempt uses lighter online settings; the last one gives up.
-                tried.append({"revision": None, "status": "worker_died", "agreeing_fraction": None,
+                # the next attempt uses lighter online settings; the last one gives up. A stall (no
+                # output for stall_timeout_s) is retried the same way: the hangs seen so far were a
+                # worker blocked or thrashing on GPU memory, and lighter settings cost no extra run
+                # beyond the attempts budget.
+                tried.append({"revision": None, "status": "stalled" if isinstance(e, route.RouteStalled)
+                              else "worker_died", "agreeing_fraction": None,
                               "keyframe_min_rot": cfg.get("keyframe_min_rot"),
                               "online_down_scale": cfg.get("online_down_scale")})
                 if attempt + 1 >= attempts:
@@ -113,6 +129,11 @@ def st_bundlesdf(ctx):
     except route.EnvironmentBlocked as e:
         raise ToolError(f"BundleSDF is not available on this server ({e}). Start Docker Desktop or build "
                         "the image (server/scripts/bundlesdf/README.md).") from e
+    except route.AnchorError as e:
+        raise ToolError(str(e)) from e
+    except route.RouteStalled as e:
+        raise ToolError(f"BundleSDF stopped making progress and was stopped ({e}). "
+                        f"Attempts: {_attempt_text(tried)}.") from e
     except route.WorkerDied as e:
         raise ToolError("BundleSDF ran out of GPU memory on every attempt (a worker died without a traceback). "
                         "A shorter recording or slower turning makes fewer keyframes.") from e
@@ -123,15 +144,15 @@ def st_bundlesdf(ctx):
     declare(ctx, outputs=[contract.revision_path(poses, "bundlesdf", result.revision)
                           .parent.relative_to(ctx.job_dir).as_posix()])
     warnings = warnings_for(result)
-    if any(t["status"] == "worker_died" for t in tried):
-        warnings.insert(0, "BundleSDF ran out of GPU memory and was rerun with lighter settings (a keyframe every "
+    if any(t["status"] in ("worker_died", "stalled") for t in tried):
+        why = ("ran out of GPU memory" if any(t["status"] == "worker_died" for t in tried)
+               else "stopped making progress")
+        warnings.insert(0, f"BundleSDF {why} and was rerun with lighter settings (a keyframe every "
                         f"{cfg.get('keyframe_min_rot'):g} deg, online training at 1/{cfg.get('online_down_scale')} "
                         "resolution).")
     if len(tried) > 1 and any(t["status"] == "inconsistent" for t in tried):
         warnings.insert(0, "BundleSDF ran {} times because the registration was inconsistent ({}); the most "
-                        "consistent attempt is used.".format(len(tried), ", ".join(
-                            f"{t['agreeing_fraction']:.0%}" if t["agreeing_fraction"] is not None else t["status"]
-                            for t in tried)))
+                        "consistent attempt is used.".format(len(tried), _attempt_text(tried)))
     for warning in warnings:
         if warning not in ctx.warnings:
             ctx.warnings.append(warning)

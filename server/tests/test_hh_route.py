@@ -195,7 +195,7 @@ def route_job(tmp_path):
     (masks / "events.jsonl").write_text("")
     lab = np.array([[1, 1, 2, 0], [1, 1, 3, 0], [0, 0, 0, 0]], np.uint8)
     for i in range(8):
-        Image.fromarray(np.full((3, 4, 3), 30 * i, np.uint8)).save(root / f"hh/track/f_{i:06d}.jpg")
+        Image.fromarray(np.full((3, 4, 3), 100 + 10 * i, np.uint8)).save(root / f"hh/track/f_{i:06d}.jpg")
         labels.save(masks / f"labels_track/f_{i:06d}.png", lab)
         z = np.full((3, 4), .5, np.float32)
         if i == 4:
@@ -873,29 +873,6 @@ def test_tracking_poses_are_moved_into_the_mesh_gauge(monkeypatch, tmp_path):
     frames, info = r.route_frames(tmp_path, [0, 1], {})
     assert np.allclose(np.reshape(frames[1]["tracking_T_CO"], (4, 4)), T @ np.linalg.inv(O))
     assert info["refinement_offset"] == O.ravel().tolist()
-
-
-def test_video_starts_at_the_first_whole_view(tmp_path):
-    """Leading frames whose object is cut by the border or small are left out; later ones stay."""
-    from scanforge_server.handheld import labels
-    from scanforge_server.handheld.poses.bundlesdf_route import _lead_start, route_config
-    masks = tmp_path / "masks"
-    (masks / "labels_track").mkdir(parents=True)
-    def frame(fid, box):
-        lab = np.zeros((60, 80), np.uint8)
-        y0, y1, x0, x1 = box
-        lab[y0:y1, x0:x1] = labels.OBJECT
-        labels.save(masks / f"labels_track/f_{fid:06d}.png", lab)
-    frame(0, (40, 60, 30, 50))       # cut by the bottom border
-    frame(1, (20, 26, 30, 36))       # whole but tiny
-    frame(2, (15, 40, 25, 50))       # first whole view
-    frame(3, (0, 20, 30, 50))        # later border cut: not a lead frame
-    frame(4, (15, 40, 25, 50))
-    frames = [{"id": i, "t": i, "use": {"track": True}} for i in range(5)]
-    statuses = {i: {"id": i, "identity_status": "tracking", "tracklet_id": "t0"} for i in range(5)}
-    assert _lead_start(frames, statuses, masks, (80, 60), route_config({"lead_min_area_fraction": .7})) == 2
-    statuses[2]["identity_status"] = "uncertain"
-    assert _lead_start(frames, statuses, masks, (80, 60), route_config({"lead_min_area_fraction": .7})) == 4
 
 
 def test_stage_retries_an_inconsistent_registration_and_keeps_the_most_consistent(tmp_path, monkeypatch):

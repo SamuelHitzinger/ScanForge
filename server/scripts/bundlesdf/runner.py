@@ -19,23 +19,66 @@ from patch_occ import UPSTREAM_COMMIT
 
 # A worker that dies WITHOUT a traceback (e.g. the online SDF process killed by a failed GPU
 # allocation) leaves a zombie child and upstream's main process waiting for it forever. The
-# watchdog checks for one every WATCH_S; a zombie seen twice in a row is a dead worker.
+# watchdog checks every WATCH_S (more often with a short stall timeout); a child that has been a
+# zombie for WATCH_S is a dead worker.
 WATCH_S = 30
 WORKER_DIED = "SCANFORGE_WORKER_DIED"
+# No-progress watchdog: upstream prints many lines per tracked frame, every 50 training steps
+# (online SDF and global refinement) and per texture batch; nothing for SCANFORGE_STALL_TIMEOUT_S
+# seconds (set by the host from the route's stall_timeout_s) is a hung run.
+STALLED = "SCANFORGE_STALLED"
+STALL_ENV = "SCANFORGE_STALL_TIMEOUT_S"
+# TEST ONLY, off unless set (the host sets them only from the route's cfg["test_faults"]; used by
+# scripts/bundlesdf/fault_check.py): SIGKILL upstream's largest direct child after N s (the zombie
+# watchdog must fire), or SIGSTOP upstream's whole process group after N s (the stall watchdog
+# must fire).
+FAULT_KILL_WORKER = "SCANFORGE_TEST_KILL_WORKER_AFTER_S"
+FAULT_STALL = "SCANFORGE_TEST_STALL_AFTER_S"
+FAULT_MARKER = "SCANFORGE_TEST_FAULT"
 
 
-def zombie_children(parent, proc=Path("/proc")):
-    """Pids of zombie processes whose parent is ``parent`` (Linux /proc)."""
-    out = set()
+def child_processes(parent, proc=Path("/proc")):
+    """{pid: (state, rss_pages)} of the direct children of ``parent`` (Linux /proc)."""
+    out = {}
     for stat in proc.glob("[0-9]*/stat"):
         try:
             text = stat.read_text()
         except OSError:
             continue
         rest = text[text.rfind(")") + 2:].split()
-        if len(rest) >= 2 and rest[0] == "Z" and int(rest[1]) == parent:
-            out.add(int(text.split()[0]))
+        if len(rest) >= 2 and int(rest[1]) == parent:
+            out[int(text.split()[0])] = (rest[0], int(rest[21]) if len(rest) > 21 else 0)
     return out
+
+
+def zombie_children(parent, proc=Path("/proc")):
+    """Pids of zombie processes whose parent is ``parent`` (Linux /proc)."""
+    return {pid for pid, (state, _) in child_processes(parent, proc).items() if state == "Z"}
+
+
+def dead_workers(first_seen, zombies, now, grace=None):
+    """(first-seen time of each current zombie, pids that have been zombies for >= grace s)."""
+    grace = WATCH_S if grace is None else grace
+    first = {pid: first_seen.get(pid, now) for pid in zombies}
+    return first, sorted(pid for pid, t in first.items() if now - t >= grace)
+
+
+def stalled(last_output, now, timeout):
+    """True when upstream printed nothing for ``timeout`` s (None or <= 0: watchdog off)."""
+    return bool(timeout) and timeout > 0 and now - last_output >= timeout
+
+
+def watch_interval(timeout):
+    return WATCH_S if not timeout else min(WATCH_S, max(1., timeout / 4))
+
+
+def env_seconds(name, environ=None):
+    """A positive number of seconds from the environment, else None."""
+    value = (os.environ if environ is None else environ).get(name)
+    if not value:
+        return None
+    seconds = float(value)
+    return seconds if seconds > 0 else None
 
 
 def _kill_group(child):
@@ -48,28 +91,73 @@ def _kill_group(child):
         pass
 
 
-def _watch(child, died):
-    seen = set()
+def _watch(child, stop, last, stall_timeout=None, clock=time.monotonic, sleep=time.sleep):
+    """Stop upstream's process group on a dead worker (zombie child) or after no output for
+    ``stall_timeout`` s; ``last[0]`` is the clock time of upstream's latest output line."""
+    first = {}
     while child.poll() is None:
-        time.sleep(WATCH_S)
-        now = zombie_children(child.pid)
-        if now & seen:
-            died.append(sorted(now & seen))
-            print(f"{WORKER_DIED} worker pid(s) {sorted(now & seen)} exited without a traceback; "
+        sleep(watch_interval(stall_timeout))
+        if child.poll() is not None:
+            return
+        now = clock()
+        first, dead = dead_workers(first, zombie_children(child.pid), now)
+        if dead:
+            stop.append(WORKER_DIED)
+            print(f"{WORKER_DIED} worker pid(s) {dead} exited without a traceback; "
                   "stopping upstream instead of waiting for it", flush=True)
             _kill_group(child)
             return
-        seen = now
+        if stalled(last[0], now, stall_timeout):
+            stop.append(STALLED)
+            print(f"{STALLED} upstream printed nothing for {now - last[0]:.0f} s (limit {stall_timeout:g} s); "
+                  "stopping it instead of waiting", flush=True)
+            _kill_group(child)
+            return
 
 
-def run_checked(args, on_line=None, **kwargs):
-    """Upstream can hang forever after an SDF worker dies; abort that process group."""
+def _kill_worker_after(child, seconds, proc=Path("/proc"), sleep=time.sleep):
+    """TEST ONLY: SIGKILL upstream's largest direct child (the online SDF worker) after ``seconds``."""
+    sleep(seconds)
+    while child.poll() is None:
+        live = {pid: rss for pid, (state, rss) in child_processes(child.pid, proc).items() if state != "Z"}
+        if live:
+            pid = max(live, key=lambda p: (live[p], p))
+            print(f"{FAULT_MARKER} killing worker pid {pid} with SIGKILL (test fault)", flush=True)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                continue
+            return
+        sleep(1)
+
+
+def _stop_after(child, seconds, sleep=time.sleep):
+    """TEST ONLY: SIGSTOP upstream's whole process group after ``seconds`` (a hang without exit)."""
+    sleep(seconds)
+    if child.poll() is None:
+        print(f"{FAULT_MARKER} stopping upstream with SIGSTOP (test fault)", flush=True)
+        try:
+            os.killpg(child.pid, signal.SIGSTOP)
+        except ProcessLookupError:
+            pass
+
+
+def run_checked(args, on_line=None, *, stall_timeout=None, faults=None, **kwargs):
+    """Upstream can hang forever after an SDF worker dies, or stall; abort that process group.
+    ``faults``: TEST ONLY, {FAULT_KILL_WORKER / FAULT_STALL: seconds}."""
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, bufsize=1, start_new_session=True, **kwargs) as child:
-        died = []
+        stop, last = [], [time.monotonic()]
         if os.name == 'posix' and Path("/proc").is_dir():
-            threading.Thread(target=_watch, args=(child, died), daemon=True).start()
+            threading.Thread(target=_watch, args=(child, stop, last, stall_timeout), daemon=True).start()
+            faults = faults or {}
+            if faults.get(FAULT_KILL_WORKER):
+                threading.Thread(target=_kill_worker_after, args=(child, faults[FAULT_KILL_WORKER]),
+                                 daemon=True).start()
+            if faults.get(FAULT_STALL):
+                threading.Thread(target=_stop_after, args=(child, faults[FAULT_STALL]), daemon=True).start()
         for line in child.stdout:
+            last[0] = time.monotonic()
             print(line, end='', flush=True)
             if on_line is not None:
                 on_line(line)
@@ -99,9 +187,12 @@ def run_checked(args, on_line=None, **kwargs):
                 print(remaining, end='', flush=True)
                 raise RuntimeError('BundleSDF worker traceback; stopped the run instead of waiting for a dead worker')
         code = child.wait()
-        if died:
+        if WORKER_DIED in stop:
             raise RuntimeError(f"{WORKER_DIED}: a BundleSDF worker exited without a traceback (most likely out of GPU "
                                "memory); stopped the run instead of waiting for it")
+        if STALLED in stop:
+            raise RuntimeError(f"{STALLED}: upstream printed nothing for {stall_timeout:g} s; stopped the run "
+                               "instead of waiting for it")
         if code:
             raise subprocess.CalledProcessError(code, args)
 
@@ -317,7 +408,12 @@ def run(work, upstream):
     output.mkdir(exist_ok=False)
     route = manifest.get("route") == "bundlesdf"
     result = {"upstream_commit": UPSTREAM_COMMIT, "units": "m", "components": []}
-    env = dict(os.environ, PYOPENGL_PLATFORM="egl", MPLBACKEND="Agg",
+    stall_timeout = env_seconds(STALL_ENV)
+    faults = {name: env_seconds(name) for name in (FAULT_KILL_WORKER, FAULT_STALL) if env_seconds(name)}
+    if faults:
+        print(f"{FAULT_MARKER} test faults armed: {faults}", flush=True)
+    env = dict({k: v for k, v in os.environ.items() if k not in (STALL_ENV, FAULT_KILL_WORKER, FAULT_STALL)},
+               PYOPENGL_PLATFORM="egl", MPLBACKEND="Agg",
                PYTHONPATH=os.pathsep.join([str(upstream), str(Path(upstream)/"BundleTrack/build"), str(Path(upstream)/"mycuda")]))
     if route:
         if len(manifest["components"]) != 1:
@@ -338,7 +434,7 @@ def run(work, upstream):
         # run_video already invokes global refinement. Do not accidentally run it twice.
         reasons = FailReasons()
         try:
-            run_checked(args, on_line=reasons, cwd=upstream, env=env)
+            run_checked(args, on_line=reasons, cwd=upstream, env=env, stall_timeout=stall_timeout, faults=faults)
         except BaseException:
             if route:  # the debug tree is the diagnosis, but never mask upstream's own error
                 try:

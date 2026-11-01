@@ -21,7 +21,10 @@ orient -> export`.
   `max_side` 640). Upstream FAIL semantics (failed frames skipped, ids and logged reasons
   recorded); hard failures: first frame, worker traceback, timeout, <2 refined keyframes.
   Publishes `poses/bundlesdf/<rev>/geometry/textured_mesh.obj` + `material.mtl` +
-  `material_0.png`; only globally refined keyframes are valid poses, other tracked frames keep
+  `material_0.png`. The video starts at the anchor (BundleSDF's frame 0): the first usable
+  frame whose object is >= 0.7 x the median area, not border-cut, well exposed (frame and
+  object-box luma >= 0.7 x median) and has depth on >= 50 % of the object; none qualifying fails
+  the job with the reasons. Only globally refined keyframes are valid poses, other tracked frames keep
   provisional tracking poses (invalid). Selects component 0.
   Honest surface (`poses/surface_support.py`): the product geometry is
   `geometry/textured_mesh_supported.obj` — faces whose vertices lie farther than
@@ -52,6 +55,21 @@ and never replaces upstream's error). `SCANFORGE_SCRATCH` must be a shell-safe a
 outside `/job`. A killed container (timeout/cancel) loses the scratch tree. The container layer
 needs room for the tree: ~1 GB at 900 frames (mem900: 63.7k files, 978 MiB), plus the archive
 on the host.
+
+Watchdogs (`runner.run_checked`, bind-mounted, no rebuild): a child of upstream that stays a
+zombie for 30 s stops the run with `SCANFORGE_WORKER_DIED` (host: `route.WorkerDied`); no output
+from upstream for `SCANFORGE_STALL_TIMEOUT_S` (route option `stall_timeout_s`, default 1200,
+None = off) stops it with `SCANFORGE_STALLED` (host: `route.RouteStalled`, retried with lighter
+settings like a dead worker). Cancel, timeout or any failure removes the named container
+(`docker rm -f`).
+
+Test-only faults (off unless set; the host passes them only from the route option
+`test_faults`, never from its own environment): `SCANFORGE_TEST_KILL_WORKER_AFTER_S=<s>`
+SIGKILLs upstream's largest child after s seconds, `SCANFORGE_TEST_STALL_AFTER_S=<s>` SIGSTOPs
+upstream's process group. `fault_check.py <job_dir>` (GPU + Docker, run by hand on a small job,
+never next to another GPU job) runs the fast preset (`route.fast_route_config`: refine_steps
+150, n_train_image 32, tex_res 256, 1 attempt; a smoke setting, not a quality one) with each
+fault and checks the exception, the time bound and that no container is left.
 
 Patches: `patch_occ.py` -> `patch_continual.py` -> `patch_route.py` (final Docker layer, copies
 `scanforge_route.py`). The probe checks all three patcher hashes; rebuild after changing any.
