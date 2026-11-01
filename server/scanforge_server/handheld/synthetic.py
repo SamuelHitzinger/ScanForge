@@ -3,6 +3,8 @@
     python -m scanforge_server.handheld.synthetic pack <raw> <out> [--noise iphone_lidar|none]
                                                        [--drop-depth N] [--gap S] [--segment-seconds 5]
     python -m scanforge_server.handheld.synthetic make <out> [--scenario turntable_hand] [--mirrored] ...
+                                                       [--edge-case NAME] [--target-hidden 0:1,2:2.5] [--hand-hidden ...]
+                                                       [--border-cut T0:T1:FRACTION] [--exposure T0:T1:G0:G1,...]
 
 ``pack`` turns a folder of rendered frames (the raw format below, written by ``make_scene`` here
 or by benchmarks/make_handheld_scene.py in Blender) into a bundle v1 exactly as the phone writes
@@ -28,9 +30,14 @@ Raw format (metres; OpenCV camera; pixel (0, 0) is the centre of the top-left pi
      "up_O": [3] object up axis, "connectable": bool, "observability": "connectable" | "ambiguous",
      "split": "dev" | "eval", "variant": int, "variant_factors": {object, material, distractor, motion, lighting},
      "grips": [{"grip", "frames": [first, last], "T_OH": [16]}]   hand proxy pose per grip,
+     "edge_options": {"target_hidden", "hand_hidden", "border_cut", "exposure"}   SceneSpec edge cases,
      "frames": [{"id", "t", "gravity_dev": [3] (g units, CoreMotion device frame),
                  "attitude": [x, y, z, w] (device -> reference frame with z up),
-                 "roi": [x0, y0, x1, y1] | null}]}            ids consecutive from 0
+                 "roi": [x0, y0, x1, y1] | null,
+                 optional GT presence (make_scene; pack copies it to gt/meta.json "frame_presence"):
+                 "target_px", "hand_px": labelled pixels, "target_visible", "hand_visible": >= 0.2 % of
+                 the image, "border_cut": the target touches the image border, "exposure_gain": RGB gain,
+                 "target_hidden", "hand_hidden": not rendered at all in this frame}]}   ids consecutive from 0
   raw/rgb/f_{id:06d}.png      uint8 colour W x H
   raw/depth/f_{id:06d}.npy    float32 clean z in metres, h x w, 0 = no hit
   raw/labels/f_{id:06d}.png   uint8 instance labels at RGB size (LABELS)
@@ -44,6 +51,7 @@ Raw format (metres; OpenCV camera; pixel (0, 0) is the centre of the top-left pi
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import math
@@ -81,6 +89,8 @@ EVENTS = {"regrip": [("regrip", .4, .6)],
           "locally_symmetric": [("symmetric_view", .3, .8)],
           "co_motion": [("no_relative_baseline", .25, .8)]}
 FRAMES_PER_CHUNK = 30          # RGBDRecordingWriter.framesPerChunk
+PRESENCE_KEYS = ("target_px", "hand_px", "target_visible", "hand_visible", "border_cut", "exposure_gain",
+                 "target_hidden", "hand_hidden")
 
 
 # ============================================================================ depth noise
@@ -470,7 +480,10 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
         "rgb_size": [W, H], "depth_size": [w, h], "K": K, "camera_position": position, "mirrored": mirrored,
         "seed": manifest["seed"], "phases": phases, "frames": n, "recording": "../recording",
         "noise": manifest["synthetic"]["noise"], "noise_seed": seed, "drop_depth_every": drop_depth_every,
-        "gap_s": gap, "generator": meta.get("generator")})
+        "gap_s": gap, "generator": meta.get("generator"), "edge_options": meta.get("edge_options"),
+        # expected presence per frame on the packed clock (null for raws without it, e.g. Blender)
+        "frame_presence": [{"id": f["id"], "t": round(float(t_pack[i]), 6), **{k: f[k] for k in PRESENCE_KEYS}}
+                           for i, f in enumerate(frames)] if all("target_px" in f for f in frames) else None})
     shutil.rmtree(tmp, ignore_errors=True)
     return out
 
@@ -857,6 +870,85 @@ class SceneSpec:
     t0: float = 1000.0
     split: str = "dev"
     variant: int = 0               # deterministic factors; dev uses even indices, eval odd
+    # Edge cases for the fast pipeline tier. Times are seconds from the first frame, intervals
+    # are half-open [t0, t1). The defaults render exactly the plain scenario.
+    target_hidden: tuple[tuple[float, float], ...] = ()   # target + tab not rendered at all
+    hand_hidden: tuple[tuple[float, float], ...] = ()     # no hand prim (palm, fingers, forearm)
+    border_cut: tuple[float, float, float] | None = None  # (t0, t1, fraction of the target width outside)
+    exposure: tuple[tuple[float, float, float, float], ...] = ()   # (t0, t1, gain0, gain1) RGB gain ramps
+    hand_color: tuple[float, float, float] | None = None   # None: the conspicuous magenta proxy
+
+
+VISIBLE_FRACTION = 0.002            # target_visible / hand_visible: >= 0.2 % of the image
+SEED_MIN_GAIN = 0.75                # the seed tap needs a well exposed frame
+_CUT_RAMP_S = 0.15                  # border_cut eases in and out over this long (at most a quarter)
+
+
+def _inside(intervals, t: float) -> bool:
+    return any(a <= t < b for a, b in intervals)
+
+
+def _exposure_gain(spec: SceneSpec, t: float) -> float:
+    """RGB gain at ``t`` seconds from the first frame; overlapping ramps multiply."""
+    gain = 1.0
+    for a, b, g0, g1 in spec.exposure:
+        if a <= t < b:
+            gain *= g0 + (g1 - g0) * (t - a) / (b - a)
+    return gain
+
+
+def _cut_weight(spec: SceneSpec, t: float) -> float:
+    """0..1: how far the border_cut shift is applied at ``t`` (smooth in and out)."""
+    if spec.border_cut is None:
+        return 0.0
+    a, b, _ = spec.border_cut
+    if not a <= t < b:
+        return 0.0
+    r = min(_CUT_RAMP_S, (b - a) / 4)
+    return _ramp(t, a, a + r) - _ramp(t, b - r, b)
+
+
+def _border_shift(spec: SceneSpec, verts_O: np.ndarray, T_CO: np.ndarray, K: np.ndarray, weight: float,
+                  right: bool | None) -> tuple[np.ndarray, bool | None]:
+    """(camera-frame translation along x, side): ``weight`` × the shift that puts fraction of the
+    target's projected width (its vertices' bbox) past the right (or left) image border;
+    ``right=None`` picks the nearer one."""
+    p = verts_O @ T_CO[:3, :3].T + T_CO[:3, 3]
+    p = p[p[:, 2] > 1e-3]
+    if not len(p) or weight <= 0:
+        return np.zeros(3), right
+    W = 2 * (K[0, 2] + 0.5)
+    frac = spec.border_cut[2]
+
+    def outside(dx: float) -> float:    # cut fraction after shifting by dx; increases with |dx|
+        u = K[0, 0] * (p[:, 0] + dx) / p[:, 2] + K[0, 2]
+        lo, hi = float(u.min()), float(u.max())
+        return ((hi - (W - 0.5)) if right else (-0.5 - lo)) / max(hi - lo, 1e-9)
+
+    if right is None:
+        u = K[0, 0] * p[:, 0] / p[:, 2] + K[0, 2]
+        right = (u.min() + u.max()) / 2 >= K[0, 2]
+    step = (1 if right else -1) * W * float(p[:, 2].max()) / K[0, 0]   # moves every vertex >= W px
+    a, b = 0.0, step
+    for _ in range(40):                 # bisection: perspective makes the depth of the edge matter
+        mid = (a + b) / 2
+        a, b = (mid, b) if outside(mid) < frac else (a, mid)
+    return np.array([weight * (a + b) / 2, 0.0, 0.0]), right
+
+
+def _validate_edges(spec: SceneSpec) -> None:
+    def ok(x):
+        return isinstance(x, (int, float)) and math.isfinite(x)
+    for name in ("target_hidden", "hand_hidden"):
+        for iv in getattr(spec, name):
+            if len(iv) != 2 or not all(map(ok, iv)) or not 0 <= iv[0] < iv[1]:
+                raise ValueError(f"{name} intervals must be (t0, t1) with 0 <= t0 < t1, not {iv!r}")
+    for iv in spec.exposure:
+        if len(iv) != 4 or not all(map(ok, iv)) or not 0 <= iv[0] < iv[1] or min(iv[2:]) < 0:
+            raise ValueError(f"exposure ramps must be (t0, t1, gain0, gain1) with 0 <= t0 < t1 and gains >= 0, not {iv!r}")
+    bc = spec.border_cut
+    if bc is not None and (len(bc) != 3 or not all(map(ok, bc)) or not 0 <= bc[0] < bc[1] or not 0 < bc[2] < 1):
+        raise ValueError(f"border_cut must be (t0, t1, fraction) with 0 <= t0 < t1 and 0 < fraction < 1, not {bc!r}")
 
 
 def _variant(spec: SceneSpec) -> int:
@@ -905,9 +997,9 @@ def _grip_T(name: str, half=BOX_HALF) -> np.ndarray:
     return _T(np.column_stack([np.cross(y_h, z_h), y_h, z_h]), sign * half[axis] * e[axis])
 
 
-def _hand_prims(body: str, grip: str, half=BOX_HALF) -> list[_Prim]:
+def _hand_prims(body: str, grip: str, half=BOX_HALF, color=None) -> list[_Prim]:
     """Palm, four fingers, thumb and forearm around the grip's contact face (hand frame)."""
-    tex = {"kind": "flat", "colors": [_HAND_COLOR], "seed": 3}
+    tex = {"kind": "flat", "colors": [color or _HAND_COLOR], "seed": 3}
     if grip == "feature":
         return [_Prim("box", (.025, .012, .022), body, _T(), 2, tex)]
     hy = half[GRIPS[grip][2]]
@@ -951,7 +1043,7 @@ def _static_prims(spec: SceneSpec) -> list[_Prim]:
         prims.append(_Prim("box", (.025, .03, .09), "occluder", _T(), 4,
                            {"kind": "noise", "colors": [(0.1, .55, .2), (.6, .9, .5)], "seed": s + 15}))
     if spec.scenario == "feature_covered":
-        prims.extend(_hand_prims("feature_hand", "feature", _half(spec)))
+        prims.extend(_hand_prims("feature_hand", "feature", _half(spec), spec.hand_color))
     return prims
 
 
@@ -1230,6 +1322,7 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         raise ValueError("HEVC yuv420 requires even RGB dimensions")
     if not 0 < spec.hfov_deg < 180 or spec.distance_m <= 0:
         raise ValueError("field of view and camera distance must be positive")
+    _validate_edges(spec)
     raw = Path(raw_dir)
     shutil.rmtree(raw, ignore_errors=True)
     for sub in ("rgb", "depth", "labels"):
@@ -1248,11 +1341,23 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         raise ValueError("the scene has no frames")
     frames, poses_out, grip_frames, hand_poses = [], [], {}, []
     prims_by_hand: dict[str, list[_Prim]] = {}   # each hand body keeps one grip shape
+    verts_O = _target_mesh(spec)[0] if spec.border_cut is not None else None
+    cut_right = None            # one side for the whole cut, chosen at its first frame
     for i, (phase, u) in enumerate(timeline):
         t = spec.t0 + i / spec.fps
+        t_rel = i / spec.fps
         st = _state(spec, phase, u, t)
+        weight = _cut_weight(spec, t_rel)
+        if weight > 0:
+            # Shift target + hands sideways in the image plane; the phone stays where it was.
+            T_WC0, _ = device_pose(st["C"], st["P"], spec.camera_position, st["roll"])
+            dx, cut_right = _border_shift(spec, verts_O, _inv(T_WC0) @ st["T_WO"], K, weight, cut_right)
+            shift = _T(t=T_WC0[:3, :3] @ dx)
+            st["T_WO"] = shift @ st["T_WO"]
+            st["hands"] = {name: (shift @ T, grip) for name, (T, grip) in st["hands"].items()}
+            st["extra"] = {name: (shift @ T if name == "feature_hand" else T) for name, T in st["extra"].items()}
         for name, (_, grip) in st["hands"].items():
-            prims_by_hand.setdefault(name, _hand_prims(name, grip, _half(spec)))
+            prims_by_hand.setdefault(name, _hand_prims(name, grip, _half(spec), spec.hand_color))
         for name, grip in st["attached"].items():
             grip_frames.setdefault((name, grip), []).append(i)
         actual_hands = dict(st["hands"])
@@ -1266,6 +1371,9 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         body = {"world": np.eye(4), "target": st["T_WO"], "occluder": st["occluder"],
                 **{name: T for name, (T, _) in st["hands"].items()}, **st["extra"]}
         scene = prims + [p for ps in prims_by_hand.values() for p in ps]
+        target_hidden, hand_hidden = _inside(spec.target_hidden, t_rel), _inside(spec.hand_hidden, t_rel)
+        if target_hidden or hand_hidden:
+            scene = [p for p in scene if not (target_hidden and p.label == 1 or hand_hidden and p.label == 2)]
         for pr in scene:
             if body.get(pr.body) is not None:
                 local = _inv(body[pr.body] @ pr.T_BP) @ np.append(st["C"], 1.0)
@@ -1274,7 +1382,8 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         rgb, _, labels = render(scene, body, T_WC, K, (W, H), rays=rays_rgb, lights=lights)
         _, z, _ = render(scene, body, T_WC, Kd, (w, h), shade=False, rays=rays_d)
         noise = np.random.default_rng([spec.seed, 7, i]).normal(0, 1.0, rgb.shape)   # sensor noise, ~1 level
-        img = np.clip(rgb * 255 + noise, 0, 255).astype(np.uint8)
+        gain = _exposure_gain(spec, t_rel)
+        img = np.clip((rgb * gain if gain != 1.0 else rgb) * 255 + noise, 0, 255).astype(np.uint8)
         cv2.imwrite(str(raw / "rgb" / f"f_{i:06d}.png"), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
         cv2.imwrite(str(raw / "labels" / f"f_{i:06d}.png"), labels)
         np.save(raw / "depth" / f"f_{i:06d}.npy", z)
@@ -1282,18 +1391,29 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         roi = ([round(xs.min() / W, 5), round(ys.min() / H, 5), round((xs.max() + 1) / W, 5), round((ys.max() + 1) / H, 5)]
                if len(xs) >= 30 else None)
         g = R_WD.T @ np.array([0.0, 0.0, -1.0])
+        target_px, hand_px = len(xs), int((labels == 2).sum())
+        edge = labels == 1
+        touches = bool(edge[0].any() or edge[-1].any() or edge[:, 0].any() or edge[:, -1].any())
         frames.append({"id": i, "t": round(t, 6), "gravity_dev": [round(float(x), 7) for x in g],
                        "attitude": [round(float(x), 8) for x in _quat(R_WD)], "roi": roi, "phase": phase,
-                       "_labels": labels if phase == "settle" or i == 0 else None})
+                       "target_px": target_px, "hand_px": hand_px,
+                       "target_visible": target_px >= VISIBLE_FRACTION * W * H,
+                       "hand_visible": hand_px >= VISIBLE_FRACTION * W * H,
+                       "border_cut": touches, "exposure_gain": round(gain, 6),
+                       "target_hidden": target_hidden, "hand_hidden": hand_hidden})
         poses_out.append({"id": i, "T_CO": [float(x) for x in (_inv(T_WC) @ st["T_WO"]).ravel()],
                           "T_WC": [float(x) for x in T_WC.ravel()], "T_WO": [float(x) for x in st["T_WO"].ravel()]})
 
-    # seed: the most interior target pixel in the middle of the settle phase (the tap)
+    # seed: the most interior target pixel in the middle of the settle phase (the tap). If the
+    # target is hidden, dark or cut by the border there, the first good frame of the scan phase.
     settle = [f for f in frames if f["phase"] == "settle"] or frames[:1]
-    seed_f = settle[len(settle) // 2]
-    mask = (seed_f["_labels"] == 1).astype(np.uint8)
-    if not mask.any():
-        raise RuntimeError("the target is not visible in the seed frame")
+    first_scan = next((f["id"] for f in frames if f["phase"] == "scan"), 0)
+    order = [settle[len(settle) // 2]] + frames[first_scan:] + frames[:first_scan]
+    seed_f = next((f for f in order if f["target_visible"] and not f["border_cut"]
+                   and f["exposure_gain"] >= SEED_MIN_GAIN), None)
+    if seed_f is None:
+        raise ValueError("no frame shows the target visible, well exposed and inside the image for the seed tap")
+    mask = (cv2.imread(str(raw / "labels" / f"f_{seed_f['id']:06d}.png"), cv2.IMREAD_UNCHANGED) == 1).astype(np.uint8)
     dist = cv2.distanceTransform(mask, cv2.DIST_L2, 3)
     sy, sx = np.unravel_index(int(dist.argmax()), dist.shape)
     seed = {"frame_id": seed_f["id"], "x": round((sx + 0.5) / W, 6), "y": round((sy + 0.5) / H, 6),
@@ -1337,7 +1457,11 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
                             "motion": {"azimuth_amplitude_deg": v % 11},
                             "lighting": [{"direction": L.tolist(), "intensity": I} for L, I in lights]},
         "object_half_extents_m": list(_half(spec)),
-        "frames": [{k: v for k, v in f.items() if k not in ("phase", "_labels")} for f in frames],
+        "edge_options": {"target_hidden": [list(x) for x in spec.target_hidden],
+                         "hand_hidden": [list(x) for x in spec.hand_hidden],
+                         "border_cut": list(spec.border_cut) if spec.border_cut else None,
+                         "exposure": [list(x) for x in spec.exposure]},
+        "frames": [{k: v for k, v in f.items() if k != "phase"} for f in frames],
     }
     (raw / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     (raw / "poses.json").write_text(json.dumps({"frames": poses_out}), encoding="utf-8")
@@ -1351,7 +1475,7 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         verts, faces, tags, offset = [], [], [], 0
         for g in grips:
             T_OH = np.asarray(g["T_OH"]).reshape(4, 4)
-            for pr in _hand_prims("hand", g["name"], _half(spec)):
+            for pr in _hand_prims("hand", g["name"], _half(spec), spec.hand_color):
                 v, f = _prim_mesh(pr)
                 verts.append(v @ T_OH[:3, :3].T + T_OH[:3, 3])
                 faces.append(f + offset)
@@ -1375,7 +1499,33 @@ def make_scene(out_dir: Path, spec: SceneSpec | None = None, keep_raw: bool = Tr
     return out
 
 
+# Fast pipeline tier: 3 s at 30 fps (settle 0.5 s, upright 0.5 s, scan 2 s from t = 1 s), 320x240.
+EDGE_CASES: dict[str, SceneSpec] = {
+    "empty_start": SceneSpec(target_hidden=((0.0, 1.0),), hand_hidden=((0.0, 0.5),)),
+    "leave_return": SceneSpec(scenario="camera_orbit", target_hidden=((1.5, 2.2),)),
+    "no_hand": SceneSpec(scenario="camera_orbit"),
+    "hand_only": SceneSpec(target_hidden=((1.3, 2.4),)),
+    "hand_object": SceneSpec(),
+    "background_only": SceneSpec(target_hidden=((1.5, 2.2),), hand_hidden=((1.5, 2.2),)),
+    "border_cut": SceneSpec(border_cut=(1.4, 2.4, 0.4)),
+    "dark": SceneSpec(exposure=((0.0, 0.5, 0.05, 1.0), (2.0, 2.3, 0.1, 0.1))),
+}
+
+
 # ============================================================================ CLI
+
+def _floats(text: str, n: int) -> tuple[tuple[float, ...], ...]:
+    """'0:1,2:2.5' -> ((0, 1), (2, 2.5)); every item has ``n`` colon-separated numbers."""
+    out = []
+    for item in filter(None, (s.strip() for s in text.split(","))):
+        parts = item.split(":")
+        if len(parts) != n:
+            raise argparse.ArgumentTypeError(f"{item!r}: expected {n} numbers separated by ':'")
+        try:
+            out.append(tuple(float(x) for x in parts))
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(f"{item!r}: {e}") from None
+    return tuple(out)
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m scanforge_server.handheld.synthetic", description=__doc__.split("\n\n")[0])
@@ -1397,6 +1547,13 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--prompt")
     m.add_argument("--split", choices=("dev", "eval"), default="dev")
     m.add_argument("--variant", type=int, default=0)
+    m.add_argument("--edge-case", choices=sorted(EDGE_CASES), help="start from an EDGE_CASES preset; "
+                   "options given explicitly override it")
+    m.add_argument("--target-hidden", type=lambda s: _floats(s, 2), default=(), metavar="T0:T1,...",
+                   help="seconds from the start during which the target is not rendered")
+    m.add_argument("--hand-hidden", type=lambda s: _floats(s, 2), default=(), metavar="T0:T1,...")
+    m.add_argument("--border-cut", type=lambda s: _floats(s, 3)[0], default=None, metavar="T0:T1:FRACTION")
+    m.add_argument("--exposure", type=lambda s: _floats(s, 4), default=(), metavar="T0:T1:G0:G1,...")
     for q in (p, m):
         q.add_argument("--noise", choices=sorted(NOISE_PRESETS), default="iphone_lidar")
         q.add_argument("--drop-depth", type=int, default=0, metavar="N", help="drop the depth of every Nth frame")
@@ -1409,11 +1566,17 @@ def main(argv: list[str] | None = None) -> int:
         out = pack(a.raw, a.out, noise=a.noise, drop_depth_every=a.drop_depth, gap=a.gap,
                    segment_seconds=a.segment_seconds, seed=a.seed, confidence=a.confidence)
     else:
-        spec = SceneSpec(scenario=a.scenario, fps=a.fps, scan_s=a.scan_s, settle_s=a.settle_s, upright_s=a.upright_s,
-                         rgb_size=tuple(a.size), depth_size=tuple(a.depth_size),
-                         camera_position="front" if a.front else "back", mirrored=a.mirrored, prompt=a.prompt,
-                         noise=a.noise, drop_depth_every=a.drop_depth, gap_s=a.gap, segment_seconds=a.segment_seconds,
-                         seed=a.seed, confidence=a.confidence, split=a.split, variant=a.variant)
+        fields = {"scenario": "scenario", "fps": "fps", "scan_s": "scan_s", "settle_s": "settle_s",
+                  "upright_s": "upright_s", "size": "rgb_size", "depth_size": "depth_size", "front": "camera_position",
+                  "mirrored": "mirrored", "prompt": "prompt", "noise": "noise", "drop_depth": "drop_depth_every",
+                  "gap": "gap_s", "segment_seconds": "segment_seconds", "seed": "seed", "confidence": "confidence",
+                  "split": "split", "variant": "variant", "target_hidden": "target_hidden",
+                  "hand_hidden": "hand_hidden", "border_cut": "border_cut", "exposure": "exposure"}
+        convert = {"size": tuple, "depth_size": tuple, "front": lambda x: "front" if x else "back"}
+        given = {dest: v for dest, v in vars(a).items() if dest in fields
+                 and (a.edge_case is None or v != m.get_default(dest))}
+        spec = dataclasses.replace(EDGE_CASES[a.edge_case] if a.edge_case else SceneSpec(),
+                                   **{fields[d]: convert.get(d, lambda x: x)(v) for d, v in given.items()})
         out = make_scene(a.out, spec)
     print(out / "recording")
     return 0
