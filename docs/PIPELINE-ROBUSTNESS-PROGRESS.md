@@ -65,3 +65,16 @@ paths, never push. One GPU job at a time. Say so before restarting the server (p
   validation.missing() == [] for the committed code.
 - User asked to use the last frame that identified the object as a seed (known limit 1): last-seen re-seed + M-of-N
   bridging; hand_only now passes (0 false absence), all 13 cases pass, duck full length unchanged. Suite 1131/27.
+
+## 2026-11-01 night: model-quality review and hand-over
+- Fast test + production diagnosis (results: C:\Users\samue\ScanForgeServer\data\fast_tier\results\2026-11-01-model-review):
+  segmentation 13/13; synthetic box (production) median 2.44 mm / p90 4.7 mm / coverage 85 %; real slice production
+  finished after the object-support filter (973f848; was stalled by 192,741 SDF debris pieces).
+- Remaining real-model problem: irregular black sheets within 1.5 cm of the duck = the toy's glossy black hat/cone with
+  scattered iPhone LiDAR depth (camera frames confirm much of the toy is glossy black). Recordings have NO depth
+  confidence (bundle supports ARKit conf/, this capture mode did not record it).
+- Next (new thread):
+  1. temporal depth-consistency filter for object depth (keep a depth pixel only if neighbouring frames, via poses,
+     agree on that surface), measured on the real slice (production) and synthetic GT (no regression);
+  2. first-frame anchor by physical size (area x depth^2) so the route tier really covers the pick-up;
+  3. optionally: record ARKit depth confidence in the phone app and drop low-confidence object depth.
