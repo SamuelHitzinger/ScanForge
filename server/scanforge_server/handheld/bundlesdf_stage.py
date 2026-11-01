@@ -90,6 +90,14 @@ def st_bundlesdf(ctx):
         StageProvenance(ctx, "bundlesdf", st_bundlesdf)
     if mask_directory(ctx.job_dir) is None:
         raise ToolError("Confirm an object mask revision before running BundleSDF.")
+    # The long part starts here: say so when this code has not passed the fast test tier.
+    from .validation import missing  # provenance: not stage code
+    untested = missing()
+    if untested:
+        note = ("This code version has not passed the fast pipeline test tier ({}); long runs can then fail late. "
+                "Run server/scripts/fast_tier/fast_tier.py masks and route first.").format(", ".join(untested))
+        if note not in ctx.warnings:
+            ctx.warnings.append(note)
     cfg = configuration(ctx.job)
     attempts = max(1, int(cfg.get("attempts") or 1))
     tried, result = [], None

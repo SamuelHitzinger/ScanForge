@@ -16,10 +16,28 @@ Cheap guards (SAM's object-presence logit, colour agreement, area and depth jump
 fragmentation) decide each frame's identity_status. A failed guard marks the frame
 uncertain or lost but never writes it into memory. Review taps re-prompt their frame.
 The report contract, labels and review assets are those of segment_video.run_masks.
+
+Tracker v2 (docs/PIPELINE-ROBUSTNESS-PLAN.md) adds, all from cheap cues on a small working
+grid (cues.py):
+
+- an observability gate: a black or textureless (lens-covered) frame is ``lost`` /
+  ``unobservable`` and never reaches SAM, the colour model or the guards; SAM gets compact
+  frame indices so its temporal memory is not broken by skipped frames;
+- a location prior: the last accepted mask carried by optical flow. When SAM's mask
+  disagrees with it, or SAM's presence dips while the predicted place is object-coloured,
+  the image head re-segments from the prior's box and object-coloured points on the cached
+  embeddings, and the better-scoring mask (prior agreement x colour) wins and becomes memory;
+- presence with hysteresis: coming back from absence needs stronger colour agreement than
+  staying present, so SAM's small hallucinated masks on empty frames stay absent; an object
+  that is visibly there (an object-coloured blob of its size) but not tracked for a long
+  stretch is an unexplained loss that asks for review;
+- the hand detector runs only on evidence (unexplained foreground reaching in from the border
+  or touching the target, or a target that suddenly shrinks), with back-off, not on a cadence.
 """
 from __future__ import annotations
 
 from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import gc
 import json
@@ -31,7 +49,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import labels
+from . import cues, labels
 from .identity import IDENTITY_CONFIG, config_with, depth_statistics
 from .masks import (MODEL_REVISIONS, apply_review_corrections, excluded, read_json, reconstruction_usable,
                     validate_report, write_review_image)
@@ -40,7 +58,38 @@ from .segment_video import GDINO_ID, SAM_ID, Models, _points
 
 
 TRACKER_CONFIG = {
-    'version': 'tracker-v1',
+    'version': 'tracker-v2',
+    # Cues run on a working grid with this long side (px); final masks stay at full resolution.
+    'work_side': 320,
+    # Observability: p95 luma below this is dark; luma std AND edge energy below these is blank
+    # (a covered lens or an empty, texture-free sheet: nothing to find). Measured: covered lens std 2.3 /
+    # edge 0.5, plain sheet std 3-6 / edge 0.9-1.1, frames with the object std >= 10 / edge >= 1.7.
+    'dark_p95_luma': 40., 'blank_std_luma': 6., 'blank_edge_energy': 1.5,
+    # Location prior (flow-carried last accepted mask): dropped after this many frames without an
+    # accepted mask or when the median forward-backward flow error over it exceeds prior_fb_px
+    # (working-grid px). Re-prompt when SAM's mask agrees with it below prior_iou, or when SAM's
+    # presence dips while this share of the prior is object-coloured. A re-prompt replaces SAM's
+    # mask only if its score (prior_weight x IoU with prior + rest x colour agreement x coverage)
+    # is higher by prior_margin.
+    'prior_max_gap': 8, 'prior_fb_px': 1.5, 'prior_iou': .6, 'prior_colour_rescue': .5,
+    'prior_weight': .5, 'prior_margin': .05,
+    # Presence hysteresis: a target coming back from absence (no location prior) needs this colour
+    # agreement and SAM object logit (staying present needs guard_object_colour and logit > 0); an observable absent stretch longer than review_max_absent_s
+    # with an object-coloured blob of at least unexplained_blob_fraction of the usual object area is
+    # an unexplained loss (asks for review).
+    # Continuity: a confident SAM mask (logit >= enter_logit) that matches the flow-carried prior with
+    # IoU >= continuity_iou is the same object even if its colours are new (a side the seed never
+    # showed); those colours join the object model with weight colour_learn_weight per frame.
+    'continuity_iou': .8, 'colour_learn_weight': .5,
+    # Track-before-confirm after absence (M-of-N confirmation): a re-entry without colour evidence is
+    # accepted after confirm_frames consecutive SAM detections of the usual size whose shapes overlap
+    # by confirm_iou; the waiting frames are relabelled once it is confirmed.
+    'confirm_frames': 3, 'confirm_iou': .5,
+    'enter_colour_agreement': .5, 'enter_logit': 3.5, 'review_max_absent_s': 3., 'unexplained_blob_fraction': .5,
+    # Fragmentation: a second region counts only if it holds fragment_rel_area of the main region
+    # AND lies farther than fragment_gap_ratio x image diagonal from it (thin parts SAM separates
+    # by a few pixels are the object, not a second object).
+    'fragment_rel_area': .1, 'fragment_gap_ratio': .02,
     # Colour model: Lab histogram bins per channel, object log-likelihood-ratio threshold,
     # background adaptation rate per accepted frame and the margin kept clear of the target.
     'colour_bins': 16, 'colour_tau': 1.0, 'colour_background_rate': .1, 'colour_margin_px': 15,
@@ -50,8 +99,17 @@ TRACKER_CONFIG = {
     'complete_min_fraction': .03, 'complete_window_ratio': .5, 'complete_part_fraction': .01,
     'complete_keep_mask': .85, 'complete_cover_grown': .5, 'complete_max_outside': .1,
     'max_conditioning_frames': 4, 'memory_history_frames': 16,
-    # Hand: detection cadence and the gates that keep a 'hand' box off the target.
-    'hand_detect_every': 15, 'hand_object_overlap': .2, 'hand_object_colour': .5,
+    # Hand: detection runs on evidence (cues.hand_evidence): an unexplained-foreground component
+    # of at least hand_evidence_min_fraction of the frame, made of skin-like novel colour, LiDAR
+    # foreground hand_depth_margin_m in front of the background, or skin moving against the scene
+    # by hand_motion_px; or a target that shrank by hand_occlusion_drop against its prior. A
+    # component already asked about is not asked again for hand_backoff_frames unless it moves away or
+    # more than doubles (a hand reaching in grows; a fold or shadow stays put).
+    # hand_detect_every > 0 adds a fixed cadence (experiments only; 0 = evidence only).
+    'hand_detect_every': 0, 'hand_evidence_min_fraction': .004, 'hand_depth_margin_m': .05, 'hand_far_margin_m': .10,
+    'hand_motion_px': 1.5, 'hand_occlusion_drop': .3, 'hand_backoff_frames': 150,
+    'skin_cr': [133, 173], 'skin_cb': [77, 127], 'skin_min_luma': 70, 'novelty_ratio': .1,
+    'hand_object_overlap': .2, 'hand_object_colour': .5,
     # A detected hand is an occluder IN FRONT of what surrounds it (measured on the first real
     # capture: real hands 0.10-0.15 m nearer than their surroundings, 51 of 58 >= 0.05 m;
     # false 'hands' on an empty sheet 0-0.04 m or behind). Without depth there is no veto.
@@ -83,7 +141,8 @@ def tracker_config(overrides=None):
         cfg.update(copy.deepcopy(overrides))
     if cfg['colour_bins'] not in (8, 16, 32) or not 0 < cfg['colour_background_rate'] <= 1:
         raise ValueError('Invalid colour model settings')
-    if cfg['area_jump'] <= 1 or cfg['max_conditioning_frames'] < 1 or cfg['hand_detect_every'] < 1:
+    if (cfg['area_jump'] <= 1 or cfg['max_conditioning_frames'] < 1 or cfg['hand_detect_every'] < 0
+            or cfg['work_side'] < 64 or cfg['prior_max_gap'] < 0):
         raise ValueError('Invalid tracker settings')
     return cfg
 
@@ -114,11 +173,13 @@ class ColourModel:
     review taps); the background adapts to every accepted frame, so a hand that appears
     later is learnt as background from its pixels away from the target."""
 
-    def __init__(self, rgb, mask, config):
+    def __init__(self, rgb, mask, config, scale=1.):
+        # ``scale``: working-grid px per full-resolution px (the margin is a full-resolution width).
         self.cfg, self.bins = config, config['colour_bins']
+        self.margin = max(1, round(config['colour_margin_px'] * scale))
         q = self._quantise(rgb)
         self.object = self._hist(q, mask)
-        self.background = self._hist(q, ~_dilate(mask, config['colour_margin_px']))
+        self.background = self._hist(q, ~_dilate(mask, self.margin))
 
     def _quantise(self, rgb):
         q = (cv2.cvtColor(np.asarray(rgb, np.uint8), cv2.COLOR_RGB2LAB) // (256 // self.bins)).astype(np.int64)
@@ -127,11 +188,11 @@ class ColourModel:
     def _hist(self, q, mask):
         return np.bincount(q[mask], minlength=self.bins ** 3).astype(float)
 
-    def add_object(self, rgb, mask):
-        self.object += self._hist(self._quantise(rgb), mask)
+    def add_object(self, rgb, mask, weight=1.):
+        self.object += weight * self._hist(self._quantise(rgb), mask)
 
     def update(self, rgb, mask):
-        h = self._hist(self._quantise(rgb), ~_dilate(mask, self.cfg['colour_margin_px']))
+        h = self._hist(self._quantise(rgb), ~_dilate(mask, self.margin))
         if h.sum():
             rate = self.cfg['colour_background_rate']
             self.background = (1 - rate) * self.background + rate * h * self.background.sum() / h.sum()
@@ -145,8 +206,18 @@ class ColourModel:
 
     def log_ratio(self, rgb):
         """Per-pixel log P(colour | object) - log P(colour | background); 0 for unseen colours."""
-        table = np.log(self._probability(self.object)) - np.log(self._probability(self.background))
-        return table[self._quantise(rgb)]
+        return self.evaluate(rgb)[0]
+
+    def evaluate(self, rgb):
+        """(log ratio, novelty) from one quantisation. Novelty: colours the background model gives
+        less than ``novelty_ratio`` of the uniform probability and that are not object-coloured
+        (something new entered the view, e.g. a hand)."""
+        q = self._quantise(rgb)
+        background = self._probability(self.background)
+        table = np.log(self._probability(self.object)) - np.log(background)
+        ratio = table[q]
+        novel = (background * background.size < self.cfg['novelty_ratio'])[q] & (ratio <= self.cfg['colour_tau'])
+        return ratio, novel
 
 
 def completion_candidate(mask, log_ratio, config, hand=None):
@@ -225,45 +296,80 @@ def hand_is_occluder(hand, depth, valid, config):
     return contrast is None or contrast >= config['hand_min_depth_contrast']
 
 
-def regions(mask, min_px, occluder=None, bridge_px=0.):
-    """Significant connected regions; pieces split by fingers are joined through the occluder."""
+def regions(mask, min_px, occluder=None, bridge_px=0., *, rel_area=0., gap_px=0.):
+    """Significant connected regions; pieces split by fingers are joined through the occluder.
+
+    With ``rel_area``/``gap_px`` a piece other than the largest counts only if it holds at least
+    ``rel_area`` of the largest AND lies farther than ``gap_px`` from it: a thin part that SAM
+    separates by a few pixels (a strand, a hat brim) is still the object."""
     joined = mask.copy()
     if occluder is not None and occluder.any():
         joined |= cv2.distanceTransform((~occluder).astype(np.uint8), cv2.DIST_L2, 5) <= bridge_px
     count, components = cv2.connectedComponents(joined.astype(np.uint8), connectivity=8)
     sizes = np.bincount(components[mask], minlength=count)
-    return int((sizes[1:] >= min_px).sum())
+    significant = [j for j in range(1, count) if sizes[j] >= min_px]
+    if len(significant) <= 1 or (rel_area <= 0 and gap_px <= 0):
+        return len(significant)
+    main = max(significant, key=lambda j: sizes[j])
+    distance = cv2.distanceTransform((components != main).astype(np.uint8), cv2.DIST_L2, 5)
+    far = [j for j in significant if j != main and sizes[j] >= rel_area * sizes[main]
+           and float(distance[components == j].min()) > gap_px]
+    return 1 + len(far)
 
 
 class Guard:
     """Per-direction frame status from cheap, independent evidence. Only accepted frames
     move the area window and the depth reference."""
 
-    def __init__(self, config):
-        self.cfg, self.identity = config, identity_settings(config)
+    def __init__(self, config, scale=1.):
+        # ``scale``: working-grid px per full-resolution px; masks given to judge are on that grid.
+        self.cfg, self.scale = config, scale
+        self.identity = identity_settings({**config, 'contact_band_px': config['contact_band_px'] * scale})
         self.areas = deque(maxlen=config['area_window'])
         self.depth = None   # (t, median, spread, timing uncertainty)
 
-    def judge(self, mask, logit, log_ratio, hand, t, depth=None, valid=None, timing_uncertainty_s=0.):
+    def judge(self, mask, logit, log_ratio, hand, t, depth=None, valid=None, timing_uncertainty_s=0., *,
+              prior=None, entering=False, ignore_colour=False, commit=True):
+        """``prior``: the flow-carried expected mask (area reference when present). ``entering``:
+        the target was absent on the previous frame, so presence needs stronger colour evidence;
+        a weak entry is absence, not an uncertain object. ``ignore_colour``: judge everything but
+        colour (a re-entry candidate showing a side never seen). ``commit=False``: do not move the
+        area window and depth reference (``accept(self.pending)`` does it later)."""
         cfg = self.cfg
         area = float(mask.mean())
         scores = {'object_logit': None if logit is None else round(float(logit), 3), 'area': area}
+        self.pending = None
         if (logit is not None and logit <= cfg['presence_logit']) or area < cfg['min_visible_fraction']:
             return 'lost', 'absent', scores
         agreement = float((log_ratio[mask] > 0).mean())
         scores['colour_agreement'] = round(agreement, 3)
+        if entering and not ignore_colour and (agreement < cfg['enter_colour_agreement']
+                                               or (logit is not None and logit < cfg['enter_logit'])):
+            return 'lost', 'weak_entry', scores
         median = float(np.median(self.areas)) if self.areas else area
+        reference = float(prior.mean()) if prior is not None and prior.any() else median
         scores['area_median'] = median
         z = spread = None
         if depth is not None:
             z, spread = depth_statistics(mask, depth, valid, self.identity)
         scores.update(depth=z, depth_spread=spread)
+        gap = cfg['fragment_gap_ratio'] * float(np.hypot(*mask.shape))
+        continuity = cues.iou(mask, prior) if prior is not None and prior.any() else None
+        if continuity is not None:
+            scores['continuity'] = round(continuity, 3)
+        colour_ok = agreement >= cfg['guard_object_colour'] or ignore_colour
+        if (not colour_ok and continuity is not None and continuity >= cfg['continuity_iou']
+                and (logit is None or logit >= cfg['enter_logit'])):
+            # Same place, same shape, SAM sure: a newly seen side, not another object. Only the
+            # colour check is waived; every other guard still applies.
+            scores['by_continuity'] = colour_ok = True
         reason = 'accepted'
-        if agreement < cfg['guard_object_colour']:
+        if not colour_ok:
             reason = 'colour'
-        elif not 1 / cfg['area_jump'] <= area / max(median, 1e-12) <= cfg['area_jump']:
+        elif not 1 / cfg['area_jump'] <= area / max(reference, 1e-12) <= cfg['area_jump']:
             reason = 'area_jump'
-        elif regions(mask, cfg['min_visible_fraction'] * mask.size, hand, cfg['contact_band_px'] + 2) > 1:
+        elif regions(mask, cfg['min_visible_fraction'] * mask.size, hand, (cfg['contact_band_px'] + 2) * self.scale,
+                     rel_area=cfg['fragment_rel_area'], gap_px=gap) > 1:
             reason = 'fragmented'
         elif spread is not None and spread > cfg['depth_max_spread_m']:
             reason = 'depth_spread'
@@ -275,10 +381,17 @@ class Guard:
                 reason = 'depth_jump'
         if reason != 'accepted':
             return 'uncertain', reason, scores
+        self.pending = (area, t, z, spread, timing_uncertainty_s)
+        if commit:
+            self.accept(self.pending)
+        return 'tracking', reason, scores
+
+    def accept(self, pending):
+        """Move the references to an accepted frame's (area, t, depth, spread, timing uncertainty)."""
+        area, t, z, spread, timing = pending
         self.areas.append(area)
         if z is not None:
-            self.depth = (t, z, spread, timing_uncertainty_s)
-        return 'tracking', reason, scores
+            self.depth = (t, z, spread, timing)
 
 
 class TrackerModels:
@@ -384,8 +497,9 @@ class TrackerModels:
         maps[-1] = maps[-1] + self.sam.no_memory_embedding
         return [f.permute(1, 2, 0).view(1, -1, *size) for f, size in zip(maps, self.sam.backbone_feature_sizes)]
 
-    def box_mask(self, session, index, image, points, box):
-        return self.image_mask(image, points=points, point_labels=[1] * len(points), box=box,
+    def box_mask(self, session, index, image, points, box, negatives=()):
+        return self.image_mask(image, points=list(points) + list(negatives),
+                               point_labels=[1] * len(points) + [0] * len(negatives), box=box,
                                embeddings=self.embeddings(session, index))[0]
 
     def condition(self, session, index, image, mask):
@@ -433,6 +547,13 @@ class TrackerModels:
             keep = set(keys[:1] + keys[1:][-cfg['max_conditioning_frames']:])
             for key in [k for k in keys if k not in keep]:
                 del conditioning[key]
+        # Prompt tensors (a dense mask per prompted frame) are consumed when their frame runs; keep
+        # only those of retained conditioning frames and the current frame, or they accumulate.
+        for obj_idx, outputs in session.output_dict_per_obj.items():
+            retained = set(outputs['cond_frame_outputs']) | {index}
+            for store in (session.mask_inputs_per_obj.get(obj_idx, {}), session.point_inputs_per_obj.get(obj_idx, {})):
+                for key in [k for k in store if k not in retained]:
+                    del store[key]
 
     def resources(self):
         return {'peak_vram_bytes': int(self.torch.cuda.max_memory_allocated()) if self.device == 'cuda' else 0,
@@ -451,7 +572,9 @@ class TrackerModels:
 def review_needs(rows, frames, config):
     """Why the result needs the user, [] when it does not. Confidently absent frames (out of view,
     lens covered) and excluded frames never count; uncertain frames are left out of
-    reconstruction, so only many of them or a long stretch is worth the user's time."""
+    reconstruction, so only many of them or a long stretch is worth the user's time. An absent
+    stretch while an object-coloured blob of the object's size is in view (an unexplained loss)
+    does count: a falsely absent object must not look like a clean result."""
     usable = sum(reconstruction_usable(r) for r in rows)
     if not usable:
         return ['no usable frame']
@@ -460,15 +583,67 @@ def review_needs(rows, frames, config):
     if usable / max(present, 1) < config['review_min_usable_fraction']:
         reasons.append(f'only {usable} of {present} frames showing the object are usable')
     longest, start = 0., None
+    lost_longest, lost_start = 0., None
     for row, frame in zip(rows, frames):
         if row['identity_status'] == 'uncertain' and not row.get('excluded'):
             start = frame['t'] if start is None else start
             longest = max(longest, frame['t'] - start)
         else:
             start = None
+        if row['identity_status'] == 'lost' and row.get('scores', {}).get('unexplained'):
+            lost_start = frame['t'] if lost_start is None else lost_start
+            lost_longest = max(lost_longest, frame['t'] - lost_start)
+        else:
+            lost_start = None
     if longest > config['review_max_uncertain_s']:
         reasons.append(f'an uncertain stretch of {longest:.1f} s')
+    if lost_longest > config['review_max_absent_s']:
+        reasons.append(f'the object looks visible but was not followed for {lost_longest:.1f} s')
     return reasons
+
+
+def proposal_score(mask, prior, coloured, config):
+    """How well a candidate mask fits the location prior and the object colours: prior_weight x
+    IoU(mask, prior) + (1 - prior_weight) x colour agreement x coverage of the object-coloured
+    pixels near the prior (all on the working grid)."""
+    if not mask.any():
+        return 0.
+    window = _dilate(prior, max(2, round(.25 * np.sqrt(prior.sum())))) if prior.any() else np.ones_like(mask)
+    near = coloured & window
+    agreement = float(coloured[mask].mean())
+    coverage = float((mask & near).sum() / max(near.sum(), 1))
+    w = config['prior_weight']
+    return w * cues.iou(mask, prior) + (1 - w) * agreement * coverage
+
+
+def prior_prompt(prior, coloured, hand, shape):
+    """(positive points, box, negative points) in full-resolution pixels from the small prior:
+    the prior's box (+10 %), its interior point and the interior of its object-coloured part,
+    and the tracked hand's interior as a negative."""
+    h, w = prior.shape
+    sx, sy = shape[1] / w, shape[0] / h
+    ys, xs = np.nonzero(prior)
+    pad_x, pad_y = .1 * (np.ptp(xs) + 1), .1 * (np.ptp(ys) + 1)
+    box = [max(0., (xs.min() - pad_x) * sx), max(0., (ys.min() - pad_y) * sy),
+           min(shape[1] - 1., (xs.max() + 1 + pad_x) * sx), min(shape[0] - 1., (ys.max() + 1 + pad_y) * sy)]
+
+    def scaled(p):
+        return [(p[0] + .5) * sx - .5, (p[1] + .5) * sy - .5]
+    points = [scaled(interior_point(prior))]
+    core = prior & coloured
+    if core.sum() >= .2 * prior.sum():
+        points.append(scaled(interior_point(core)))
+    negatives = [scaled(interior_point(hand))] if hand is not None and hand.sum() >= 4 else []
+    return points, box, negatives
+
+
+def object_blob(coloured, expected_area):
+    """True when the largest object-coloured blob (after opening) covers ``expected_area`` px."""
+    if expected_area <= 0:
+        return False
+    opened = cv2.morphologyEx(coloured.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+    return count > 1 and int(stats[1:, cv2.CC_STAT_AREA].max()) >= expected_area
 
 
 def run_tracker(job_dir, request, models):
@@ -503,9 +678,17 @@ def run_tracker(job_dir, request, models):
             return {'depth': d['depth'], 'valid': d['valid'],
                     'timing_uncertainty_s': float(d['t_unc_ms']) / 1000 if 't_unc_ms' in d else 0.}
 
-    def detect_hands(rgb, target, colour_ratio, depth):
+    def load(i):
+        return image(i), depth_of(i)
+
+    detector = {'calls': 0, 'by_trigger': Counter(), 'frames': []}
+
+    def detect_hands(rgb, target, colour_ratio, depth, *, fid, trigger):
         """Gated hand detections: a 'hand' that is the target, or that does not stand in front of
         its surroundings (e.g. a fold of an empty sheet), never becomes the occluder."""
+        detector['calls'] += 1
+        detector['by_trigger'][trigger] += 1
+        detector['frames'].append([fid, trigger])
         hand = np.zeros(rgb.shape[:2], bool)
         rejected = 0
         for candidate in models.hands(rgb):
@@ -547,7 +730,7 @@ def run_tracker(job_dir, request, models):
         ratio = None
         if base.any():
             ratio = (colour if colour is not None else ColourModel(rgb, base, cfg)).log_ratio(rgb)
-        hand, rejected = detect_hands(rgb, reference, ratio, depth)
+        hand, rejected = detect_hands(rgb, reference, ratio, depth, fid=ids[i], trigger='tap')
         if rejected:
             events.append({'event': 'hand_rejected_as_target', 'id': ids[i], 'count': rejected})
         marked = occluder_taps(rgb, prompts)
@@ -571,113 +754,278 @@ def run_tracker(job_dir, request, models):
                              'tap the object on another frame')
         start_index = min(allowed, key=lambda i: (abs(i - seed_index), i))
         warnings.append(f'The seed frame was excluded; frame {ids[start_index]} anchors the target instead.')
-    seed_rgb, seed_depth = image(start_index), depth_of(start_index)
+    seed_rgb, seed_depth = load(start_index)
+    full_shape = seed_rgb.shape[:2]
+    size = cues.work_size(full_shape, cfg['work_side'])
+    scale = size[0] / full_shape[1]
+    sx, sy = full_shape[1] / size[0], full_shape[0] / size[1]
+
+    def small(mask):
+        return cues.shrink(mask, size)
+
+    seed_view, _ = cues.observability(cv2.cvtColor(cues.shrink(seed_rgb, size), cv2.COLOR_RGB2GRAY), cfg)
+    if seed_view != 'ok':
+        warnings.append(f'The seed frame looks {seed_view}; the tap is trusted, but check it in review.')
     seed_obj, seed_hand = resolve_taps(start_index, seed_rgb, seed_depth, None, None)
     if seed_obj is None:
         raise ValueError('The seed tap does not resolve to an object; tap the object again')
+    seed_small = small(seed_obj)
     step_count = 0
-    for reverse in (False, True):
-        # Two independent directional sessions start at the anchor; the backward one never
-        # inherits a forward prediction, colour update or guard state.
-        order = range(start_index, len(ids)) if not reverse else range(start_index, -1, -1)
-        session = models.start(seed_rgb.shape[:2], reverse=reverse)
-        colour, guard = ColourModel(seed_rgb, seed_obj, cfg), Guard(cfg)
-        target, tracklet, previous = seed_obj, None, None
-        for i in order:
-            began = time.perf_counter()
-            fid, frame = ids[i], frames[i]
-            if excluded(fid, corrections):
-                # Excluded or rejected frames never reach SAM memory, the colour model or the guards.
-                rows[fid] = {'id': fid, 'identity_status': 'lost', 'tracklet_id': None, 'candidate': None,
-                             'excluded': True, 'scores': {'reason': 'excluded_by_review'}}
-                raw[fid] = (np.zeros(seed_rgb.shape[:2], bool), np.zeros(seed_rgb.shape[:2], bool), None)
-                previous = 'lost'
-                continue
-            rgb, depth = (seed_rgb, seed_depth) if i == start_index else (image(i), depth_of(i))
-            ratio = colour.log_ratio(rgb)
-            inputs, hand_prompt, anchor, background_taps = {}, None, False, []
-            if i == start_index:
-                inputs, hand_prompt, anchor = {1: seed_obj}, seed_hand, True
-            elif object_taps(i):
-                obj, hand_prompt = resolve_taps(i, rgb, depth, target, colour)
-                events.append({'event': 'review_anchor', 'id': fid, 'resolved': obj is not None})
-                if obj is not None:
-                    inputs, anchor = {1: obj}, True
-                    colour.add_object(rgb, obj)
-                    ratio = colour.log_ratio(rgb)
-            elif str(fid) in corrections.get('points', {}):
-                # Taps without an object tap correct the tracked target, never replace it:
-                # occluder taps prompt the hand, background taps trim the propagated mask.
-                prompts = _points(fid, corrections, seed, spaces, rgb.shape[:2], root)
-                hand_prompt = occluder_taps(rgb, prompts)
-                background_taps = [p[:2] for p in prompts if p[2] not in ('object', 'occluder')]
-                events.append({'event': 'review_correction', 'id': fid, 'occluder': hand_prompt is not None,
-                               'background_taps': len(background_taps)})
-            elif abs(i - start_index) % cfg['hand_detect_every'] == 0:
-                hand_prompt, rejected = detect_hands(rgb, target, ratio, depth)
-                if rejected:
-                    events.append({'event': 'hand_rejected_as_target', 'id': fid, 'count': rejected})
-            if hand_prompt is not None and hand_prompt.any():
-                inputs[2] = hand_prompt
-            if inputs:
-                models.prompt(session, i, inputs, rgb.shape[:2])
-            obj, hand, logit = models.propagate(session, rgb, i)
-            hand = hand if hand is not None else np.zeros_like(obj)
-            # Pixels both objects claim are neither target nor hand: UNCERTAIN in the labels.
-            contested = obj & hand
-            obj = obj & ~hand
-            if background_taps and obj.any():
-                refined, _ = models.image_mask(rgb, points=[interior_point(obj)] + background_taps,
-                                               point_labels=[1] + [0] * len(background_taps))
-                obj = obj & refined
-            completion, completed = None, False
-            # Completion never overrides a review: tapped frames keep what the taps say.
-            if not anchor and not background_taps and obj.any():
-                candidate = completion_candidate(obj, ratio, cfg, hand)
-                if candidate is not None:
-                    grown, points, box = candidate
-                    result = models.box_mask(session, i, rgb, points, box) & ~hand
-                    completed, completion = verify_completion(result, obj, grown, cfg)
-                    if completed:
-                        obj = result
-            # A tap says WHICH object; its mask still faces the same guards (presence aside).
-            status, reason, scores = guard.judge(obj, None if anchor else logit, ratio, hand, frame['t'], **depth)
-            if completion is not None:
-                scores['completion'] = {**completion, 'accepted': completed}
-            if status == 'tracking':
-                colour.update(rgb, obj)
-                target = obj
-                if completed:
-                    # The verified whole object becomes memory: later frames attend to all of it.
-                    scores['conditioned'] = bool(models.condition(session, i, rgb, obj))
-                if previous != 'tracking' or tracklet is None:
-                    if previous is not None and not anchor:
-                        events.append({'event': 'reacquired', 'id': fid, 'direction': 'backward' if reverse else 'forward'})
-                    tracklet = f't{fid}'
-            elif anchor and i == start_index:
-                # The seed is the only identity reference: it stays memory, flagged for review.
-                if not reverse:
-                    warnings.append(f'The seed mask failed the {reason} guard; check the seed frame in review.')
-            else:
-                # Acceptance and memory admission are separate: a doubtful prediction (or a
-                # rejected review anchor, whose conditioning output goes too) is not SAM memory.
-                # Absent frames stay, so SAM keeps modelling the disappearance.
-                if status == 'uncertain':
-                    models.forget(session, i)
-                if status == 'lost':
-                    obj = np.zeros_like(obj)
-            previous = status
-            if reverse and i == start_index:
-                continue  # the forward pass wrote the seed row; this only primed the backward session
-            hand_found |= bool(hand.any())
-            raw[fid] = (obj, hand, contested if contested.any() else None)
-            rows[fid] = {'id': fid, 'identity_status': status, 'tracklet_id': tracklet if status == 'tracking' else None,
-                         'candidate': 'anchor' if anchor else 'propagation',
-                         'scores': {**scores, 'reason': 'trusted_anchor' if anchor and status == 'tracking' else reason},
-                         'direction': 'backward' if reverse else 'forward'}
-            timings.append(time.perf_counter() - began)
-            step_count += 1
-            progress(.9 * step_count / len(ids), f'Following target {step_count}/{len(ids)}: {status}')
+    accepted_areas = []
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        for reverse in (False, True):
+            # Two independent directional sessions start at the anchor; the backward one never
+            # inherits a forward prediction, colour update, prior or guard state.
+            order = list(range(start_index, len(ids)) if not reverse else range(start_index, -1, -1))
+            session = models.start(full_shape, reverse=reverse)
+            colour = ColourModel(cues.shrink(seed_rgb, size), seed_small, cfg, scale)
+            guard = Guard(cfg, scale)
+            prior, flow = cues.LocationPrior(cfg), cues.Flow()
+            target, target_small, tracklet, previous = seed_obj, seed_small, None, None
+            hand_small_prev, previous_gray, sam_step = None, None, 0
+            backoff, occlusion_suspect = None, False
+            tentative = []   # consecutive weak entries awaiting M-of-N confirmation
+            pending = pool.submit(load, order[0])
+            for position, i in enumerate(order):
+                began = time.perf_counter()
+                fid, frame = ids[i], frames[i]
+                rgb, depth = pending.result()
+                pending = pool.submit(load, order[position + 1]) if position + 1 < len(order) else None
+                if excluded(fid, corrections):
+                    # Excluded or rejected frames never reach SAM memory, the colour model or the guards.
+                    rows[fid] = {'id': fid, 'identity_status': 'lost', 'tracklet_id': None, 'candidate': None,
+                                 'excluded': True, 'scores': {'reason': 'excluded_by_review'}}
+                    raw[fid] = (np.zeros(full_shape, bool), np.zeros(full_shape, bool), None)
+                    previous, tentative = 'lost', []
+                    continue
+                small_rgb = cues.shrink(rgb, size)
+                gray = cv2.cvtColor(small_rgb, cv2.COLOR_RGB2GRAY)
+                view, view_stats = cues.observability(gray, cfg)
+                tapped = i == start_index or str(fid) in corrections.get('points', {})
+                if view != 'ok' and not tapped:
+                    # Nothing to segment: no SAM call, no memory, no colour or guard update; the
+                    # location prior does not survive the blackout.
+                    prior.reset()
+                    previous_gray, hand_small_prev, previous, tentative = None, None, 'lost', []
+                    raw[fid] = (np.zeros(full_shape, bool), np.zeros(full_shape, bool), None)
+                    rows[fid] = {'id': fid, 'identity_status': 'lost', 'tracklet_id': None, 'candidate': None,
+                                 'scores': {'reason': 'unobservable', 'view': view, **view_stats},
+                                 'direction': 'backward' if reverse else 'forward'}
+                    timings.append(time.perf_counter() - began)
+                    step_count += 1
+                    progress(.9 * step_count / len(ids), f'Following target {step_count}/{len(ids)}: {view}')
+                    continue
+                # Compact SAM index: consecutive for observable frames, in the session's direction.
+                index = start_index - sam_step if reverse else start_index + sam_step
+                sam_step += 1
+                motion, expected = None, None
+                if previous_gray is not None:
+                    back, error = flow.between(previous_gray, gray)
+                    expected = prior.advance(back, error)
+                    motion = cues.scene_motion(back, expected if expected is not None else target_small, cfg)
+                else:
+                    prior.reset()
+                previous_gray = gray
+                ratio, novelty = colour.evaluate(small_rgb)
+                inputs, hand_prompt, anchor, background_taps = {}, None, False, []
+                evidence_info = None
+                if i == start_index:
+                    inputs, hand_prompt, anchor = {1: seed_obj}, seed_hand, True
+                elif object_taps(i):
+                    obj, hand_prompt = resolve_taps(i, rgb, depth, target, colour)
+                    events.append({'event': 'review_anchor', 'id': fid, 'resolved': obj is not None})
+                    if obj is not None:
+                        inputs, anchor = {1: obj}, True
+                        colour.add_object(small_rgb, small(obj))
+                        ratio, novelty = colour.evaluate(small_rgb)
+                elif str(fid) in corrections.get('points', {}):
+                    # Taps without an object tap correct the tracked target, never replace it:
+                    # occluder taps prompt the hand, background taps trim the propagated mask.
+                    prompts = _points(fid, corrections, seed, spaces, rgb.shape[:2], root)
+                    hand_prompt = occluder_taps(rgb, prompts)
+                    background_taps = [p[:2] for p in prompts if p[2] not in ('object', 'occluder')]
+                    events.append({'event': 'review_correction', 'id': fid, 'occluder': hand_prompt is not None,
+                                   'background_taps': len(background_taps)})
+                else:
+                    # Hand detection on evidence only (no cadence unless configured).
+                    where = expected if expected is not None else target_small
+                    found = cues.hand_evidence(small_rgb, novelty, where, hand_small_prev, depth.get('depth'),
+                                               depth.get('valid'), motion, cfg)
+                    trigger = None
+                    if found is not None and hand_small_prev is not None and found[0].sum() < .5 * hand_small_prev.sum():
+                        found = None  # the tracked hand explains the scene; a sliver of forearm is no new hand
+                    if found is not None:
+                        component, evidence_info = found
+                        # Back-off: evidence that already produced no hand is not asked about
+                        # again (wherever camera motion moves it) until it changes or times out.
+                        if (backoff is None or position - backoff[1] > cfg['hand_backoff_frames']
+                                or not cues.same_region(component, backoff[0])):
+                            trigger = 'evidence'
+                    if trigger is None and occlusion_suspect:
+                        trigger = 'occlusion'
+                    if trigger is None and cfg['hand_detect_every'] and abs(i - start_index) % cfg['hand_detect_every'] == 0:
+                        trigger = 'cadence'
+                    if trigger is not None:
+                        full_ratio = cv2.resize(ratio.astype(np.float32), (full_shape[1], full_shape[0]),
+                                                interpolation=cv2.INTER_NEAREST)
+                        hand_prompt, rejected = detect_hands(rgb, target, full_ratio, depth, fid=fid, trigger=trigger)
+                        if rejected:
+                            events.append({'event': 'hand_rejected_as_target', 'id': fid, 'count': rejected})
+                        if trigger == 'evidence':
+                            # Asked once: the same evidence is not asked about again (a found hand
+                            # is tracked by SAM from here; a rejected one is learnt as background).
+                            backoff = (found[0], position)
+                if hand_prompt is not None and hand_prompt.any():
+                    inputs[2] = hand_prompt
+                if inputs:
+                    models.prompt(session, index, inputs, full_shape)
+                obj, hand, logit = models.propagate(session, rgb, index)
+                hand = hand if hand is not None else np.zeros_like(obj)
+                # Pixels both objects claim are neither target nor hand: UNCERTAIN in the labels.
+                contested = obj & hand
+                obj = obj & ~hand
+                if background_taps and obj.any():
+                    refined, _ = models.image_mask(rgb, points=[interior_point(obj)] + background_taps,
+                                                   point_labels=[1] + [0] * len(background_taps))
+                    obj = obj & refined
+                hand_small = small(hand)
+                coloured = ratio > cfg['colour_tau']
+                obj_small = small(obj)
+                presence_logit, reprompted, prompt_info = logit, False, None
+                # Location prior: a near-identical next frame must not suddenly fail.
+                if not anchor and not background_taps and expected is not None and expected.any():
+                    agree = cues.iou(obj_small, expected)
+                    prior_colour = float(coloured[expected].mean())
+                    dip = logit is not None and logit <= cfg['presence_logit']
+                    rescue = prior_colour >= cfg['prior_colour_rescue']
+                    if (agree < cfg['prior_iou'] and (obj_small.any() or rescue)) or (dip and rescue):
+                        points, box, negatives = prior_prompt(expected, coloured, hand_small, full_shape)
+                        kwargs = {'negatives': negatives} if negatives else {}
+                        result = models.box_mask(session, index, rgb, points, box, **kwargs) & ~hand
+                        result_small = small(result)
+                        old = 0. if dip else proposal_score(obj_small, expected, coloured, cfg)
+                        new = proposal_score(result_small, expected, coloured, cfg)
+                        prompt_info = {'prior_iou': round(agree, 3), 'prior_colour': round(prior_colour, 3),
+                                       'dip': bool(dip), 'score_sam': round(old, 3), 'score_prior': round(new, 3)}
+                        if new > old + cfg['prior_margin']:
+                            obj, obj_small, reprompted, presence_logit = result, result_small, True, None
+                        prompt_info['accepted'] = reprompted
+                completion, completed = None, False
+                # Completion never overrides a review: tapped frames keep what the taps say.
+                if not anchor and not background_taps and obj_small.any():
+                    candidate = completion_candidate(obj_small, ratio, cfg, hand_small)
+                    if candidate is not None:
+                        grown, points, box = candidate
+                        points = [[(x + .5) * sx - .5, (y + .5) * sy - .5] for x, y in points]
+                        box = [box[0] * sx, box[1] * sy, (box[2] + 1) * sx, (box[3] + 1) * sy]
+                        result = models.box_mask(session, index, rgb, points, box) & ~hand
+                        completed, completion = verify_completion(small(result), obj_small, grown, cfg)
+                        if completed:
+                            obj, obj_small = result, small(result)
+                # A tap says WHICH object; its mask still faces the same guards (presence aside).
+                # Coming back with no recent accepted mask (no location prior) needs stronger
+                # evidence than staying present: SAM's hallucinated masks on empty views scored
+                # logits 1.4-2.3 on a real capture, tracked frames 5-10.
+                entering = previous != 'tracking' and expected is None and not anchor
+                status, reason, scores = guard.judge(obj_small, None if anchor else presence_logit, ratio, hand_small,
+                                                     frame['t'], **depth, prior=expected, entering=entering)
+                # Re-entry without colour evidence (a side never seen yet): track-before-confirm. A
+                # candidate SAM keeps finding for confirm_frames consecutive frames, of the usual
+                # object size and stable in shape, is the object; the waiting frames are then
+                # relabelled (fixed-lag decision). Hallucinated masks are small or unstable.
+                typical = float(np.median(accepted_areas[-30:])) if accepted_areas else float(seed_small.sum())
+                plausible = (status == 'lost' and reason == 'weak_entry' and logit is not None
+                             and logit >= cfg['enter_logit'] and typical > 0
+                             and 1 / cfg['area_jump'] <= obj_small.sum() / typical <= cfg['area_jump'])
+                if plausible:
+                    # Every guard but colour must hold (not committed until confirmed).
+                    check, check_reason, _ = guard.judge(obj_small, logit, ratio, hand_small, frame['t'], **depth,
+                                                         ignore_colour=True, commit=False)
+                    plausible = check == 'tracking'
+                    scores['entry_check'] = check_reason
+                if plausible:
+                    entry = {'fid': fid, 'obj': obj, 'hand': hand, 'contested': contested, 'small': obj_small,
+                             'rgb': small_rgb, 'hand_small': hand_small, 'position': position, 'pending': guard.pending}
+                    adjacent = (tentative and tentative[-1]['position'] == position - 1
+                                and cues.iou(obj_small, tentative[-1]['small']) >= cfg['confirm_iou'])
+                    tentative = tentative + [entry] if adjacent else [entry]
+                    if len(tentative) >= cfg['confirm_frames']:
+                        status, reason = 'tracking', 'confirmed_entry'
+                        scores['confirmed_entry'] = [e['fid'] for e in tentative]
+                        for e in tentative:
+                            guard.accept(e['pending'])
+                    else:
+                        scores['entry_candidate'] = True
+                else:
+                    tentative = []
+                scores['view'] = view_stats
+                if prompt_info is not None:
+                    scores['prior_prompt'] = prompt_info
+                if evidence_info is not None:
+                    scores['hand_evidence'] = evidence_info
+                if completion is not None:
+                    scores['completion'] = {**completion, 'accepted': completed}
+                if status == 'tracking':
+                    if scores.get('by_continuity'):
+                        # Learn the newly seen side (never the hand or its contact band).
+                        colour.add_object(small_rgb, obj_small & ~_dilate(hand_small, 2), cfg['colour_learn_weight'])
+                    colour.update(small_rgb, obj_small)
+                    target, target_small = obj, obj_small
+                    prior.accept(obj_small)
+                    accepted_areas.append(int(obj_small.sum()))
+                    if completed or reprompted:
+                        # The verified whole object becomes memory: later frames attend to all of it.
+                        scores['conditioned'] = bool(models.condition(session, index, rgb, obj))
+                    if previous != 'tracking' or tracklet is None:
+                        first = tentative[0]['fid'] if reason == 'confirmed_entry' else fid
+                        if previous is not None and not anchor:
+                            events.append({'event': 'reacquired', 'id': first, 'direction': 'backward' if reverse else 'forward'})
+                        tracklet = f't{first}'
+                    if reason == 'confirmed_entry':
+                        for e in tentative[:-1]:
+                            colour.add_object(e['rgb'], e['small'] & ~_dilate(e['hand_small'], 2), cfg['colour_learn_weight'])
+                            raw[e['fid']] = (e['obj'], e['hand'], e['contested'] if e['contested'].any() else None)
+                            rows[e['fid']].update(identity_status='tracking', tracklet_id=tracklet)
+                            rows[e['fid']]['scores']['reason'] = 'confirmed_entry'
+                        colour.add_object(small_rgb, obj_small & ~_dilate(hand_small, 2), cfg['colour_learn_weight'])
+                        tentative = []
+                elif anchor and i == start_index:
+                    # The seed is the only identity reference: it stays memory, flagged for review.
+                    if not reverse:
+                        warnings.append(f'The seed mask failed the {reason} guard; check the seed frame in review.')
+                else:
+                    # Acceptance and memory admission are separate: a doubtful prediction (or a
+                    # rejected review anchor, whose conditioning output goes too) is not SAM memory.
+                    # Absent frames stay, so SAM keeps modelling the disappearance.
+                    if status == 'uncertain':
+                        models.forget(session, index)
+                    if status == 'lost':
+                        obj = np.zeros_like(obj)
+                        typical = float(np.median(accepted_areas[-30:])) if accepted_areas else float(seed_small.sum())
+                        # Unexplained: the object looks visible (a blob of its colours and size), or
+                        # SAM keeps finding a plausible candidate that is not confirmed yet. Absence of
+                        # known colours alone is no proof of absence (a side never seen).
+                        scores['unexplained'] = bool(scores.get('entry_candidate') or object_blob(
+                            coloured & ~hand_small, cfg['unexplained_blob_fraction'] * typical))
+                # A target that suddenly shrank against its prior may be covered by an unseen hand.
+                occlusion_suspect = bool(expected is not None and status != 'lost' and not hand_small.any()
+                                         and obj_small.sum() < (1 - cfg['hand_occlusion_drop']) * expected.sum())
+                hand_small_prev = hand_small if hand_small.any() else None
+                previous = status
+                if reverse and i == start_index:
+                    continue  # the forward pass wrote the seed row; this only primed the backward session
+                hand_found |= bool(hand.any())
+                raw[fid] = (obj, hand, contested if contested.any() else None)
+                rows[fid] = {'id': fid, 'identity_status': status, 'tracklet_id': tracklet if status == 'tracking' else None,
+                             'candidate': 'anchor' if anchor else 'prior' if reprompted else 'propagation',
+                             'scores': {**scores, 'reason': 'trusted_anchor' if anchor and status == 'tracking' else reason},
+                             'direction': 'backward' if reverse else 'forward', 'sam_index': index}
+                timings.append(time.perf_counter() - began)
+                step_count += 1
+                progress(.9 * step_count / len(ids), f'Following target {step_count}/{len(ids)}: {status}')
+    finally:
+        pool.shutdown(wait=True)
     rows_list = [rows[fid] for fid in ids]
     if not hand_found:
         warnings.append('No hand was found. Object boundaries use a wider uncertain band; review hand/occluder pixels.')
@@ -702,10 +1050,13 @@ def run_tracker(job_dir, request, models):
         thumb = root / f'hh/seg/thumbs/f_{fid:06d}.jpg'
         thumb.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(labels.overlay(rgb, lab, max_side=256)).save(thumb, quality=82)
+        # Confidently absent or unobservable frames need no look; an unexplained loss does.
+        confident_absence = (row['identity_status'] == 'lost' and not row.get('excluded')
+                             and not row.get('scores', {}).get('unexplained'))
         kind = ('seed' if fid == int(seed['frame_id']) else 'anchor' if str(fid) in corrections.get('points', {}) else
                 'reacquire' if any(e['event'] == 'reacquired' and e['id'] == fid for e in events) else
-                'uncertain' if not reconstruction_usable(row) else 'spread')
-        if i in spread or kind != 'spread':
+                'uncertain' if not reconstruction_usable(row) and not confident_absence else 'spread')
+        if (i in spread and not confident_absence) or kind != 'spread':
             review_index.append(write_review_image(root, rgb, lab, frame, spaces, kind, request.get('camera_position', 'back')))
         rows_list[i] = row
     atomic_json(root / 'hh/review/index.json', review_index)
@@ -727,7 +1078,9 @@ def run_tracker(job_dir, request, models):
               'review_reasons': review_reasons,
               'identity_config': cfg, 'identity_calibration': 'provisional', 'model_revisions': MODEL_REVISIONS,
               'frames': rows_list, 'counts': counts, 'warnings': warnings, 'corrections': corrections,
-              'resources': resources}
+              'resources': resources,
+              'detector': {'calls': detector['calls'], 'by_trigger': dict(detector['by_trigger']),
+                           'frames': detector['frames']}}
     validate_report(report)
     atomic_json(stage / 'report.json', report)
     with (stage / 'events.jsonl').open('w', encoding='utf-8') as stream:

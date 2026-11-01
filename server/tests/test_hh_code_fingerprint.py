@@ -251,3 +251,28 @@ def test_stale_cli_reports_code_changes(tmp_path, monkeypatch, capsys):
     assert p.main(["stale", str(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert "ingest" in out and "stale" in out and "review     current" in out
+
+
+def test_settings_code_is_not_stage_code_but_the_values_a_stage_reads_are(monkeypatch):
+    """Editing config.py (an unrelated default) reruns nothing; changing a settings value the
+    stage reads changes its fingerprint (Sol review: config.py was in every closure)."""
+    from scanforge_server.config import settings
+    from scanforge_server.handheld import provenance as p
+    roots = ['scanforge_server.handheld.ingest']
+    assert not any(f.name == 'config.py' for f in p.code_closure(roots))
+    before = p.stage_code_version(roots)
+    real = p._file_digest
+    monkeypatch.setattr(p, '_file_digest', lambda path: 'edited' if path.name == 'config.py' else real(path))
+    assert p.stage_code_version(roots) == before
+    assert 'hh_clock_bound_ms' in p.settings_read(p.code_closure(roots))
+    monkeypatch.setattr(settings, 'hh_clock_bound_ms', settings.hh_clock_bound_ms + 1)
+    assert p.stage_code_version(roots) != before
+
+
+def test_fast_tier_stamp_certifies_only_the_current_code(tmp_path, monkeypatch):
+    from scanforge_server.handheld import validation
+    assert validation.missing(tmp_path) == ['masks', 'bundlesdf']
+    validation.record('masks', data_dir=tmp_path)
+    assert validation.missing(tmp_path) == ['bundlesdf']
+    monkeypatch.setattr(validation, 'fingerprint', lambda part: 'changed code')
+    assert validation.missing(tmp_path) == ['masks', 'bundlesdf']

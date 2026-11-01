@@ -194,3 +194,77 @@ waited for a tap even when nothing needed one.
   review from a finished scan means "let me look again").
 - Applied to the reports of both real recordings: neither would have stopped (the new
   recording's 19 colour flags all clear; the duck job's uncertain frames are scattered).
+
+## Tracker v2: presence, location prior, evidence-driven hands (2026-11-01)
+
+Plan, Sol critique and revisions: docs/PIPELINE-ROBUSTNESS-PLAN.md; log: docs/PIPELINE-ROBUSTNESS-PROGRESS.md.
+Code: `track_video.py` (`tracker-v2`), `cues.py`; tests `tests/test_hh_tracker_v2.py`; fast test tier
+`server/scripts/fast_tier/`.
+
+What changed, and the evidence that drove each change. Each change was measured on the fast tier and
+caught there when it was wrong.
+- **Observability gate.** A covered lens (luma std 2.3, edge energy 0.5), a black frame, or a featureless
+  empty sheet is `lost` / `unobservable`. It is never fed to SAM, the colour model or the guards. SAM
+  gets compact frame indices (`sam_index` per row), so skipped frames do not break its memory.
+- **Location prior.**
+  - The last accepted mask is carried by DIS optical flow on a 320 px grid, with a forward-backward
+    check. It is composed across rejected frames and dropped after 8 frames.
+  - When SAM's mask disagrees with the prior (IoU < 0.6), or SAM's presence dips while the predicted
+    place is object-coloured, the image head re-segments from the prior's box and object-coloured
+    points, using the cached embeddings.
+  - The better of the two masks wins (prior agreement x colour agreement x coverage) and becomes
+    conditioning memory.
+- **Presence hysteresis.** Coming back without a prior needs SAM logit >= 3.5 and colour agreement
+  >= 0.5. On the real capture SAM's hallucinated masks on the empty sheet scored 1.4-2.3 and tracked
+  frames 5-10.
+- **Continuity.** A confident mask matching the prior (IoU >= 0.8) is the same object even with
+  colours never seen. This waives only the colour check, and those colours are learnt. Synthetic
+  boxes with differently coloured faces were otherwise lost when they turned.
+- **Track-before-confirm.** A re-entry without colour evidence (a side never seen) is confirmed after
+  3 consecutive confident detections of the usual size that pass the other guards and overlap. The
+  waiting frames are then relabelled. An unconfirmed plausible candidate counts as an unexplained
+  loss, so long stretches of it ask for review.
+- **Hands on evidence, not a 15-frame cadence.** The evidence is:
+  - skin-like (luma >= 70) AND >= 5 cm in front of a robust plane through the scene depth; or
+  - >= 10 cm in front AND moving against the scene (gloves); or
+  - a novel colour AND moving; or
+  - without depth: skin AND moving.
+
+  It must reach the border or the target, or the target must suddenly shrink. A region already asked
+  about is not asked again until it moves or doubles (back-off 150 frames). Each alternative failed
+  measurably on the real slices:
+  - skin, depth or motion alone gave 41-44 false calls per slice (a warm-grey sheet is skin-like, a
+    tilted sheet is "near" the median, flow noise);
+  - novelty alone missed the rec2 pick-up.
+- **Fragmentation.** A second region counts only if it holds >= 10 % of the main one AND lies more than
+  2 % of the image diagonal away. Every isolated `fragmented` drop of v1 on the duck was a thin strand
+  SAM separates by a few pixels.
+- **Speed.** Cues run on the working grid, frames are prefetched, and hand masks are post-processed only
+  when present. Two further savings outside SAM:
+  - an exact lens-map cache (adapter.py): a review image recomputed the LUT bisection for ~590k pixels,
+    0.3 s each;
+  - no review images for confident absences.
+
+  A profile of a 161-frame slice showed review images at 24 s of 48 s.
+
+### Before / after (seed tap only, RTX 5080, idle machine; v1 = commit 25a0858)
+
+| | duck v1 | duck v2 | rec2 v1 | rec2 v2 |
+|---|---|---|---|---|
+| GT mean IoU (40 frames, published OBJECT) | 0.924 | **0.927** | - | - |
+| GT IoU >= 0.8 / wrong accepts | 39/40 / 0 | 39/40 / 0 | - | - |
+| frames tracking / uncertain / lost | 1141 / 20 / 39 | 1156 / 1 / 43 | 1200 / 0 / 0 | 1200 / 0 / 0 |
+| isolated drops (non-tracking between tracking) | 9 | **0** | 0 | 0 |
+| hand detector calls | ~81 (cadence) | **15** | ~81 | **10** (none before the hand enters) |
+| user taps inside the mask | 28/29 | 27/29 (the extra miss is an UNCERTAIN band pixel at the hand contact) | 40/40 | 40/40 |
+| s/frame | 0.200 | **0.139** | 0.181 | **0.149** |
+| peak VRAM | 3.26 GB | 3.17 GB | 3.31 GB | 3.18 GB |
+
+Fast tier `masks` (5 real slices + 8 synthetic edge cases, 1,375 frames, ~3.3 min including model load):
+v2 passes all 13 cases. On the real slices v1 fails: duck_start has 8 hand-free detector calls,
+3 frames with a false occluder and 9 isolated drops; rec2_start has 7 hand-free calls.
+
+Known limit (fast tier, `synthetic_hand_only`): an object that returns after being hidden, showing a side
+that neither SAM's memory nor the colour model has seen (turned ~200 deg while hidden), is not
+re-identified. Nothing in the frame says it is the same object. Those frames are listed as
+`known_limit_frames_unusable`, not scored.

@@ -150,6 +150,24 @@ def _imports(name: str, path: Path) -> frozenset[str]:
     return _import_cache[key]
 
 
+# The settings module is data (defaults, paths), not stage code: its file is left out of every
+# closure, and each stage fingerprints instead the current VALUES of the settings attributes its
+# closure reads (``settings.<name>``, found statically). Editing an unrelated default then reruns
+# nothing; changing a value a stage reads reruns that stage.
+SETTINGS_MODULE = f"{PACKAGE}.config"
+
+
+def settings_read(files) -> list[str]:
+    """Names of ``settings.<name>`` attributes the given source files read (static)."""
+    names = set()
+    for path in files:
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"), str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "settings":
+                names.add(node.attr)
+    return sorted(names)
+
+
 def code_closure(roots) -> list[Path]:
     """Static import closure of root modules (dotted names), restricted to package files.
 
@@ -160,7 +178,7 @@ def code_closure(roots) -> list[Path]:
     seen, files, queue = set(), set(), list(roots)
     while queue:
         name = queue.pop()
-        if name in seen or not (name == PACKAGE or name.startswith(PACKAGE + ".")):
+        if name in seen or name == SETTINGS_MODULE or not (name == PACKAGE or name.startswith(PACKAGE + ".")):
             continue
         seen.add(name)
         parts = name.split(".")
@@ -185,9 +203,14 @@ def _code_key(path: Path) -> str:
 
 
 def stage_code_version(roots, extra_files=()) -> str:
-    """sha256 over canonical {server-relative path: sha256} of code_closure(roots) + extra files."""
-    files = [*code_closure(roots), *map(Path, extra_files)]
-    return hashlib.sha256(_canonical({_code_key(p): _file_digest(p) for p in files})).hexdigest()
+    """sha256 over canonical {server-relative path: sha256} of code_closure(roots) + extra files,
+    plus the values of the settings the closure reads (see SETTINGS_MODULE)."""
+    from ..config import settings
+    closure = code_closure(roots)
+    files = [*closure, *map(Path, extra_files)]
+    record = {_code_key(p): _file_digest(p) for p in files}
+    record["settings"] = {name: str(getattr(settings, name, None)) for name in settings_read(closure)}
+    return hashlib.sha256(_canonical(record)).hexdigest()
 
 
 # Review gates (fn=None: jobs.Worker and app.py build their records) run the stage table's code.

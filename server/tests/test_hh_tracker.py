@@ -171,6 +171,15 @@ def duck_job(root, count=5, seed=2):
     return req, image, whole
 
 
+def empty_sheet(root, fids, shape=(80, 100)):
+    """Frames that really show no target: a textured white sheet (observable, nothing on it)."""
+    from PIL import Image
+    rng = np.random.default_rng(0)
+    for fid in fids:
+        sheet = np.clip(np.array(WHITE) + rng.normal(0, 12, (*shape, 3)), 0, 255).astype(np.uint8)
+        Image.fromarray(sheet).save(root / f'hh/track/f_{fid:06d}.jpg', quality=98)
+
+
 def test_driver_completes_dropped_parts_into_memory_in_both_directions(tmp_path):
     req, image, whole = duck_job(tmp_path)
     models = FakeTracker(image, whole)
@@ -212,6 +221,7 @@ def test_driver_feeds_a_verified_whole_object_back_as_memory(tmp_path):
 
 def test_absent_frames_are_lost_and_reacquisition_starts_a_new_tracklet(tmp_path):
     req, image, whole = duck_job(tmp_path, count=6, seed=0)
+    empty_sheet(tmp_path, (2, 3))
     models = FakeTracker(image, whole, absent={2, 3})
     report = run_tracker(tmp_path, req, models)
     rows = {r['id']: r for r in report['frames']}
@@ -223,7 +233,8 @@ def test_absent_frames_are_lost_and_reacquisition_starts_a_new_tracklet(tmp_path
     events = [json.loads(line) for line in (tmp_path / req['staging'] / 'events.jsonl').read_text().splitlines()]
     assert {'event': 'reacquired', 'id': 4, 'direction': 'forward'} in events
     kinds = {e['id']: e['kind'] for e in json.loads((tmp_path / 'hh/review/index.json').read_text())}
-    assert kinds[0] == 'seed' and kinds[4] == 'reacquire' and kinds[2] == 'uncertain'
+    # A confident absence needs no look in review.
+    assert kinds[0] == 'seed' and kinds[4] == 'reacquire' and 2 not in kinds
 
 
 def test_excluded_frames_never_reach_the_tracker_and_review_taps_reprompt(tmp_path):
@@ -232,10 +243,12 @@ def test_excluded_frames_never_reach_the_tracker_and_review_taps_reprompt(tmp_pa
                           'points': {'5': [[.5, .5, 'object']]}}
     models = FakeTracker(image, whole)
     report = run_tracker(tmp_path, req, models)
-    assert all(index not in (2, 3) for _, index in models.propagated)
     rows = {r['id']: r for r in report['frames']}
+    # Excluded frames get no SAM index: SAM sees exactly the other frames, consecutively.
+    assert {index for _, index in models.propagated} == {rows[f]['sam_index'] for f in (0, 1, 4, 5)} == {0, 1, 2, 3}
+    assert 'sam_index' not in rows[2] and 'sam_index' not in rows[3]
     assert rows[2]['excluded'] and rows[3]['excluded'] and not reconstruction_usable(rows[3])
-    assert (False, 5, [1]) in models.prompts and rows[5]['candidate'] == 'anchor'
+    assert (False, rows[5]['sam_index'], [1]) in models.prompts and rows[5]['candidate'] == 'anchor'
 
 
 def test_a_hand_box_over_the_target_never_becomes_the_hand_object(tmp_path):
@@ -292,6 +305,14 @@ def test_uncertain_frames_never_become_memory_and_contested_pixels_are_uncertain
             hand[50:70, 20:80] = True  # a hand prediction overlapping the target's lower rows
         return obj, hand, logit
     models.propagate = odd
+    box_mask = models.box_mask
+    def wrong_box(session, index, image, points, box, **kwargs):
+        if index == 2:  # the location prior's re-prompt fails here too
+            out = np.zeros(image.shape[:2], bool)
+            out[0:10, 0:30] = True
+            return out
+        return box_mask(session, index, image, points, box)
+    models.box_mask = wrong_box
     report = run_tracker(tmp_path, req, models)
     rows = {r['id']: r for r in report['frames']}
     assert rows[2]['identity_status'] == 'uncertain' and rows[2]['scores']['reason'] == 'colour'
@@ -321,7 +342,9 @@ def test_excluded_seed_is_replaced_by_the_nearest_object_tap_or_refused(tmp_path
                           'points': {'5': [[.5, .5, 'object']], '4': [[.5, .5, 'occluder']]}}
     models = FakeTracker(image, whole)
     report = run_tracker(tmp_path, req, models)
-    assert models.prompts[0] == (False, 5, [1]) and 2 not in [i for _, i in models.propagated]
+    rows = {r['id']: r for r in report['frames']}
+    assert models.prompts[0] == (False, 5, [1]) and 'sam_index' not in rows[2]
+    assert len(models.propagated) == 6  # 5, 4, 3 forward/backward from the anchor, then 1, 0 (2 excluded)
     assert report['frames'][2]['excluded'] and any('frame 5 anchors' in w for w in report['warnings'])
     req['corrections'] = {'excluded_intervals': [{'from_id': 2, 'to_id': 2}], 'points': {'4': [[.5, .5, 'occluder']]}}
     with pytest.raises(ValueError, match='excluded the seed frame'):
@@ -417,6 +440,7 @@ def test_frames_with_neither_target_nor_hand_are_empty_lost_and_need_no_review(t
     depth) is not an occluder."""
     req, image, whole = duck_job(tmp_path, count=8, seed=0)
     req['tracker'] = tracker_config({'no_hand_band_px': 1., 'hand_detect_every': 3})
+    empty_sheet(tmp_path, (2, 3, 4, 5))
     for fid in range(8):
         np.savez(tmp_path / f'hh/depth/f_{fid:06d}.npz', depth=np.full((40, 50), .45, np.float32),
                  valid=np.ones((40, 50), bool), t_unc_ms=0.)

@@ -19,6 +19,8 @@ a 3-vector or None, using the bundle's one authoritative device rotation.
 """
 from __future__ import annotations
 
+import hashlib
+
 import json
 import subprocess
 import tempfile
@@ -264,6 +266,9 @@ def build_camera(bundle, cfg=settings):
     return cam, sp
 
 
+_LENS_CACHE: dict = {}
+
+
 class CoordinateSpaces:
     def __init__(self, data):
         self.data = data
@@ -273,11 +278,27 @@ class CoordinateSpaces:
     def _lens(self, p, inverse=False):
         if self.lut is None:
             return p.copy()
+        # The lens map does not depend on the frame: a dense grid (a review image maps ~590k
+        # pixels, 0.3 s of bisection) is the same for every frame of a recording, so the last
+        # few results are reused (exact: keyed by the input bytes and the lens).
+        key = None
+        if len(p) > 4096:
+            key = (inverse, hashlib.blake2b(np.ascontiguousarray(p).tobytes(), digest_size=16).digest(),
+                   self.lut.values.tobytes(), self.lut.center.tobytes(), self.lut.reference.tobytes(),
+                   tuple(self.data['native']))
+            hit = _LENS_CACHE.get(key)
+            if hit is not None:
+                return hit.copy()
         size, ref = np.asarray(self.data['native']), np.asarray(self.lut.reference)
         # Calibration coordinates share the pixel-centre resize convention.
         p_ref = (p+.5)*ref/size-.5
         q = self.lut.rectify(p_ref) if inverse else self.lut.distort(p_ref)
-        return (q+.5)*size/ref-.5
+        out = (q+.5)*size/ref-.5
+        if key is not None:
+            _LENS_CACHE[key] = out.copy()
+            while len(_LENS_CACHE) > 4:
+                _LENS_CACHE.pop(next(iter(_LENS_CACHE)))
+        return out
 
     def _inside(self, p, size):
         # Whole pixel footprint, including [0,1] normalised image boundaries.
