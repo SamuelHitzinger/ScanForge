@@ -28,6 +28,8 @@ WORKER_DIED = "SCANFORGE_WORKER_DIED"
 # seconds (set by the host from the route's stall_timeout_s) is a hung run.
 STALLED = "SCANFORGE_STALLED"
 STALL_ENV = "SCANFORGE_STALL_TIMEOUT_S"
+# Upstream exited but its output pipe stays open this long: orphaned workers hold it (_watch).
+EXIT_GRACE_S = 30
 # TEST ONLY, off unless set (the host sets them only from the route's cfg["test_faults"]; used by
 # scripts/bundlesdf/fault_check.py): SIGKILL upstream's largest direct child after N s (the zombie
 # watchdog must fire), or SIGSTOP upstream's whole process group after N s (the stall watchdog
@@ -91,14 +93,20 @@ def _kill_group(child):
         pass
 
 
-def _watch(child, stop, last, stall_timeout=None, clock=time.monotonic, sleep=time.sleep):
+def _watch(child, stop, last, stall_timeout=None, clock=time.monotonic, sleep=time.sleep, done=None,
+           exit_grace=None):
     """Stop upstream's process group on a dead worker (zombie child) or after no output for
-    ``stall_timeout`` s; ``last[0]`` is the clock time of upstream's latest output line."""
+    ``stall_timeout`` s; ``last[0]`` is the clock time of upstream's latest output line.
+
+    Also when upstream's MAIN process has exited but its output pipe stays open for ``exit_grace``
+    s (``done`` not set by the reader): its multiprocessing workers outlived it and hold the pipe.
+    Seen on a real capture: the main process died silently at the start of global refinement
+    (198 keyframes) and the run waited on the orphans until the stall watchdog."""
     first = {}
     while child.poll() is None:
         sleep(watch_interval(stall_timeout))
         if child.poll() is not None:
-            return
+            break
         now = clock()
         first, dead = dead_workers(first, zombie_children(child.pid), now)
         if dead:
@@ -113,6 +121,18 @@ def _watch(child, stop, last, stall_timeout=None, clock=time.monotonic, sleep=ti
                   "stopping it instead of waiting", flush=True)
             _kill_group(child)
             return
+    if done is None:
+        return
+    exit_grace = EXIT_GRACE_S if exit_grace is None else exit_grace
+    exited = clock()
+    while not done.is_set():
+        if clock() - exited >= exit_grace:
+            stop.append(WORKER_DIED)
+            print(f"{WORKER_DIED} upstream exited (code {child.poll()}) but its workers keep its output open; "
+                  "stopping them instead of waiting", flush=True)
+            _kill_group(child)
+            return
+        sleep(1)
 
 
 def _kill_worker_after(child, seconds, proc=Path("/proc"), sleep=time.sleep):
@@ -147,45 +167,20 @@ def run_checked(args, on_line=None, *, stall_timeout=None, faults=None, **kwargs
     ``faults``: TEST ONLY, {FAULT_KILL_WORKER / FAULT_STALL: seconds}."""
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, bufsize=1, start_new_session=True, **kwargs) as child:
-        stop, last = [], [time.monotonic()]
+        stop, last, done = [], [time.monotonic()], threading.Event()
         if os.name == 'posix' and Path("/proc").is_dir():
-            threading.Thread(target=_watch, args=(child, stop, last, stall_timeout), daemon=True).start()
+            threading.Thread(target=_watch, args=(child, stop, last, stall_timeout), kwargs={"done": done},
+                             daemon=True).start()
             faults = faults or {}
             if faults.get(FAULT_KILL_WORKER):
                 threading.Thread(target=_kill_worker_after, args=(child, faults[FAULT_KILL_WORKER]),
                                  daemon=True).start()
             if faults.get(FAULT_STALL):
                 threading.Thread(target=_stop_after, args=(child, faults[FAULT_STALL]), daemon=True).start()
-        for line in child.stdout:
-            last[0] = time.monotonic()
-            print(line, end='', flush=True)
-            if on_line is not None:
-                on_line(line)
-            if line.startswith('Traceback (most recent call last):'):
-                time.sleep(.1)  # Allow Python to flush the exception's final cause.
-                if os.name == 'posix':
-                    os.killpg(child.pid, signal.SIGTERM)
-                else:
-                    child.terminate()
-                try:
-                    child.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    pass
-                finally:
-                    # Kill remaining workers too, even if the main process exited.
-                    try:
-                        if os.name == 'posix':
-                            os.killpg(child.pid, signal.SIGKILL)
-                        elif child.poll() is None:
-                            child.kill()
-                    except ProcessLookupError:
-                        pass
-                    child.wait()
-                # Read through the same buffered stream: communicate() can lose
-                # lines already prefetched by TextIOWrapper.readline on Linux.
-                remaining = child.stdout.read()
-                print(remaining, end='', flush=True)
-                raise RuntimeError('BundleSDF worker traceback; stopped the run instead of waiting for a dead worker')
+        try:
+            _read_lines(child, last, on_line)
+        finally:
+            done.set()
         code = child.wait()
         if WORKER_DIED in stop:
             raise RuntimeError(f"{WORKER_DIED}: a BundleSDF worker exited without a traceback (most likely out of GPU "
@@ -195,6 +190,40 @@ def run_checked(args, on_line=None, *, stall_timeout=None, faults=None, **kwargs
                                "instead of waiting for it")
         if code:
             raise subprocess.CalledProcessError(code, args)
+
+
+def _read_lines(child, last, on_line):
+    """Echo upstream's output until its pipe closes; on a traceback stop the whole process group and raise."""
+    for line in child.stdout:
+        last[0] = time.monotonic()
+        print(line, end='', flush=True)
+        if on_line is not None:
+            on_line(line)
+        if line.startswith('Traceback (most recent call last):'):
+            time.sleep(.1)  # Allow Python to flush the exception's final cause.
+            if os.name == 'posix':
+                os.killpg(child.pid, signal.SIGTERM)
+            else:
+                child.terminate()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                # Kill remaining workers too, even if the main process exited.
+                try:
+                    if os.name == 'posix':
+                        os.killpg(child.pid, signal.SIGKILL)
+                    elif child.poll() is None:
+                        child.kill()
+                except ProcessLookupError:
+                    pass
+                child.wait()
+            # Read through the same buffered stream: communicate() can lose
+            # lines already prefetched by TextIOWrapper.readline on Linux.
+            remaining = child.stdout.read()
+            print(remaining, end='', flush=True)
+            raise RuntimeError('BundleSDF worker traceback; stopped the run instead of waiting for a dead worker')
 
 
 def environment(upstream):

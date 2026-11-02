@@ -224,7 +224,7 @@ class FakeChild:
         return None
 
 
-def _watch(r, monkeypatch, *, zombies=lambda t: set(), stall=None, last=0., exit_at=None, until=10_000):
+def _watch(r, monkeypatch, *, zombies=lambda t: set(), stall=None, last=0., exit_at=None, until=10_000, done=None):
     t = [0.]
     child = FakeChild(exit_at=exit_at, clock=lambda: t[0])
     monkeypatch.setattr(r, "zombie_children", lambda pid, proc=None: zombies(t[0]))
@@ -235,7 +235,7 @@ def _watch(r, monkeypatch, *, zombies=lambda t: set(), stall=None, last=0., exit
         if t[0] > until:
             raise AssertionError("watchdog never stopped")
     stop = []
-    r._watch(child, stop, [last], stall, clock=lambda: t[0], sleep=sleep)
+    r._watch(child, stop, [last], stall, clock=lambda: t[0], sleep=sleep, done=done)
     return stop, child, t[0]
 
 
@@ -265,6 +265,44 @@ def test_runner_watchdog_stops_a_silent_run_and_a_dead_worker(monkeypatch, capsy
     # A transient zombie (reaped by the next check) and no stall timeout: the run ends by itself.
     stop, child, t = _watch(r, monkeypatch, zombies=lambda t: {130} if t == 30 else set(), exit_at=300)
     assert stop == [] and not child.killed
+
+
+class Done:
+    """threading.Event stand-in: set once the fake clock passes ``at`` (None: never)."""
+
+    def __init__(self, at, t):
+        self.at, self.t = at, t
+
+    def is_set(self):
+        return self.at is not None and self.t() >= self.at
+
+
+def test_runner_watchdog_stops_orphaned_workers_after_upstream_exits(monkeypatch, capsys):
+    """Upstream's main process died at the start of global refinement on a real capture; its
+    multiprocessing workers kept the output pipe open and the run waited for the stall watchdog."""
+    r = runner(monkeypatch)
+    stop, child, t = _watch(r, monkeypatch, exit_at=300, stall=1200,
+                            done=Done(None, lambda: 0))
+    assert stop == [r.WORKER_DIED] and child.killed and 300 + r.EXIT_GRACE_S <= t <= 300 + r.EXIT_GRACE_S + r.WATCH_S + 1
+    assert "upstream exited" in capsys.readouterr().out
+    # The pipe closed right after the exit (the normal end of a run): nothing to stop.
+    stop, child, t = _watch(r, monkeypatch, exit_at=300, done=Done(0, lambda: 0))
+    assert stop == [] and not child.killed
+
+
+def test_run_checked_does_not_wait_for_orphans_holding_the_pipe(monkeypatch, capfd):
+    """Real processes (Linux only, as in the container): the parent exits, a grandchild keeps
+    stdout open; run_checked must stop it after the grace instead of waiting for it."""
+    import subprocess
+    import sys
+    import os
+    if os.name != "posix" or not Path("/proc").is_dir():
+        pytest.skip("the watchdog needs /proc (the container is Linux)")
+    r = runner(monkeypatch)
+    monkeypatch.setattr(r, "EXIT_GRACE_S", 1)
+    code = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); print('bye')"
+    with pytest.raises(RuntimeError, match=r.WORKER_DIED):
+        r.run_checked([sys.executable, "-c", code], stall_timeout=None)
 
 
 def test_runner_child_processes_reads_state_and_rss(monkeypatch, tmp_path):
