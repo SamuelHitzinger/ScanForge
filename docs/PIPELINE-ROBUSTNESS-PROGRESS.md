@@ -145,3 +145,20 @@ production run in rec2_prod/; upstream sources in upstream/; brief for Sol: PLAN
   closed but bloated blob (300 steps); carving removed 56 % of the product and left holes where the blob never formed
   the true surface (carve_overlay_small.jpg: masks right, mesh far bigger than the toy). Even refined-only views carve
   46 %. Open: carving on an under-trained SDF; judge on the production run (job resumed via /retry).
+- 2026-11-02 ~02:15 PAUSED for a PC restart (resume here):
+  - Job 20261102-001924-a12e1a is CANCELLED at stage bundlesdf. Ingest + masks are done (mask revision
+    f0975f0d9739d4a3, status ok); no container left, GPU idle.
+  - Production attempt 1 (defaults 10 deg / online 1/2): tracking was fine (1128 frames, 8 FAIL, 01:14-01:54, no
+    memory death), depth filter kept 75.7 % over 198 keyframes. Then upstream's MAIN process died silently right
+    after the global-refinement NerfRunner was built (01:55: no traceback, no kernel OOM, 40 GB RAM free). That
+    points to a native/GPU crash with 198 keyframes; the fast test refined 120 keyframes fine.
+  - RUNNER BUG: the orphaned multiprocessing workers kept the output pipe open, so the runner waited; only the
+    20 min stall watchdog would have caught it. Fix: in runner.run_checked, treat "upstream process exited (poll()
+    is not None) while the pipe stays open" as a dead run (kill the process group, raise WORKER_DIED).
+  - To resume: set "bundlesdf_config": {"keyframe_min_rot": 15, "online_down_scale": 4} in the job's job.json (the
+    stage's own fallback = route.lighter; ~120 keyframes), then POST /api/jobs/20261102-001924-a12e1a/retry with the
+    server token (Bearer, data\token.txt). Expect ~45 min (tracking ~35, refinement + texture + carve ~10).
+  - Still open: the runner bug above; refinement memory with many keyframes (cap keyframes or n_train_image);
+    carving on an under-trained SDF (the fast test lost 56 % with holes); texture fill (18-68 % uncoloured).
+  - After the reboot the server autostarts (start-server.ps1 -Background) on committed code plus the other
+    thread's uncommitted app.py (imports fine as of 02:10).
