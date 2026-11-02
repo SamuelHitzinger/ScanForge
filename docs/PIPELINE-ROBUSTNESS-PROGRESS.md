@@ -162,3 +162,13 @@ production run in rec2_prod/; upstream sources in upstream/; brief for Sol: PLAN
     carving on an under-trained SDF (the fast test lost 56 % with holes); texture fill (18-68 % uncoloured).
   - After the reboot the server autostarts (start-server.ps1 -Background) on committed code plus the other
     thread's uncommitted app.py (imports fine as of 02:10).
+- 2026-11-02 morning: runner fix 49a6b02 (orphaned workers after an upstream exit -> WORKER_DIED within ~1 min;
+  checked with real processes in the container); route stamp passed. New-scan job resumed with
+  bundlesdf_config 15 deg / 1/4: DONE at 09:56 in 30 min. 1126/1128 tracked, 124 keyframes, 2000 refine steps,
+  registration consistent (100 %, 1.33 mm), depth kept 75.2 %. The carve removed 55.8 % of the product (824/1126
+  views, 69 groups) -> delivered model.glb has big holes. The unclipped mesh looks coherent but is LARGER than the
+  toy in every view (production_overlay_small.jpg in data\fast_tier\results\2026-11-02-new-scan): it grows into the
+  hand's grip volume (hands are never free space) and fills the glossy cone; the carve correctly removes that, but
+  the true surface underneath was never formed -> holes.
+  Next: free-space supervision during refinement (rays outside the mask beyond upstream's 60 px band, all views),
+  so the SDF itself shrinks to the silhouettes + depth instead of being trimmed afterwards; and texture fill.
