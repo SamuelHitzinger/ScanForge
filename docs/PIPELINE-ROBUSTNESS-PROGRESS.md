@@ -138,3 +138,10 @@ production run in rec2_prod/; upstream sources in upstream/; brief for Sol: PLAN
   67.7 % of slice surface samples exactly 0,0,0; full recording 27.4 %). Built silhouette carving
   (poses/silhouette_carve.py; Sol critique + review folded in): real slice carved 36.6 % of the product, held-out
   contradicted 52.4 -> 32.2 %, coverage 97.7 -> 97.3 %; synthetic GT unchanged (0.08 % carved). Next: texture fill.
+- 2026-11-02 new phone scan (job 20261102-001924-a12e1a; held in hand the whole time, all sides): server restarted on
+  31c48a0; job held before BundleSDF, fast test (%TEMP%\sf-depth\newscan\fast.py; lighter tracking 15 deg / 1/4,
+  refine 300 steps, texture 512 from all keyframes) -> data\fast_tier\results\2026-11-02-new-scan: 1125/1128 tracked,
+  anchor 129, registration CONSISTENT (100 %, 1.33 mm), depth kept 75 %, 15.4 GB peak, 37 min. The raw mesh is a
+  closed but bloated blob (300 steps); carving removed 56 % of the product and left holes where the blob never formed
+  the true surface (carve_overlay_small.jpg: masks right, mesh far bigger than the toy). Even refined-only views carve
+  46 %. Open: carving on an under-trained SDF; judge on the production run (job resumed via /retry).
