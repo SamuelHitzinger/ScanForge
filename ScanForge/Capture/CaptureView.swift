@@ -18,6 +18,7 @@ struct CaptureView: View {
     @State private var isDiscarding = false
     @State private var discardStalled = false
     @State private var exited = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -63,11 +64,15 @@ struct CaptureView: View {
         .task {
             // Give the previous ARSession (Find step) a moment to release the camera.
             do {
-                try await Task.sleep(for: .milliseconds(400))
+                try await Task.sleep(for: .milliseconds(project.reference == nil ? 400 : 1000))
             } catch {
                 return // view went away during the delay
             }
             guard !Task.isCancelled, !exited, !isDiscarding else { return }
+            if project.reference != nil && scenePhase != .active {
+                leaveOnce { model.tearDown(); onCancel(true) }
+                return
+            }
             model.start(imagesDirectory: paths.images, checkpointDirectory: paths.checkpoint,
                         overCapture: project.captureForPC)
         }
@@ -93,7 +98,7 @@ struct CaptureView: View {
         }
         .confirmationDialog("Pass \(model.passNumber) complete", isPresented: $showPassOptions,
                             titleVisibility: .visible) {
-            if model.canFlip {
+            if model.canFlip && project.reference == nil {
                 Button("Flip object and scan the underside") {
                     passChoiceMade = true
                     awaitingFlip = true // stays paused while the object is moved
@@ -108,7 +113,9 @@ struct CaptureView: View {
                 model.finishCapture()
             }
         } message: {
-            Text(model.canFlip
+            Text(project.reference != nil
+                 ? "Leave the object fixed. Walk around it at another height. Reference captures never flip or rotate the object."
+                 : model.canFlip
                  ? "For the most complete model: flip the object onto its side and do another pass. Keep it rigid and don't let it roll."
                  : "This object is hard to stitch after flipping. Do another pass higher or lower instead.")
         }
@@ -119,6 +126,16 @@ struct CaptureView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onChange(of: scenePhase) { _, phase in
+            if project.reference != nil && phase == .background && !exited && !isDiscarding {
+                // Finish commits asynchronously. Locking after Finish must not turn a completed capture into a discard.
+                guard !model.finishRequested else { return }
+                switch model.state {
+                case .finishing, .completed: break
+                default: discard()
+                }
+            }
+        }
     }
 
     private var topBar: some View {

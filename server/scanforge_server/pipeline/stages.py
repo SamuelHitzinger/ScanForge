@@ -80,7 +80,7 @@ def st_ingest(ctx: Context) -> None:
         zips = [p for p in uploads if p.suffix.lower() == ".zip"]
         if not zips:
             raise ToolError("No capture zip was uploaded.")
-        result = ingest.ingest_native(ctx.job_dir, zips[0], ctx.progress)
+        result = ingest.ingest_native(ctx.job_dir, zips[0], ctx.progress, reference=ctx.job.get("reference"))
     else:
         photos = [p for p in uploads if p.suffix.lower() in ingest.PHOTO_EXT]
         if len(photos) < 10:
@@ -326,13 +326,18 @@ def st_mesh(ctx: Context) -> None:
                         "--resolution-level", "0" if ctx.quality == "max" else "1", "-w", str(mvs))
             surface = "scene_refined.ply"
         except ToolError:
+            if ctx.job.get("reference"):
+                raise  # references must not silently accept an unrefined lower-detail substitute
             ctx.warnings.append("Surface refinement failed; using the unrefined surface.")
             surface = "scene_mesh.ply"
         ctx.progress(0.7, "Painting the texture")
         ctx.openmvs("mesh", "TextureMesh", "-i", "scene.mvs", "-m", surface, "-o", "scene_textured.obj",
-                    "--export-type", "obj", "-w", str(mvs))
+                    "--export-type", "obj", "--resolution-level", "0",
+                    "-w", str(mvs))
         result = {"engine": "openmvs", "surface": surface, "textured": "mvs/scene_textured.obj"}
     except ToolError as err:
+        if ctx.job.get("reference"):
+            raise ToolError(f"Reference max-quality mesh/texture failed (source retained): {err}") from err
         ctx.warnings.append(f"OpenMVS meshing failed ({err}); fell back to COLMAP Poisson meshing (vertex colours).")
         ctx.colmap("mesh", "poisson_mesher", "--input_path", str(dense / "fused.ply"),
                    "--output_path", str(mvs / "poisson.ply"), "--PoissonMeshing.trim", "7")

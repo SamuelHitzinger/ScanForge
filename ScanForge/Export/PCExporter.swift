@@ -1,4 +1,5 @@
 import CoreImage
+import CryptoKit
 import CoreMotion
 import Foundation
 import ImageIO
@@ -37,6 +38,8 @@ enum PCExporter {
         /// 4x4 transform of a unit cube to the object bounding box, row-major. Approximate.
         var boundingBox: [Float]?
         var mask: String?
+        var originalSHA256: String?
+        var fileSHA256: String?
     }
 
     struct Manifest: Codable {
@@ -47,21 +50,26 @@ enum PCExporter {
         var createdAt: Date
         var note = "Camera metadata comes from ARKit/Object Capture tracking. Treat it as approximate priors, never as fixed ground truth. Intrinsics/poses refer to the ORIGINAL HEIC pixel grid (see exifOrientation), not to the rotated JPEGs. Passes after a flip are different object poses: align each pass separately or rely on masks."
         var images: [ImageRecord] = []
+        var reference: [String: String]?
     }
 
     static func export(project: ScanProject, paths: ProjectPaths, options: Options,
                        progress: @escaping @Sendable (Double, String) async -> Void) async throws -> URL {
         let fm = FileManager.default
         let safeName = project.name.replacingOccurrences(of: "[^A-Za-z0-9_-]+", with: "_", options: .regularExpression)
-        let staging = fm.temporaryDirectory.appendingPathComponent("\(safeName)_PC", isDirectory: true)
-        try? fm.removeItem(at: staging)
+        let stagingParent = fm.temporaryDirectory.appendingPathComponent("ScanForgeExport-\(project.id.uuidString)", isDirectory: true)
+        let staging = stagingParent.appendingPathComponent("\(safeName)_PC", isDirectory: true)
+        try? fm.removeItem(at: stagingParent)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: staging) }
+        defer { try? fm.removeItem(at: stagingParent) }
 
         let images = paths.capturedImages()
         guard !images.isEmpty else { throw PCExportError.noImages }
 
         var manifest = Manifest(projectName: project.name, prompt: project.prompt, createdAt: project.createdAt)
+        if let reference = project.reference {
+            manifest.reference = reference.identity(captureID: project.id).mapValues { String(describing: $0) }
+        }
         let ciContext = CIContext()
 
         for (i, url) in images.enumerated() {
@@ -106,6 +114,10 @@ enum PCExporter {
                 try fm.createDirectory(at: originals, withIntermediateDirectories: true)
                 try fm.copyItem(at: url, to: originals.appendingPathComponent(url.lastPathComponent))
             }
+            if project.reference != nil {
+                record.originalSHA256 = try sha256(url)
+                record.fileSHA256 = try sha256(jpegURL)
+            }
             manifest.images.append(record)
         }
 
@@ -120,12 +132,36 @@ enum PCExporter {
         await progress(0.98, "Compressing…")
         try fm.createDirectory(at: paths.exports, withIntermediateDirectories: true)
         let zipURL = paths.exports.appendingPathComponent("\(safeName)_PC.zip")
-        try zip(folder: staging, to: zipURL)
+        let pending = paths.exports.appendingPathComponent("\(project.id.uuidString).pending.zip")
+        defer { try? fm.removeItem(at: pending) }
+        try zip(folder: staging, to: pending)
+        // A killed export can leave only a pending archive, never a resumable partial final zip.
+        if fm.fileExists(atPath: zipURL.path) {
+            _ = try fm.replaceItemAt(zipURL, withItemAt: pending)
+        } else {
+            try fm.moveItem(at: pending, to: zipURL)
+        }
         await progress(1, "Done")
         return zipURL
     }
 
     // MARK: - Images
+
+    static func archiveDigest(_ url: URL) async throws -> String {
+        let digest = try await Task.detached(priority: .utility) { try sha256(url) }.value
+        try Task.checkCancellation()
+        return digest
+    }
+
+    static func sha256(_ url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let block = try handle.read(upToCount: 1 << 20), !block.isEmpty {
+            hash.update(data: block)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
 
     /// Full-resolution JPEG with the EXIF orientation applied to the pixels (orientation = 1),
     /// keeping the rest of the EXIF (focal length etc.) so desktop tools can seed calibration.

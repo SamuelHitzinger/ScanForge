@@ -159,15 +159,16 @@ class JobStore:
             return self.save(job)
 
     def create(self, name: str, input_type: str, prompt: str = "", quality: str = "high",
-               auto_confirm: bool = False, hh_route: str | None = None) -> dict:
+               auto_confirm: bool = False, hh_route: str | None = None,
+               job_id: str | None = None, reference: dict | None = None) -> dict:
         if input_type == "handheld":
             # Only new jobs get a route; stored jobs without the field stay classic.
             hh_route = hh_route or settings.handheld_route
             if hh_route not in hh_stages.ROUTES:
                 raise ValueError(f"Unknown handheld route {hh_route!r}")
-        job_id = new_id()
+        job_id = job_id or new_id()
         d = self.dir(job_id)
-        (d / "upload").mkdir(parents=True)
+        (d / "upload").mkdir(parents=True, exist_ok=reference is not None)
         job = {"id": job_id, "name": name[:80] or "Scan", "created": time.time(), "input_type": input_type,
                "prompt": prompt[:200], "quality": quality if quality in ("high", "max") else "high",
                "auto_confirm": bool(auto_confirm), "status": "uploading", "stage": None, "progress": 0.0,
@@ -175,6 +176,8 @@ class JobStore:
         if input_type == "handheld":
             job["hh_route"] = hh_route
             job["segmenter"] = settings.handheld_segmenter
+        if reference is not None:
+            job["reference"] = reference
         return self.save(job)
 
     def list(self) -> list[dict]:
@@ -187,6 +190,8 @@ class JobStore:
         return sorted(jobs, key=lambda j: -j["created"])
 
     def delete(self, job_id: str) -> None:
+        if self.get(job_id).get("reference"):
+            raise ValueError("Reference dataset is retained; manage its archive explicitly")
         shutil.rmtree(self.dir(job_id), ignore_errors=True)
 
     def reset_from(self, job_id: str, stage: str) -> None:
@@ -244,7 +249,7 @@ class Worker:
 
     def resume_pending(self) -> None:
         """After a restart, re-queue jobs that were queued or running."""
-        for job in self.store.list():
+        for job in sorted(self.store.list(), key=lambda j: j["created"]):
             if job["status"] in ("queued", "running"):
                 self.enqueue(job["id"])
 
@@ -269,6 +274,8 @@ class Worker:
             return
         if job["status"] == "cancelled" or job.get("input_type") == "lab":
             return
+        if job.get("reference") and job["status"] not in ("queued", "running"):
+            return  # a stale queue entry must not reconstruct an accepted dataset twice
         cancel = threading.Event()
         self.cancel_events[job_id] = cancel
         job_dir = self.store.dir(job_id)

@@ -7,13 +7,16 @@ import json
 import math
 import os
 import re
+import shutil
 import time
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .config import settings
@@ -23,19 +26,24 @@ from .handheld import provenance as hh_provenance
 from .handheld.poses import contract as pose_contract
 from functools import wraps
 from .jobs import JobStore, Worker, stage_names_for, stages_for
+from . import reference
 
 store = JobStore()
-worker = Worker(store)
+INSPECTOR_ONLY = os.environ.get("SCANFORGE_INSPECTOR_ONLY", "").lower() in ("1", "true", "yes")
+# A viewer process must neither construct a worker thread nor resume pending jobs.
+worker = None if INSPECTOR_ONLY else Worker(store)
 
 
 @asynccontextmanager
 async def lifespan(_app):
-    worker.resume_pending()
+    if worker is not None:
+        worker.resume_pending()
     yield
 
 
 app = FastAPI(title="ScanForge", version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
 app.include_router(__import__("scanforge_server.models_route", fromlist=["router"]).router)
+app.include_router(__import__("scanforge_server.inspection", fromlist=["router"]).router)
 COOKIE = "sf_token"
 OPEN_PATHS = {"/api/pair", "/api/health"}
 
@@ -56,6 +64,9 @@ async def auth_middleware(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path not in OPEN_PATHS and not _authorised(request):
         return JSONResponse({"detail": "Not paired. Open the pairing link from the PC once."}, status_code=401)
+    if (INSPECTOR_ONLY and path.startswith("/api/") and request.method not in ("GET", "HEAD", "OPTIONS")
+            and not (path == "/api/pair" and request.method == "POST")):
+        return JSONResponse({"detail": "This server is an inspector only. Start the normal ScanForge server to upload, review or process scans."}, status_code=409)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -74,15 +85,45 @@ def pair(response: Response, body: dict = Body(...)):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": __version__}
+    return {"ok": True, "version": __version__, "mode": "inspection" if INSPECTOR_ONLY else "processing"}
 
 
 @app.get("/api/me")
 def me():
-    return {"paired": True, "busy": worker.current is not None}
+    return {"paired": True, "busy": worker is not None and worker.current is not None,
+            "inspector_only": INSPECTOR_ONLY}
 
 
 # ----------------------------------------------------------------------------- jobs
+
+@app.post("/api/reference/captures")
+def reserve_reference(body: dict = Body(...)):
+    return reference.reserve(store, body)
+
+
+@app.post("/api/reference/captures/{capture_id}/abandon")
+def abandon_reference(capture_id: str):
+    job_id = "ref-" + reference.capture_uuid(capture_id)
+    with store.transaction():
+        job = _job_or_404(job_id)
+        if job["status"] == "uploading" and not job.get("files"):
+            store.update(job_id, {"status": "cancelled", "stage_text": "Capture cancelled or interrupted; no completed source uploaded"})
+    return {"ok": True}
+
+
+@app.get("/api/reference")
+def reference_catalog():
+    return reference.catalog(store)
+
+
+@app.get("/api/reference/captures/{capture_id}/assets/{name:path}")
+def reference_asset(capture_id: str, name: str):
+    job_id = "ref-" + reference.capture_uuid(capture_id)
+    if not _job_or_404(job_id).get("reference"):
+        raise HTTPException(404, "No such reference")
+    if name.split("/")[0] not in ("upload", "native", "mvs", "output") or name.endswith(".part"):
+        raise HTTPException(404, "No such asset")
+    return FileResponse(_safe_file(store.dir(job_id), name), filename=Path(name).name)
 
 def _job_or_404(job_id: str) -> dict:
     try:
@@ -148,7 +189,7 @@ def _job_detail(job_id: str):
             "component" if extra["handheld"]["selection_required"] else job.get("stage")
         ) if job.get("status") == "review" else None
     job_public = {k: v for k, v in job.items() if k not in ("cache_dir",)}
-    return {**job_public, **extra, "queue_busy": worker.current not in (None, job_id)}
+    return {**job_public, **extra, "queue_busy": worker is not None and worker.current not in (None, job_id)}
 
 
 def _is_handheld(job: dict) -> bool:
@@ -287,7 +328,8 @@ def _handheld_extras(d: Path) -> dict:
 
 @app.delete("/api/jobs/{job_id}")
 def delete_job(job_id: str):
-    _job_or_404(job_id)
+    if _job_or_404(job_id).get("reference"):
+        raise HTTPException(409, "Reference dataset is retained; archive/manage it explicitly on the PC")
     worker.cancel(job_id)
     store.delete(job_id)
     return {"ok": True}
@@ -302,7 +344,16 @@ def cancel_job(job_id: str):
 
 @app.post("/api/jobs/{job_id}/retry")
 def retry_job(job_id: str):
+    with store.transaction():
+        return _retry_job(job_id)
+
+
+def _retry_job(job_id: str):
     job = _job_or_404(job_id)
+    if job.get("reference") and job["status"] not in ("failed", "cancelled"):
+        raise HTTPException(409, "Only failed or cancelled references can be retried; open reviews to confirm")
+    if job.get("reference") and (not job.get("files") or not all(f.get("complete") for f in job["files"].values())):
+        raise HTTPException(409, "This capture has no completed source archive; capture a new object")
     if job["status"] in ("running", "queued"):
         raise HTTPException(409, "Already running")
     if job.get("input_type") == "lab":
@@ -328,6 +379,7 @@ def retry_job(job_id: str):
 # and the whole-file SHA-256 is recorded. All job.json edits are atomic (store.mutate).
 
 _SHA = re.compile(r"^[0-9a-f]{64}$")
+_COMPLETE_LOCK = threading.Lock()  # serialize archive finalization without blocking job metadata/progress
 
 
 def _files(job: dict) -> dict:
@@ -353,11 +405,26 @@ def register_file(job_id: str, body: dict = Body(...)):
         files = _files(job)
         for fid, f in files.items():
             if f["fingerprint"] == fp:
+                if job.get("reference") and (f["size"] != size or f["name"] != name):
+                    raise HTTPException(409, "Fingerprint already registered with different file metadata")
+                if job.get("reference") and not f["complete"]:
+                    part = _part_path(job_id, fid, f)
+                    final = part.with_suffix("")
+                    source = part if part.exists() else final
+                    f["received"] = source.stat().st_size if source.exists() else 0
                 result.update(file_id=fid, received=f["received"], complete=f["complete"])
                 return
+        if job.get("reference") and files:
+            raise HTTPException(409, "Reference source archive is immutable; resume the original file")
+        if job.get("reference"):
+            # Reserve room for this upload and all outstanding declared sources, plus extraction/workspace headroom.
+            outstanding = sum(max(0, f["size"] - f["received"]) for j in store.list()
+                              for f in j.get("files", {}).values() if not f["complete"])
+            if shutil.disk_usage(store.root).free < outstanding + size * 4 + 2 * 1024**3:
+                raise HTTPException(507, "Not enough PC storage for source, extraction and reconstruction. Free space, then retry.")
         if sum(f["size"] for f in files.values()) + size > settings.max_upload_bytes:
             raise HTTPException(413, "Upload too large")
-        fid = fp[:16]
+        fid = fp if job.get("reference") else fp[:16]
         files[fid] = {"name": name, "size": size, "fingerprint": fp, "received": 0, "complete": False}
         result.update(file_id=fid, received=0, complete=False)
 
@@ -372,7 +439,7 @@ def _part_path(job_id: str, fid: str, f: dict) -> Path:
 
 @app.put("/api/jobs/{job_id}/files/{fid}")
 async def upload_chunk(job_id: str, fid: str, request: Request, offset: int):
-    job = _job_or_404(job_id)
+    job = await run_in_threadpool(_job_or_404, job_id)
     f = _files(job).get(fid)
     if not f:
         raise HTTPException(404, "Unknown file")
@@ -391,7 +458,20 @@ async def upload_chunk(job_id: str, fid: str, request: Request, offset: int):
     want = request.headers.get("x-chunk-sha256", "").lower()
     if not _SHA.match(want) or hashlib.sha256(data).hexdigest() != want:
         raise HTTPException(400, "Chunk checksum mismatch, please resend")
-    # No awaits from here on: within the event loop this section runs atomically per process.
+    # Disk I/O and the thread lock belong on the threadpool, never the ASGI event loop.
+    return await run_in_threadpool(_receive_upload_chunk, job_id, fid, offset, data)
+
+
+def _receive_upload_chunk(job_id: str, fid: str, offset: int, data: bytes):
+    with store.transaction():
+        job = _job_or_404(job_id)
+        f = _files(job).get(fid)
+        if not f or job["status"] != "uploading" or f["complete"]:
+            raise HTTPException(409, "This file is already complete or no longer accepting bytes")
+        return _write_upload_chunk(job_id, fid, f, offset, data, bool(job.get("reference")))
+
+
+def _write_upload_chunk(job_id: str, fid: str, f: dict, offset: int, data: bytes, durable: bool):
     part = _part_path(job_id, fid, f)
     part.parent.mkdir(parents=True, exist_ok=True)
     current = part.stat().st_size if part.exists() else 0
@@ -405,6 +485,9 @@ async def upload_chunk(job_id: str, fid: str, request: Request, offset: int):
         fh.seek(offset)
         fh.write(data)
         fh.truncate(offset + len(data))
+        if durable:
+            fh.flush()
+            os.fsync(fh.fileno())
     received = offset + len(data)
 
     def record(j):
@@ -416,6 +499,11 @@ async def upload_chunk(job_id: str, fid: str, request: Request, offset: int):
 
 @app.post("/api/jobs/{job_id}/files/{fid}/complete")
 def complete_file(job_id: str, fid: str):
+    with _COMPLETE_LOCK:
+        return _complete_file(job_id, fid)
+
+
+def _complete_file(job_id: str, fid: str):
     job = _job_or_404(job_id)
     f = _files(job).get(fid)
     if not f:
@@ -430,18 +518,32 @@ def complete_file(job_id: str, fid: str):
         source = final  # finalised earlier but the server stopped before recording it
     else:
         raise HTTPException(409, "File incomplete")
+    sha, fingerprint = _upload_digest(source, f)
+    if job.get("reference") and fingerprint != f["fingerprint"]:
+        raise HTTPException(409, "Archive fingerprint mismatch; preserve the local capture and inspect the upload")
+    with store.transaction():
+        if source is part:
+            os.replace(part, final)
+
+        def done(j):
+            _files(j)[fid].update(complete=True, received=f["size"], sha256=sha)
+
+        store.mutate(job_id, done)
+    return {"ok": True}
+
+
+def _upload_digest(source: Path, f: dict) -> tuple[str, str]:
+    # A full-size part is immutable: further writes are rejected or treated as duplicate chunks.
+    # Hash outside the store lock so catalog snapshots, uploads and progress remain responsive.
     h = hashlib.sha256()
     with open(source, "rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):
             h.update(block)
-    if source is part:
-        os.replace(part, final)
-
-    def done(j):
-        _files(j)[fid].update(complete=True, received=f["size"], sha256=h.hexdigest())
-
-    store.mutate(job_id, done)
-    return {"ok": True}
+    with open(source, "rb") as fh:
+        data = fh.read(1 << 20)
+        fh.seek(max(0, f["size"] - (1 << 20)))
+        data += fh.read(1 << 20)
+    return h.hexdigest(), hashlib.sha256(data + f"|{f['size']}".encode()).hexdigest()
 
 
 @app.post("/api/jobs/{job_id}/start")
@@ -450,6 +552,11 @@ def start_job(job_id: str):
     files = _files(job)
     if not files or not all(f["complete"] for f in files.values()):
         raise HTTPException(409, "Upload not finished")
+    if job.get("reference"):
+        with store.transaction():
+            if store.get(job_id)["status"] == "uploading":
+                worker.enqueue(job_id)
+        return {"ok": True}
     if job.get("input_type") == "lab":
         _store_lab(job_id)
         return {"ok": True}

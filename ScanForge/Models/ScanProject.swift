@@ -38,6 +38,8 @@ struct ScanProject: Codable, Identifiable, Hashable {
     var errorMessage: String?
     /// Handheld mode: the recording and its upload / PC job.
     var handheld: HandheldInfo?
+    /// Temporary reference collection: original static Object Capture, reconstructed on PC.
+    var reference: ReferenceInfo?
 
     init(name: String, prompt: String?, lowTexture: Bool, captureForPC: Bool, captureMode: CaptureMode = .objectCapture) {
         self.id = UUID()
@@ -54,7 +56,7 @@ struct ScanProject: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, createdAt, status, captureMode, prompt, lowTexture, captureForPC, imageCount, hasOBJ
-        case dimensions, errorMessage, handheld
+        case dimensions, errorMessage, handheld, reference
     }
 
     /// Backward compatible: project.json files written before handheld scans existed (no
@@ -74,6 +76,27 @@ struct ScanProject: Codable, Identifiable, Hashable {
         dimensions = try c.decodeIfPresent([Float].self, forKey: .dimensions)
         errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
         handheld = try? c.decodeIfPresent(HandheldInfo.self, forKey: .handheld)
+        reference = try c.decodeIfPresent(ReferenceInfo.self, forKey: .reference)
+    }
+}
+
+struct ReferenceInfo: Codable, Hashable, Sendable {
+    enum State: String, Codable { case reserved, capturing, interrupted, cancelled, queued, uploaded }
+    var objectID = UUID()
+    var number: Int?
+    var label = ""
+    var state: State = .reserved
+    var serverURL: URL?
+    var upload: HandheldUploadState?
+    var uploadError: String?
+    var sentAt: Date?
+    var archiveSHA256: String?
+    var abandonReported: Bool?
+
+    func identity(captureID: UUID) -> [String: Any] {
+        ["collection_id": "reference-v1", "capture_id": captureID.uuidString.lowercased(),
+         "object_id": objectID.uuidString.lowercased(), "number": number ?? 0, "label": label,
+         "capture_mode": "static_object_walkaround", "quality": "max", "source": "ios_object_capture"]
     }
 }
 
@@ -156,10 +179,11 @@ struct HandheldUploadState: Codable, Hashable, Sendable {
     var fingerprint: String?
     var bytesSent: Int64 = 0
     var size: Int64 = 0
+    var archiveSHA256: String?
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case serverURL, jobID, fileID, fingerprint, bytesSent, size }
+    enum CodingKeys: String, CodingKey { case serverURL, jobID, fileID, fingerprint, bytesSent, size, archiveSHA256 }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -169,6 +193,7 @@ struct HandheldUploadState: Codable, Hashable, Sendable {
         fingerprint = try? c.decodeIfPresent(String.self, forKey: .fingerprint)
         bytesSent = (try? c.decodeIfPresent(Int64.self, forKey: .bytesSent)) ?? 0
         size = (try? c.decodeIfPresent(Int64.self, forKey: .size)) ?? 0
+        archiveSHA256 = try c.decodeIfPresent(String.self, forKey: .archiveSHA256)
     }
 
     var fraction: Double { size > 0 ? Double(bytesSent) / Double(size) : 0 }

@@ -32,6 +32,15 @@ python -m scanforge_server.cli resume <job-id> --from-stage dense
   `output\` with model.glb / model_obj.zip / model.stl / model.ply / report.json, `logs\`).
 - Pairing code: `%USERPROFILE%\ScanForgeServer\data\token.txt` (delete it to revoke all devices).
 
+## Temporary reference batch scans
+
+Native iPhone **Library → Reference scans** reuses guided Object Capture with the object
+fixed and the user walking around it. Pair once; finish/save each capture, then capture
+the next numbered object while upload and max-quality PC jobs queue. The shared catalog
+is `/references.html` (also linked from web home), backed by `data/jobs/ref-<capture UUID>`.
+Original HEICs, full-resolution JPEGs, hashes, stable object/capture IDs, full meshes and
+textures are retained. See [reference scan usage, storage and limits](../docs/REFERENCE-SCANS.md).
+
 ## Tests and benchmark
 ```powershell
 python -m pytest -q tests
@@ -55,6 +64,12 @@ It prints one row per recording: valid depth, centre depth and jitter, temporal 
 plane fit (flatness, tilt, bias vs. the distance typed in the app) and colour sharpness.
 
 ## Handheld scans (`handheld` jobs)
+
+**Visual testing:** run `powershell -ExecutionPolicy Bypass -File server\scripts\open-pipeline-inspector.ps1`
+from the repository root. The [pipeline inspector](../docs/PIPELINE-INSPECTOR.md) offers frame playback,
+RGB/mask/depth views, an interactive accumulated object point cloud, camera paths, stage reports,
+and available final/evidence meshes. It includes saved development scans so you can test immediately.
+
 The app's handheld mode uploads a scanforge-rgbd v1 recording. The server checks it at
 upload and runs the handheld stage list (`scanforge_server/handheld/stages.py`; design in
 `../docs/HANDHELD-PLAN.md` §7). You can also run a recording from the command line:

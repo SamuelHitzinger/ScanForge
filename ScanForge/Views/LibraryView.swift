@@ -10,6 +10,15 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                Section {
+                    NavigationLink {
+                        ReferenceBatchView()
+                    } label: {
+                        Label("Reference scans · static objects (temporary)", systemImage: "square.stack.3d.up")
+                    }
+                } footer: {
+                    Text("Rapid numbered captures. Walk around a fixed object; original images and max-quality models stay on your PC.")
+                }
                 if !ObjectCaptureSession.isSupported {
                     Section {
                         Label("This device can't run Object Capture. ScanForge needs an iPhone or iPad with LiDAR (iPhone 12 Pro or newer Pro model) on iOS 18 or later.",
@@ -57,8 +66,16 @@ struct LibraryView: View {
             }
             .navigationTitle("ScanForge")
             .navigationDestination(for: UUID.self) { id in
+                if store.project(id: id)?.reference != nil {
+                    ReferenceBatchView()
+                } else {
                 ProjectDetailView(projectID: id) { project in
+                    guard project.reference == nil else {
+                        store.lastError = "Use Reference scans to capture the next object. Reference inputs are immutable."
+                        return
+                    }
                     activeScan = ScanFlowRequest(projectID: project.id, startWithFind: false, isNewProject: false)
+                }
                 }
             }
             .toolbar {

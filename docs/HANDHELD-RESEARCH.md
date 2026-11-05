@@ -7,15 +7,27 @@ non-commercial research code (BundleSDF, FoundationPose, DUSt3R/MASt3R/CUT3R, VG
 splatting code) may be used. Licence notes below are kept only for reference.
 
 ## Tracking + reconstruction of unknown handheld objects
-- **BundleSDF** (CVPR 2023, NVlabs): RGB-D, first-frame mask only; keyframe memory pool + pose
-  graph + neural SDF trained concurrently; ~10 Hz tracking, slower parallel reconstruction.
-  YCBInEOAT/HO3D strong; fails with heavy occlusion, textureless/symmetric objects; depth <1 m
-  assumption. **Licence: NVIDIA non-commercial (verified).** Use as blueprint, not dependency.
+- **BundleSDF** (CVPR 2023, NVlabs): RGB-D, initial-frame target mask; keyframe memory pool +
+  pose graph + neural SDF learned concurrently. The paper reports ~10 Hz tracking with slower
+  background field-training cycles, plus optional final global refinement. It handles low
+  texture, but combined occlusion, mask error and weak/symmetric geometry can cause failure
+  ([paper, Appendix B/F](https://arxiv.org/html/2303.14158v1)). The demo's <1 m depth filter is
+  configurable, not a fundamental range requirement. **Licence: NVIDIA non-commercial (verified).**
+  Now integrated as an experimental backend: geometry-only GPU smoke succeeded, local smoke
+  coverage failed the gate, and real-capture validation is pending
+  (see `server/scripts/bundlesdf/BRINGUP.md`).
 - FoundationPose (CVPR 2024): model-based / few-reference tracker, NVIDIA non-commercial.
 - Splatting successors (preprint, no code): 6DOPE-GS (2DGS + joint pose, ~3.5 Hz, ≈BundleSDF
   accuracy, 5× faster), GTR (2025, symmetric objects). GHOST (CVPR'26 Findings, 2DGS hand-object,
   hand-aware loss, retrieved priors for hidden parts). HOLD (CVPR'24, MIT code, RGB-only).
-- No public system combines handheld RGB-D object rotation + iPhone sensor → real gap.
+- Correction (2026-10-29): BundleSDF's [official project page](https://bundlesdf.github.io/)
+  explicitly demonstrates an iPhone-captured object. Handheld RGB-D reconstruction from
+  iPhone input is therefore not a novel gap by itself. Our remaining work is reliable
+  capture/integration, target identity, calibration, inspection and validation on our own
+  hardware/data; it is not proof of superiority over BundleSDF.
+- Related current NVIDIA integration: [Video to Data reconstruction](https://nvidia-isaac.github.io/video_to_data/reconstruction/)
+  combines hand/object recovery, segmentation, pose trajectories and diagnostic renders;
+  its object-mesh path offers BundleSDF and single-image SAM3D alternatives.
 
 ## Feed-forward reconstruction (PC only; no Core ML/ANE ports found)
 - DUSt3R / MASt3R / MASt3R-SLAM / CUT3R: CC BY-NC-SA.

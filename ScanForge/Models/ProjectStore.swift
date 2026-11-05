@@ -8,6 +8,7 @@ final class ProjectStore {
     var lastError: String?
     /// Never recover the recording the current foreground capture owns.
     var activeHandheldProjectID: UUID?
+    var activeReferenceProjectID: UUID?
 
     private let rootURL: URL
 
@@ -38,12 +39,25 @@ final class ProjectStore {
         var loaded: [ScanProject] = []
         for folder in folders {
             let manifest = folder.appendingPathComponent("project.json")
-            guard let data = try? Data(contentsOf: manifest),
-                  var project = try? decoder.decode(ScanProject.self, from: data) else { continue }
+            guard let data = try? Data(contentsOf: manifest) else { continue }
+            var project: ScanProject
+            do { project = try decoder.decode(ScanProject.self, from: data) }
+            catch {
+                // Fail closed: malformed reference metadata must never become a normal deletable/recapturable scan.
+                lastError = "Couldn't read project \(folder.lastPathComponent). Its files are retained in Files → ScanForge → Projects; repair or restore project.json. \(error.localizedDescription)"
+                continue
+            }
             // A reconstruction cannot survive an app restart; fall back to what's on disk.
             if project.status == .reconstructing {
                 let usdz = ProjectPaths(root: folder).usdz
                 project.status = FileManager.default.fileExists(atPath: usdz.path) ? .ready : .captured
+            }
+            if project.reference?.state == .capturing && project.id != activeReferenceProjectID {
+                let p = ProjectPaths(root: folder)
+                let complete = (try? String(contentsOf: p.root.appendingPathComponent("reference-completed"), encoding: .utf8)) == project.id.uuidString
+                project.reference?.state = complete ? .queued : .interrupted
+                if complete { project.status = .captured; project.imageCount = p.capturedImages().count }
+                do { try save(project) } catch { lastError = error.localizedDescription }
             }
             if project.captureMode == .handheld, project.id != activeHandheldProjectID {
                 let paths = ProjectPaths(root: folder)
@@ -103,12 +117,19 @@ final class ProjectStore {
     }
 
     func delete(_ project: ScanProject) {
+        if project.reference != nil {
+            lastError = "Reference captures are retained. Use Reference scans to manage verified local copies."
+            return
+        }
         try? FileManager.default.removeItem(at: paths(for: project).root)
         projects.removeAll { $0.id == project.id }
     }
 
     /// Wipes capture data so a scan can be redone with clean, empty directories.
     func resetCapture(_ project: ScanProject) throws {
+        guard project.reference == nil else {
+            throw PCServerError.http(409, "Reference captures are immutable. Start a new object instead.")
+        }
         let p = paths(for: project)
         let fm = FileManager.default
         for dir in [p.images, p.checkpoint, p.model] {

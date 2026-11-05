@@ -181,7 +181,7 @@ def ingest_video(job_dir: Path, video: Path, progress: ProgressFn, log: Path, ca
     return {"meta": meta, "warnings": warnings}
 
 
-def ingest_native(job_dir: Path, archive: Path, progress: ProgressFn) -> dict:
+def ingest_native(job_dir: Path, archive: Path, progress: ProgressFn, reference: dict | None = None) -> dict:
     """ScanForge iOS 'Export for PC' zip: pass_N/*.jpg (+ optional masks) and manifest.json with
     ARKit metadata. v1 reconstructs the largest pass; ARKit camera centres provide metric scale."""
     extract = job_dir / "native"
@@ -214,6 +214,12 @@ def ingest_native(job_dir: Path, archive: Path, progress: ProgressFn) -> dict:
         raise ToolError("This zip has no manifest.json. Is it a ScanForge 'Export for PC' file?")
     root = manifests[0].parent.resolve()
     manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+    if reference is not None:
+        from ..reference import validate_native_manifest
+        try:
+            validate_native_manifest(manifest, root, reference)
+        except ValueError as e:
+            raise ToolError(str(e)) from e
 
     def capture_file(rel: str) -> Path | None:
         """Manifest paths must stay inside the extracted capture and name an image file."""
@@ -228,15 +234,16 @@ def ingest_native(job_dir: Path, archive: Path, progress: ProgressFn) -> dict:
         raise ToolError("The capture contains no images.")
     main_pass = max(passes, key=lambda p: len(passes[p]))
     warnings = []
-    if len(passes) > 1:
+    if len(passes) > 1 and reference is None:
         warnings.append(f"Capture has {len(passes)} passes (flipped object). Pass {main_pass} was reconstructed; "
                         "merging flipped passes is not supported yet.")
-    files = [p for p in (capture_file(rec.get("file", "")) for rec in passes[main_pass]) if p]
+    records = manifest["images"] if reference is not None else passes[main_pass]
+    files = [p for p in (capture_file(rec.get("file", "")) for rec in records) if p]
     if len(files) < 10:
         raise ToolError(f"Only {len(files)} usable photos in the capture.")
     result = ingest_photos(job_dir, files, progress)
     # ARKit camera centres (metric) for scale; matched by original file name.
-    by_source = {Path(rec["file"]).name: rec for rec in passes[main_pass]}
+    by_source = {Path(rec["file"]).name: rec for rec in records}
     arkit = {}
     for name, info in result["meta"].items():
         rec = by_source.get(info["source"])

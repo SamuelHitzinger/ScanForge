@@ -16,6 +16,7 @@ final class CaptureModel {
     private(set) var passNumber = 1
     private(set) var flips = 0
     private(set) var tracking: ObjectCaptureSession.Tracking?
+    private(set) var finishRequested = false
 
     @ObservationIgnored private var observers: [Task<Void, Never>] = []
 
@@ -119,6 +120,7 @@ final class CaptureModel {
     }
 
     func finishCapture() {
+        finishRequested = true
         resume()
         session?.finish()
     }

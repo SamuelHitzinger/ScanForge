@@ -64,7 +64,7 @@ async function pair(token, next = "/") {
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
     if (!res.ok) throw new Error("Wrong pairing code");
     // only allow in-app destinations (e.g. "/job/<id>" from the native app's "Follow progress")
-    const dest = /^\/(job\/[\w-]+|new|tips)?$/.test(next) ? next : "/";
+    const dest = /^\/(job\/[\w-]+|new|tips|references)?$/.test(next) ? next : "/";
     history.replaceState(null, "", location.pathname + "#" + dest);
     route();
   } catch (e) { showPairing(e.message); }
@@ -78,6 +78,7 @@ async function route() {
   if (pairMatch) return pair(decodeURIComponent(pairMatch[1]), decodeURIComponent(pairMatch[2] || "/"));
   try { await api("/api/me"); $conn.textContent = "connected"; } catch (e) { if (e.message !== "not paired") $conn.textContent = "offline"; return; }
   if (h === "#/new") return renderNew();
+  if (h === "#/references") { location.replace("/references.html"); return; }
   if (h === "#/tips") return renderTips();
   const m = h.match(/^#\/job\/([\w-]+)$/);
   if (m) return renderJob(m[1]);
@@ -92,6 +93,8 @@ async function renderHome() {
   $view.innerHTML = `
     <h1>Your scans</h1>
     <a class="btn primary full" href="#/new">＋ New scan</a>
+    <a class="btn full" href="/references.html" style="margin-top:10px">Reference scans · static-object batch collection ↗</a>
+    <a class="btn full" href="/pipeline.html" style="margin-top:10px">Pipeline inspector · frames, masks & 3D progress ↗</a>
     ${pending ? `<div class="card"><b>Unfinished upload:</b> ${esc(pending.name)}<br>
       <span class="muted small">Select the same ${pending.files.length} file(s) again to continue where it stopped.</span>
       <div class="row" style="margin-top:10px"><a class="btn grow" href="#/new">Resume</a>
@@ -155,6 +158,7 @@ function renderNew() {
     <div class="choice" id="choice">
       <button data-type="photos"><b>📷 Photos</b><span>Most accurate. 60–150 photos from the Camera app.</span></button>
       <button data-type="video"><b>🎥 Video</b><span>Easiest. Slow 1–2 min walk around.</span></button>
+      <button data-type="handheld"><b>◉ Handheld recording</b><span>Upload a ScanForge RGB-D recording ZIP.</span></button>
     </div>
     <div class="card">
       <div class="toggle"><span>Let me confirm the object before building</span><input type="checkbox" id="confirm" checked></div>
@@ -172,16 +176,16 @@ function renderNew() {
   const setType = (t) => {
     st.type = t;
     document.querySelectorAll("#choice button").forEach((b) => b.classList.toggle("sel", b.dataset.type === t));
-    $files.accept = t === "video" ? "video/*" : "image/jpeg,image/*";
-    $files.multiple = t !== "video";
-    document.getElementById("pick").textContent = t === "video" ? "Choose or record a video" : "Choose photos";
+    $files.accept = t === "handheld" ? ".zip,application/zip" : t === "video" ? "video/*" : "image/jpeg,image/*";
+    $files.multiple = t === "photos";
+    document.getElementById("pick").textContent = t === "handheld" ? "Choose RGB-D recording ZIP" : t === "video" ? "Choose or record a video" : "Choose photos";
     $files.value = ""; updateSel();
   };
   const updateSel = () => {
     const fs = [...$files.files];
     const total = fs.reduce((a, f) => a + f.size, 0);
     document.getElementById("sel").textContent = fs.length ? `${fs.length} file(s), ${fmtBytes(total)}` : "";
-    const enough = st.type === "video" ? fs.length === 1 : fs.length >= 10;
+    const enough = st.type !== "photos" ? fs.length === 1 : fs.length >= 10;
     document.getElementById("go").disabled = !enough;
     if (st.type === "photos" && fs.length && fs.length < 10) document.getElementById("sel").textContent += " (need at least 10, ideally 60+)";
   };
@@ -319,6 +323,7 @@ async function renderJob(id) {
     <div class="row"><a href="#/">‹ Scans</a><span class="grow"></span><span class="pill ${job.status}">${esc(job.status)}</span></div>
     <h1>${esc(job.name)}</h1>
     ${job.input_type === "handheld" ? document.getElementById("handheld-heading").innerHTML : ""}
+    ${job.input_type === "handheld" ? `<a class="btn full" href="/pipeline.html?run=${encodeURIComponent(job.id)}">Inspect frames, segmentation & 3D progress ↗</a>` : ""}
     ${job.prompt ? `<p class="muted">Target: “${esc(job.prompt)}”</p>` : ""}
     <div id="main"></div>
     ${job.lab ? labCard(job) : ""}
