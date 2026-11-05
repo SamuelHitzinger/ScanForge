@@ -42,6 +42,13 @@ Original HEICs, full-resolution JPEGs, hashes, stable object/capture IDs, full m
 textures are retained. See [reference scan usage, storage and limits](../docs/REFERENCE-SCANS.md).
 
 ## Tests and benchmark
+
+**Fast iteration on the saved duck captures:** `python -m scanforge_server.cli reconstruct-saved <job-dir>
+--out <new-dir> --free-space --all-views` reuses the selected poses for CPU depth fusion,
+fixed-view checks, colour projection and GLB/PLY/STL export. Install
+`requirements-fusion.txt` first. See [commands, measurements and limitations](../docs/DUCK-RECONSTRUCTION.md).
+Original jobs and exports are preserved; this is a separate reconstruction experiment.
+
 ```powershell
 python -m pytest -q tests
 # synthetic ground-truth benchmark (Blender required)

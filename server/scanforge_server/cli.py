@@ -29,7 +29,43 @@ def main() -> None:
     rs.add_argument("--from-stage", default=None)
     rs.add_argument("--only", default=None, help="comma-separated stages to re-run, nothing else")
     rs.add_argument("--set", action="append", default=[], help="job field=value (e.g. no_crop=true)")
+    saved = sub.add_parser("reconstruct-saved", help="fast CPU reconstruction/evaluation using a saved job's selected poses")
+    saved.add_argument("job_dir", type=Path)
+    saved.add_argument("--out", required=True, type=Path, help="new result directory outside the source job")
+    saved.add_argument("--voxel-mm", type=float, default=1.)
+    saved.add_argument("--truncation-mm", type=float, default=5.)
+    saved.add_argument("--free-space", action="store_true", help="apply conservative measured-background constraints")
+    saved.add_argument("--free-space-boundary-px", type=int, default=4)
+    saved.add_argument("--free-space-weight", type=float, default=.1)
+    saved.add_argument("--all-views", action="store_true", help="also build a separate final model with all valid views")
+    saved.add_argument("--no-recolour", action="store_true", help="keep integrated RGB instead of visible-view reprojection")
+    saved.add_argument("--max-eval", type=int, default=48)
+    saved.add_argument("--threads", type=int, default=4, help="CPU thread limit; avoids oversubscribing small reconstruction kernels")
     args = ap.parse_args()
+
+    if args.cmd == "reconstruct-saved":
+        import json
+        if args.threads < 1:
+            ap.error("--threads must be positive")
+        # Load native libraries before threadpoolctl discovers their thread pools.
+        import open3d  # noqa: F401
+        from threadpoolctl import threadpool_limits
+        from .handheld.reconstruct_saved import reconstruct_job
+        from .handheld.poses.rgbd_fusion import FusionParams
+        with threadpool_limits(limits=args.threads):
+            result = reconstruct_job(args.job_dir, args.out,
+                                     params=FusionParams(voxel_m=args.voxel_mm / 1000,
+                                                         truncation_m=args.truncation_mm / 1000,
+                                                         integrate_free_space=args.free_space,
+                                                         free_space_boundary_px=args.free_space_boundary_px,
+                                                         free_space_weight=args.free_space_weight),
+                                     all_views=args.all_views, recolour=not args.no_recolour,
+                                     max_eval=args.max_eval)
+        print(json.dumps({"output": str(args.out.resolve()), "seconds": result["seconds"],
+                          "comparison_to_previous": result["comparison_to_previous"],
+                          "source_registration_status": (result["source_registration"] or {}).get("status"),
+                          "candidate_metrics": result["candidate_metrics"]}, indent=2))
+        return
 
     if args.cmd == "resume":
         store = JobStore()

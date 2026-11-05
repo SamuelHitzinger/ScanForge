@@ -1,0 +1,6 @@
+# Optional fast saved-pose RGB-D reconstruction, CPU kernels (no CUDA/Docker).
+# Install after requirements.txt: python -m pip install -r requirements-fusion.txt
+open3d==0.20.0
+threadpoolctl==3.6.0
+# Only for the explicitly inferred silhouette-completion experiment:
+scikit-image==0.25.2
