@@ -62,7 +62,8 @@ final class ReferenceBatchModel {
                     guard var current = store.project(id: project.id) else { throw CancellationError() }
                     current.reference?.state = .uploaded
                     current.reference?.sentAt = Date()
-                    current.reference?.archiveSHA256 = current.reference?.upload?.archiveSHA256
+                    let archiveSHA256 = current.reference?.upload?.archiveSHA256
+                    current.reference?.archiveSHA256 = archiveSHA256
                     current.reference?.uploadError = nil
                     try store.save(current)
                 } catch is CancellationError {
