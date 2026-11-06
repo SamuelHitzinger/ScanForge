@@ -10,6 +10,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 *.log
+.build/
+.swiftpm/
 
 # experiment output written by builders/benchmarks (keep it under ScanForgeServer/data)
 server/.*experiments*/

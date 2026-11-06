@@ -12,7 +12,35 @@ settings:
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: NO
     ENABLE_PREVIEWS: YES
+schemes:
+  ScanForge:
+    build:
+      targets:
+        ScanForge: all
+    test:
+      targets:
+        - CapturePolicyTests
+        - RecordingWriterTests
 targets:
+  RecordingWriterTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/RecordingWriterTests
+    dependencies:
+      - target: ScanForge
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+  CapturePolicyTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ScanForge/Lab/CapturePolicy.swift
+      - path: Tests/CapturePolicyTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
   ScanForge:
     type: application
     platform: iOS

@@ -20,6 +20,14 @@ final class HandheldCaptureModel {
     private(set) var scanElapsed = 0.0
     var prompt = ""
     var sensor = HandheldSensor.current
+    var exposurePolicy: CaptureExposurePolicy = .legacy
+    var workflow: CaptureWorkflow = .inHand
+    private var passID = UUID()
+    private var selectedPoint: CGPoint?
+    private(set) var preparationRetry = false
+    private var preparationStartedAt: Double?
+    private var preparationAttempts: [[String: Any]] = []
+    private var preparationObserving = false
     var experimentalARKit = UserDefaults.standard.bool(forKey: "handheldExperimentalARKit") {
         didSet {
             UserDefaults.standard.set(experimentalARKit, forKey: "handheldExperimentalARKit")
@@ -119,6 +127,10 @@ final class HandheldCaptureModel {
             "orientation": ["sensor": "landscape_native", "mirrored": false, "preview_mirrored": sensor == .frontTrueDepth,
                             "interface": "portrait", "camera_position": sensor == .frontTrueDepth ? "front" : "back"],
             "size_estimate": estimate.manifest,
+            "workflow": workflow.rawValue, "capture_group_id": projectID.uuidString, "pass_id": passID.uuidString,
+            "capture_policy": ["version": CapturePolicy.version, "exposure": sensor == .avfLiDAR ? exposurePolicy.rawValue : "uncontrolled_experimental_source",
+                "origin_boundary": "documented_depth_corner; RGB_attachment_assumed_corner_experimental; raw_metadata_retained",
+                "default": "legacy", "physical_validation": "unvalidated", "synchronizer_main": "video"],
         ]
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -137,6 +149,7 @@ final class HandheldCaptureModel {
             else if sensor == .frontTrueDepth { source = SelfieCaptureSource(mode: sensor.labMode, format: format, filtered: false) }
             else { source = AVFLabSource(mode: sensor.labMode, format: format, filtered: false) }
             source.profile = .handheld
+            source.exposurePolicy = sensor == .avfLiDAR ? exposurePolicy : .legacy
             source.feedback = HandheldFeedback(queue: source.queue)
             if liveGuidanceEnabled {
                 let pipeline = LiveGuidance(front: sensor == .frontTrueDepth)
@@ -199,6 +212,9 @@ final class HandheldCaptureModel {
         guard state == .tapSeed, frame.recordingID == recordingID, let source else { return }
         state = .countdown
         selectedAt = HostClock.now()
+        preparationStartedAt = selectedAt
+        selectedPoint = point
+        preparationRetry = false
         phase("settle")
         source.focus(at: point)
         source.selectSeed(frame, point: point, prompt: prompt) { [weak self, weak source] in
@@ -211,19 +227,36 @@ final class HandheldCaptureModel {
 
     private func beginCountdown() {
         guard state == .countdown, let source else { return }
+        preparationObserving = true
         sequence = Task { [weak self] in
             guard let self else { return }
+            let attemptStarted = HostClock.now()
             // Focus/exposure/WB settle for at least two seconds after the tap.
-            let wait = max(0, 2 - (HostClock.now() - (self.selectedAt ?? HostClock.now())))
+            let wait = self.sensor == .avfLiDAR ? 0 : max(0, 2 - (HostClock.now() - (self.selectedAt ?? HostClock.now())))
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             guard !Task.isCancelled, self.state == .countdown else { return }
             let locks: [String: Any] = await withCheckedContinuation { continuation in
                 source.lockForCapture { continuation.resume(returning: $0) }
             }
             guard !Task.isCancelled, self.state == .countdown else { return }
+            self.preparationObserving = false
             self.rgbFormat["locks"] = locks
             source.setManifestValue("rgb_format", self.rgbFormat)
+            self.preparationAttempts.append(["attempt": self.preparationAttempts.count + 1,
+                "started": attemptStarted, "finished": HostClock.now(), "locks": locks])
+            source.setManifestValue("preparation_attempts", self.preparationAttempts)
             self.closePhase()
+            if self.sensor == .avfLiDAR, locks["verified"] as? Bool != true {
+                self.error = locks["error"] as? String ?? "Camera preparation failed. Hold still and retry."
+                self.preparationRetry = true
+                // Preparation is already recording. Keep its immutable seed and remain here.
+                source.setManifestValue("preparation_state", "retry_available")
+                if self.preparationAttempts.count >= CapturePolicy.maxPreparationAttempts {
+                    self.error = "Camera preparation failed after \(CapturePolicy.maxPreparationAttempts) attempts: \(self.error ?? "lock verification failed")"
+                    self.stop(reason: "failed")
+                }
+                return
+            }
             let focusReady = locks["focus"] as? Bool == true || (self.sensor == .frontTrueDepth && locks["fixed_focus"] as? Bool == true)
             guard focusReady, locks["exposure"] as? Bool == true,
                   locks["white_balance"] as? Bool == true else {
@@ -231,6 +264,8 @@ final class HandheldCaptureModel {
                 self.stop(reason: "failed")
                 return
             }
+            self.error = nil
+            source.setManifestValue("preparation_state", "ready")
             for n in stride(from: 3, through: 1, by: -1) {
                 self.countdown = n
                 self.cue(String(n), force: true)
@@ -250,6 +285,18 @@ final class HandheldCaptureModel {
             source.setRecordingDeadline((self.scanStart ?? HostClock.now()) + HandheldConfig.scanSeconds)
             self.cue(Self.scanCopy, force: true)
         }
+    }
+
+    func retryPreparation() {
+        guard state == .countdown, preparationRetry, preparationAttempts.count < CapturePolicy.maxPreparationAttempts,
+              let source, let selectedPoint else { return }
+        preparationRetry = false
+        error = nil
+        selectedAt = HostClock.now()
+        source.focus(at: selectedPoint)
+        closePhase()
+        phase("settle")
+        beginCountdown()
     }
 
     private func phase(_ name: String) {
@@ -283,8 +330,9 @@ final class HandheldCaptureModel {
         else if !feedback.inFrame { text = "Keep the whole object in view." }
         else if feedback.tooFast { text = "Move more slowly." }
         else if feedback.blurry { text = "The object looks blurry. Hold still briefly." }
-        else if let distance = feedback.distance, distance < HandheldConfig.tooClose { text = "Move a little farther away." }
+        else if let distance = feedback.distance, distance < (live.nearFocusMetres ?? HandheldConfig.tooClose) { text = "Move a little farther away." }
         else if let distance = feedback.distance, distance > HandheldConfig.tooFar { text = "Move a little closer." }
+        else if let warning = live.exposureWarning { text = warning }
         else { text = "Keep the object in view. Feedback is approximate." }
         feedbackText = text
         if lostSeconds > 0 && !lossCued {
@@ -306,7 +354,11 @@ final class HandheldCaptureModel {
         } else if state == .tapSeed && now - startedAt >= HandheldConfig.tapTimeout {
             error = "No object was selected. Retake and tap the object to start."
             stop(reason: "user")
-        } else if state == .countdown, countdown == nil, let selectedAt, now - selectedAt > 10 {
+        } else if state == .countdown, countdown == nil, let preparationStartedAt,
+                  now - preparationStartedAt >= CapturePolicy.preparationBudgetSeconds {
+            error = "Camera preparation exceeded its 30-second budget. Retake to try again."
+            stop(reason: "failed")
+        } else if state == .countdown, !preparationObserving, preparationAttempts.isEmpty, countdown == nil, let selectedAt, now - selectedAt > 15 {
             error = "Object selection or camera locking timed out. Retake to try again."
             stop(reason: "failed")
         } else if now - startedAt >= HandheldConfig.maxRecordingSeconds {
@@ -329,6 +381,9 @@ final class HandheldCaptureModel {
         speech.stopSpeaking(at: .immediate)
         AudioServicesPlaySystemSound(1114)
         let status = reason == "interrupted" ? "interrupted" : (reason == "failed" ? "failed" : "complete")
+        if let error {
+            source.setManifestValue(reason == "failed" || reason == "interrupted" ? "failure_reason_detail" : "stop_detail", error)
+        }
         // Keep the model/store alive through the finite close, even if this view disappears.
         source.endRecording(status: status, stopReason: reason) { [self] failure in
             Task { @MainActor in self.finished(failure: failure) }
@@ -360,6 +415,9 @@ final class HandheldCaptureModel {
         guard state == .done || state == .failed else { return }
         // A new UUID recording leaves the previous recording/archive on disk until deletion.
         phases = []; scanStart = nil; selectedAt = nil; scanElapsed = 0
+        passID = UUID(); selectedPoint = nil; preparationRetry = false
+        preparationStartedAt = nil; preparationAttempts = []
+        preparationObserving = false
         lossCued = false
         live = LabLive(); error = nil; state = .intro
         guidance = LiveGuidance.Snapshot()

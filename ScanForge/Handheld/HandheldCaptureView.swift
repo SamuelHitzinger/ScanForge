@@ -27,7 +27,7 @@ struct HandheldCaptureView: View {
                             if let error = model.error { Text(error).foregroundStyle(.orange) }
                             HandheldProjectActions(projectID: model.projectID)
                             Button("Keep for later", action: onFinish).buttonStyle(.borderedProminent)
-                            Button("Retake") { model.retake() }
+                            Button(model.workflow == .stationary ? "Record another pass" : "Retake") { model.retake() }
                         }.padding()
                     }
                 case .failed:
@@ -61,6 +61,20 @@ struct HandheldCaptureView: View {
             }
             Section("Optional extra evidence") {
                 TextField("Object name (optional)", text: $model.prompt)
+            }
+            Section("Capture") {
+                Picker("Workflow", selection: $model.workflow) {
+                    ForEach(CaptureWorkflow.allCases) { Text($0.title).tag($0) }
+                }
+                Text("If you flip or reposition a stationary object, stop and start a new pass. Passes are linked for organization; alignment is separate.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if model.sensor == .avfLiDAR {
+                    Picker("Exposure", selection: $model.exposurePolicy) {
+                        ForEach(CaptureExposurePolicy.allCases) { Text($0.title).tag($0) }
+                    }
+                    Text("Shorter exposure may reduce motion blur and increase noise. Experimental ceilings need device comparison.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Section("Depth source") {
                 Picker("Sensor", selection: $model.sensor) {
@@ -112,6 +126,10 @@ struct HandheldCaptureView: View {
                 Text(model.liveGuidanceEnabled ? "Live guidance is heuristic, not a reconstruction or completeness measurement." : "Feedback is approximate. It does not measure how many sides have been seen.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Stop and keep recording") { model.stop() }.buttonStyle(.borderedProminent)
+                if model.preparationRetry {
+                    Text(model.error ?? "Camera preparation timed out.").foregroundStyle(.orange)
+                    Button("Retry camera preparation") { model.retryPreparation() }.buttonStyle(.bordered)
+                }
             }.padding(.horizontal).padding(.bottom)
         }
     }

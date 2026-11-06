@@ -56,7 +56,7 @@ final class RGBDRecordingWriter {
     var thermalMax = 0
 
     private var manifest: [String: Any]
-    private let io = DispatchQueue(label: "scanforge.lab.io")
+    private let io: DispatchQueue
     private let framesHandle: FileHandle
     private let motionHandle: FileHandle
     private var pendingLines = Data()
@@ -79,6 +79,27 @@ final class RGBDRecordingWriter {
     private var compressedBytes: Int64 = 0
     private var diskError: String?
     private var videoError: String?
+    // Reserved once at admission; includes pending chunks/JSONL/motion and queued IO payloads.
+    // Moving pending data to the IO queue does not release its reservation.
+    private var payloadBudget = CapturePolicy.PayloadBudget()
+    var payloadBytes: Int {
+        lock.lock(); defer { lock.unlock() }
+        return payloadBudget.bytes
+    }
+
+    private func reservePayload(_ count: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard diskError == nil else { return false }
+        guard payloadBudget.reserve(count) else {
+            diskError = "Recording payload backlog exceeded \(payloadBudget.limit) bytes (pending + queued; default 64 MiB); committed data retained."
+            return false
+        }
+        return true
+    }
+
+    private func releasePayload(_ count: Int) {
+        lock.lock(); payloadBudget.release(count); lock.unlock()
+    }
 
     /// Bytes of compressed depth written so far (any thread).
     var depthBytesOnDisk: Int64 {
@@ -86,8 +107,8 @@ final class RGBDRecordingWriter {
         return compressedBytes
     }
 
-    /// Set once a disk write failed (any thread). Stop recording; handheld keeps the last
-    /// checkpoint as interrupted, while the legacy Lab close records status "failed".
+    /// First write/backlog failure (any thread). Stop recording and retain the last
+    /// checkpoint with an explicit failed status and reason detail.
     var failure: String? {
         lock.lock(); defer { lock.unlock() }
         return diskError
@@ -135,8 +156,16 @@ final class RGBDRecordingWriter {
         Int(Double(width * height) * max(fps, 1) * 0.25)
     }
 
-    init(folder: URL, manifest: [String: Any], fps: Double) throws {
+    #if DEBUG
+    /// Test seam for a motion admission racing accepted RGB; never present in release builds.
+    var onVideoAcceptedForTesting: (() -> Void)?
+    #endif
+
+    init(folder: URL, manifest: [String: Any], fps: Double,
+         payloadLimit: Int = CapturePolicy.payloadLimit, ioQueue: DispatchQueue? = nil) throws {
         self.folder = folder
+        io = ioQueue ?? DispatchQueue(label: "scanforge.lab.io")
+        payloadBudget = CapturePolicy.PayloadBudget(limit: payloadLimit)
         self.manifest = manifest
         self.fps = fps
         isHandheld = manifest["capture_mode"] as? String == "handheld"
@@ -172,10 +201,19 @@ final class RGBDRecordingWriter {
     /// Returns the frame's ID and whether its RGB image went into the video (nil once closed).
     @discardableResult
     func append(_ frame: Frame) -> (id: Int, rgbStored: Bool)? {
-        guard !closed else { return nil }
+        guard !closed, failure == nil else { return nil }
         let id = stats.frames
         var line: [String: Any] = ["id": id]
         for (k, v) in frame.info { line[k] = v }
+        // Admit the entire frame BEFORE the encoder accepts RGB. Reserve a conservative
+        // envelope for the fixed writer-owned scalar keys, then return unused bytes after
+        // serialisation. A motion callback cannot steal this frame's JSONL reservation.
+        let metadataReservation: Int
+        do { metadataReservation = try JSONSerialization.data(withJSONObject: line).count + 1024 }
+        catch { fail(error); return nil }
+        let hasDepth = frame.depth != nil && frame.depthSize != nil && frame.depthTime != nil
+        let depthReservation = hasDepth ? (frame.depth!.count + (frame.confidence?.count ?? 0)) : 0
+        guard reservePayload(metadataReservation + depthReservation) else { return nil }
 
         var rgbStored = false
         if let pb = frame.pixelBuffer, let t = frame.rgbTime {
@@ -185,9 +223,14 @@ final class RGBDRecordingWriter {
                 line["seg_frame"] = index
                 stats.rgbFrames += 1
                 rgbStored = true
+                #if DEBUG
+                onVideoAcceptedForTesting?()
+                #endif
             } else {
                 stats.rgbWriterDropped += 1
+                line["rgb_storage_state"] = "encoder_rejected"
             }
+            if rgbStored { line["rgb_storage_state"] = "stored" }
         }
         // appendVideo may checkpoint the previous segment before this frame is added.
         stats.frames += 1
@@ -216,6 +259,11 @@ final class RGBDRecordingWriter {
         }
         do {
             let data = try JSONSerialization.data(withJSONObject: line)
+            guard data.count + 1 <= metadataReservation else {
+                fail(message: "Frame metadata exceeded its pre-encoder reservation; committed data retained.")
+                return nil
+            }
+            releasePayload(metadataReservation - data.count - 1)
             pendingLines.append(data)
             pendingLines.append(0x0A)
         } catch { fail(error) }
@@ -234,8 +282,9 @@ final class RGBDRecordingWriter {
         let data: Data
         do { data = try JSONSerialization.data(withJSONObject: line) }
         catch { fail(error); return }
+        guard reservePayload(data.count + 1) else { return }
         lock.lock()
-        guard acceptingMotion else { lock.unlock(); return }
+        guard acceptingMotion else { lock.unlock(); releasePayload(data.count + 1); return }
         pendingMotion.append(data)
         pendingMotion.append(0x0A)
         lock.unlock()
@@ -245,9 +294,13 @@ final class RGBDRecordingWriter {
         guard !closed, !calibrationSet else { return }
         calibrationSet = true
         let url = folder.appendingPathComponent("calibration.json")
+        let data: Data
+        do { data = try JSONSerialization.data(withJSONObject: calibration, options: [.prettyPrinted, .sortedKeys]) }
+        catch { fail(error); return }
+        guard reservePayload(data.count) else { return }
         io.async { [self] in
+            defer { releasePayload(data.count) }
             do {
-                let data = try JSONSerialization.data(withJSONObject: calibration, options: [.prettyPrinted, .sortedKeys])
                 try data.write(to: url, options: .atomic)
                 // Only the first real calibration is written. Earlier checkpoints omit it;
                 // later checkpoints hash these same whole-file bytes for the entire recording.
@@ -283,6 +336,7 @@ final class RGBDRecordingWriter {
         // An interruption or write failure keeps the last published checkpoint. In-flight
         // IO finishes first; an open HEVC segment and pending JSONL lines are not published.
         if isHandheld && (status == "interrupted" || failure != nil || videoFailure != nil) {
+            let requestedDetail = manifest["failure_reason_detail"] as? String
             closed = true
             writer?.cancelWriting()
             writer = nil
@@ -291,8 +345,11 @@ final class RGBDRecordingWriter {
             finishing.notify(queue: io) { [self] in
                 try? framesHandle.close()
                 try? motionHandle.close()
-                if HandheldFiles.recover(folder) == nil { fail(message: "Couldn't close the interrupted manifest.") }
                 let error = failure ?? videoFailure
+                let recovered: [String: Any]?
+                if let error { recovered = HandheldFiles.recoverFailure(folder, detail: error) }
+                else { recovered = HandheldFiles.recover(folder, detail: requestedDetail) }
+                if recovered == nil { fail(message: "Couldn't close the interrupted manifest.") }
                 DispatchQueue.main.async { completion(error) }
             }
             return
@@ -310,7 +367,7 @@ final class RGBDRecordingWriter {
             if isHandheld, let error = failure {
                 try? framesHandle.close()
                 try? motionHandle.close()
-                _ = HandheldFiles.recover(folder)
+                _ = HandheldFiles.recoverFailure(folder, detail: error)
                 DispatchQueue.main.async { completion(error) }
                 return
             }
@@ -334,7 +391,7 @@ final class RGBDRecordingWriter {
             closing["checksums"] = sums
             do { try writeManifestNow(closing) } catch {
                 fail(error)
-                if isHandheld { _ = HandheldFiles.recover(folder) }
+                if isHandheld { _ = HandheldFiles.recoverFailure(folder, detail: failure ?? "Final manifest write failed") }
             }
             try? framesHandle.close()
             try? motionHandle.close()
@@ -353,7 +410,7 @@ final class RGBDRecordingWriter {
         }
         if writer == nil || time - segmentStart >= segmentSeconds {
             finishSegment()
-            startSegment(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), time: time)
+            startSegment(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), time: time, pixelBuffer: pb)
         }
         guard let input, let adaptor, input.isReadyForMoreMediaData else { return nil }
         let pts = CMTime(seconds: time, preferredTimescale: 1_000_000)
@@ -376,7 +433,7 @@ final class RGBDRecordingWriter {
         return (segmentIndex, index)
     }
 
-    private func startSegment(width: Int, height: Int, time: Double) {
+    private func startSegment(width: Int, height: Int, time: Double, pixelBuffer: CVPixelBuffer) {
         segmentIndex += 1
         segmentStart = time
         segmentFrames = 0
@@ -391,7 +448,7 @@ final class RGBDRecordingWriter {
         }
         w.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
         let bitrate = Self.videoBitrate(width: width, height: height, fps: fps)
-        let settings: [String: Any] = [
+        var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
@@ -402,6 +459,11 @@ final class RGBDRecordingWriter {
                 AVVideoAllowFrameReorderingKey: false,
             ],
         ]
+        if let color = Self.colorProperties(for: pixelBuffer) { settings[AVVideoColorPropertiesKey] = color }
+        guard w.canApply(outputSettings: settings, forMediaType: .video) else {
+            videoError = "HEVC output settings (including supplied color tags) are unsupported"
+            return
+        }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = true
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
@@ -416,6 +478,17 @@ final class RGBDRecordingWriter {
                                     "bitrate": bitrate, "frames": 0, "first_pts": time, "last_pts": time,
                                     "complete": false]
         io.async { [self] in segments.append(entry) }
+    }
+
+    static func colorProperties(for pixelBuffer: CVPixelBuffer) -> [String: Any]? {
+        var color: [String: Any] = [:]
+        for (key, attachment) in [(AVVideoColorPrimariesKey, kCVImageBufferColorPrimariesKey),
+                                  (AVVideoTransferFunctionKey, kCVImageBufferTransferFunctionKey),
+                                  (AVVideoYCbCrMatrixKey, kCVImageBufferYCbCrMatrixKey)] {
+            if let value = CVBufferCopyAttachment(pixelBuffer, attachment, nil) as? String { color[key] = value }
+        }
+        // AVVideoSettings.h requires the complete triple. Never invent missing tags.
+        return color.count == 3 ? color : nil
     }
 
     private func finishSegment() {
@@ -488,6 +561,7 @@ final class RGBDRecordingWriter {
         pendingMotion = Data()
         lock.unlock()
         io.async { [self] in
+            defer { releasePayload(depth.count + conf.count + lines.count + motion.count) }
             guard failure == nil else { return }
             // Order matters for crash safety: chunk files, then the frame lines that point into
             // them, then the manifest that lists the chunk. A failure stops before publishing.
@@ -530,6 +604,7 @@ final class RGBDRecordingWriter {
         // selected since the last full chunk; segment finalisation reuses this snapshot.
         let snap = snapshot()
         io.async { [self] in
+            defer { releasePayload(lines.count + motion.count) }
             guard failure == nil else { return }
             do {
                 try writeMetadata(lines: lines, motion: motion)

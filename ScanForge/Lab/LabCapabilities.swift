@@ -20,9 +20,26 @@ enum LabCapabilities {
                 "mode": mode.rawValue,
                 "available": true,
                 "deviceType": device.deviceType.rawValue,
+                "unique_id": device.uniqueID,
+                "localized_name": device.localizedName,
                 "minimumFocusDistance_mm": device.minimumFocusDistance,
+                "focus_point_supported": device.isFocusPointOfInterestSupported,
+                "exposure_point_supported": device.isExposurePointOfInterestSupported,
+                "continuous_af_supported": device.isFocusModeSupported(.continuousAutoFocus),
+                "continuous_ae_supported": device.isExposureModeSupported(.continuousAutoExposure),
+                "focus_lock_supported": device.isFocusModeSupported(.locked),
+                "exposure_lock_supported": device.isExposureModeSupported(.locked),
+                "wb_lock_supported": device.isWhiteBalanceModeSupported(.locked),
+                "face_driven_af_enabled": device.isFaceDrivenAutoFocusEnabled,
+                "face_driven_ae_enabled": device.isFaceDrivenAutoExposureEnabled,
                 "constituents": device.constituentDevices.map(\.deviceType.rawValue),
                 "depthFormats": LabFormat.avFormats(for: device).map(\.json),
+                "rgb_depth_pairs": device.formats.enumerated().flatMap { i, rgb in
+                    rgb.supportedDepthDataFormats.enumerated().map { j, depth in
+                        ["rgb": LabFormat.describe(rgb, index: i),
+                         "depth": LabFormat.describe(depth, index: j)]
+                    }
+                },
             ])
         }
         if let wide = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) {
@@ -108,12 +125,53 @@ struct LabFormat: Identifiable, Hashable {
 
     var label: String {
         let depth = depthWidth > 0 ? "depth \(depthWidth)×\(depthHeight) \(depthPixelFormat)" : "depth (ARKit)"
-        return "\(width)×\(height) @\(Int(fps)) · \(depth)"
+        return "\(width)×\(height) @\(String(format: "%.3f", fps)) · \(depth)"
     }
 
     var json: [String: Any] {
-        ["width": width, "height": height, "maxFps": fps, "depthWidth": depthWidth,
+        var out: [String: Any] = ["format_index": id, "width": width, "height": height,
+         "maxFps": avFormat?.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? fps,
+         "selectedFps": fps, "depthWidth": depthWidth,
          "depthHeight": depthHeight, "depthPixelFormat": depthPixelFormat]
+        if let avFormat { out["rgb"] = Self.describe(avFormat, index: id) }
+        if let avDepthFormat { out["depth"] = Self.describe(avDepthFormat) }
+        if let duration = avFrameDuration { out["selected_paired_fps"] = 1 / duration.seconds }
+        return out
+    }
+
+    static func ranges(_ f: AVCaptureDevice.Format) -> [CapturePolicy.RateRange] {
+        f.videoSupportedFrameRateRanges.map { .init(minimum: $0.minFrameRate, maximum: $0.maxFrameRate) }
+    }
+
+    var avFrameDuration: CMTime? {
+        guard let rgb = avFormat, let depth = avDepthFormat,
+              let rate = CapturePolicy.pairedRate(rgb: Self.ranges(rgb), depth: Self.ranges(depth), allowUnreportedDepthRanges: true) else { return nil }
+        // Use the exact framework duration at a range boundary, including NTSC rates.
+        for range in rgb.videoSupportedFrameRateRanges + depth.videoSupportedFrameRateRanges {
+            if abs(rate - range.maxFrameRate) < 1e-9 { return range.minFrameDuration }
+            if abs(rate - range.minFrameRate) < 1e-9 { return range.maxFrameDuration }
+        }
+        return CMTime(seconds: 1 / rate, preferredTimescale: 1_000_000_000)
+    }
+
+    static func describe(_ f: AVCaptureDevice.Format, index: Int? = nil) -> [String: Any] {
+        func finite(_ value: Double) -> Any {
+            if value.isFinite { return value }
+            return NSNull()
+        }
+        let dims = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+        var out: [String: Any] = ["width": dims.width, "height": dims.height,
+            "subtype": fourCC(CMFormatDescriptionGetMediaSubType(f.formatDescription)),
+            "frame_rate_ranges": f.videoSupportedFrameRateRanges.map {
+                ["min_fps": finite($0.minFrameRate), "max_fps": finite($0.maxFrameRate),
+                 "min_duration_s": finite($0.minFrameDuration.seconds), "max_duration_s": finite($0.maxFrameDuration.seconds)]
+            }, "video_binned": f.isVideoBinned, "min_exposure_s": finite(f.minExposureDuration.seconds),
+            "max_exposure_s": finite(f.maxExposureDuration.seconds), "min_iso": finite(Double(f.minISO)), "max_iso": finite(Double(f.maxISO)),
+            "supported_max_photo_dimensions": f.supportedMaxPhotoDimensions.map { ["width": $0.width, "height": $0.height] },
+            "supported_color_spaces": f.supportedColorSpaces.map(\.rawValue),
+            "auto_focus_system": f.autoFocusSystem.rawValue]
+        if let index { out["index"] = index }
+        return out
     }
 
     static func == (a: LabFormat, b: LabFormat) -> Bool { a.id == b.id }
@@ -126,10 +184,19 @@ struct LabFormat: Identifiable, Hashable {
         for (i, format) in device.formats.enumerated() {
             let depths = format.supportedDepthDataFormats
             guard !depths.isEmpty else { continue }
-            let best = depths.max { rank($0) < rank($1) }!
+            let compatible = depths.enumerated().compactMap { j, d -> (Int, AVCaptureDevice.Format, Double)? in
+                guard let rate = CapturePolicy.pairedRate(rgb: ranges(format), depth: ranges(d), allowUnreportedDepthRanges: true) else { return nil }
+                return (j, d, rate)
+            }.sorted { a, b in
+                if abs(a.2 - 30) != abs(b.2 - 30) { return abs(a.2 - 30) < abs(b.2 - 30) }
+                if rank(a.1) != rank(b.1) { return rank(a.1) > rank(b.1) }
+                return a.0 < b.0
+            }
+            guard let selected = compatible.first else { continue }
+            let best = selected.1
             let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             let ddims = CMVideoFormatDescriptionGetDimensions(best.formatDescription)
-            let fps = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+            let fps = selected.2
             result.append(LabFormat(id: i, width: Int(dims.width), height: Int(dims.height), fps: fps,
                                     depthWidth: Int(ddims.width), depthHeight: Int(ddims.height),
                                     depthPixelFormat: fourCC(CMFormatDescriptionGetMediaSubType(best.formatDescription)),

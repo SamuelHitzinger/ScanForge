@@ -206,6 +206,8 @@ def st_ingest(ctx):
             old = json.loads(previous.read_text(encoding='utf-8'))
             if old.get('recording_sha256') != before:
                 raise ToolError('Recording files changed after ingest; the recording must remain immutable')
+            if old.get('derivation_version') != a.DERIVATION_VERSION:
+                raise ToolError('Capture calibration derivation changed. Use a new experiment/job destination; existing derived outputs remain immutable.')
         bundle = Bundle.load(root)
         cam, sp = a.build_camera(bundle)
         estimated = estimate_storage(bundle, cam, sp)
@@ -240,7 +242,10 @@ def st_ingest(ctx):
                 if target == 'working':
                     meta[path.name] = dict(orientation=1, width=cam['width'], height=cam['height'], group='hh',
                                           source=f"{root.relative_to(ctx.job_dir.resolve()).as_posix()}/video/seg_{f['seg']:04d}.mov#frame={f['seg_frame']}",
-                                          camera='hh PINHOLE', frame_id=id)
+                                          camera='hh PINHOLE', frame_id=id, color=f.get('color'),
+                                          wb_provenance=f.get('wb_provenance'), sample_exif=f.get('sample_exif'),
+                                          exposure_provenance=f.get('exposure_provenance'), iso_provenance=f.get('iso_provenance'),
+                                          decoded_color='ffmpeg bgr24 from encoded stream color tags; 8-bit working JPEG')
             if f['depth'] is not None:
                 d = a.adapt_depth(bundle, f, f['depth'], cam, coordinates, settings.hh_clock_bound_ms)
                 if d is not None:
@@ -267,7 +272,7 @@ def st_ingest(ctx):
         atomic_json(ctx.job_dir / 'hh/spaces.json', sp)
         atomic_json(ctx.job_dir / 'hh/frames.json', table)
         atomic_json(ctx.job_dir / 'image_meta.json', meta)
-        atomic_json(ctx.job_dir / 'hh/ingest.json', dict(version=1, recording_sha256=before,
+        atomic_json(ctx.job_dir / 'hh/ingest.json', dict(version=1, derivation_version=a.DERIVATION_VERSION, recording_sha256=before,
                     recording_root=root.relative_to(ctx.job_dir.resolve()).as_posix(),
                     committed_prefix_only=True, verification=verification, budget=budget,
                     estimated_decoded_bytes=estimated, decoded_bytes=sum(p.stat().st_size for p in published),

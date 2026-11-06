@@ -3,6 +3,7 @@ import AVFoundation
 import CoreImage
 import CoreMedia
 import CoreMotion
+import ImageIO
 import UIKit
 
 enum LabError: LocalizedError {
@@ -56,6 +57,8 @@ struct LabLive {
     var seedFrame: LabSeedFrame?
     /// Handheld feedback as of this frame (nil in the Lab).
     var feedback: HandheldFeedback.State?
+    var nearFocusMetres: Double?
+    var exposureWarning: String?
 }
 
 /// A deep copy of the exact RGB frame displayed by the preview, already accepted by the
@@ -80,6 +83,7 @@ class LabCaptureSource: NSObject {
     let queue = DispatchQueue(label: "scanforge.lab.capture", qos: .userInitiated)
     /// Set before `start()`.
     var profile: CaptureProfile = .lab
+    var exposurePolicy: CaptureExposurePolicy = .legacy
     /// Handheld live feedback; runs on `queue` for every frame before it is written (adds `roi`).
     var feedback: HandheldFeedback?
 
@@ -234,18 +238,18 @@ class LabCaptureSource: NSObject {
     }
 
     /// The CoreMotion sample nearest to `t`, if one is within 50 ms.
-    private func nearestMotion(_ t: Double) -> (q: [Double], g: [Double])? {
+    private func nearestMotion(_ t: Double) -> (t: Double, q: [Double], g: [Double])? {
         motionLock.lock()
         defer { motionLock.unlock() }
         guard let best = recentMotion.min(by: { abs($0.t - t) < abs($1.t - t) }), abs(best.t - t) <= 0.05 else { return nil }
-        return (best.q, best.g)
+        return best
     }
 
     // MARK: - Frames (on `queue`)
 
     func deliver(_ input: RGBDRecordingWriter.Frame) {
         var frame = input
-        let now = frame.rgbTime ?? frame.depthTime ?? ProcessInfo.processInfo.systemUptime
+        let now = frame.rgbTime ?? frame.depthTime ?? HostClock.now()
         if writer != nil, let recordingDeadline, now >= recordingDeadline {
             if !reachedDeadline { reachedDeadline = true; onTimeLimit?() }
             return
@@ -265,7 +269,10 @@ class LabCaptureSource: NSObject {
             if let m = nearestMotion(now) {
                 f.info["attitude"] = m.q
                 f.info["gravity"] = m.g
+                f.info["motion_sample_timestamp"] = m.t
+                f.info["motion_association_error_s"] = m.t - now
             }
+            f.info["writer_payload_bytes"] = writer.payloadBytes
             written = writer.append(f)
             let failure = writer.failure ?? (profile == .handheld ? writer.videoFailure : nil)
             if let failure, !reportedWriteFailure {
@@ -316,6 +323,8 @@ class LabCaptureSource: NSObject {
         live.thermal = thermal
         live.tracking = tracking
         live.feedback = feedback?.state
+        live.nearFocusMetres = frame.info["near_focus_guidance_m"] as? Double
+        live.exposureWarning = frame.info["exposure_warning"] as? String
         onLive?(live)
     }
 
@@ -502,6 +511,13 @@ class LabCaptureSource: NSObject {
         locks["lens_position"] = Double(device.lensPosition)
         locks["exposure_s"] = device.exposureDuration.seconds
         locks["iso"] = Double(device.iso)
+        locks["exposure_target_offset"] = device.exposureTargetOffset
+        let gains = device.deviceWhiteBalanceGains
+        locks["wb_gains"] = [gains.redGain, gains.greenGain, gains.blueGain]
+        locks["focus"] = device.focusMode == .locked
+        locks["exposure"] = device.exposureMode == .locked
+        locks["white_balance"] = device.whiteBalanceMode == .locked
+        locks["readback_provenance"] = "device_observed_after_lock_request; not sample EXIF"
         return locks
     }
 }
@@ -518,12 +534,22 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
     private var fps = 30.0
     /// What the handheld profile changed on the device (manifest `camera_setup`).
     private var cameraSetup: [String: Any] = [:]
+    private var callbackID = 0
+    private var lastDelivery: Double?
+    private var effectiveCeiling: Double?
+    private var focusRequestedAt: Double?
+    private var settleGeneration = UUID()
 
     override func start() {
         queue.async { [self] in
             do {
                 try configure()
                 session.startRunning()
+                if let device {
+                    try device.lockForConfiguration()
+                    defer { device.unlockForConfiguration() }
+                    try applyExposurePolicy(device, stage: "after_startRunning")
+                }
             } catch {
                 onError?(error.localizedDescription)
             }
@@ -542,6 +568,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
         queue.async { [self] in
+            settleGeneration = UUID()
             if session.isRunning { session.stopRunning() }
         }
     }
@@ -559,8 +586,13 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         guard let videoFormat = format.avFormat, let depthFormat = format.avDepthFormat else {
             throw LabError.configuration("no format selected")
         }
-        guard let duration = HandheldConfig.avFrameDuration(for: videoFormat), duration.seconds > 0 else {
+        guard let duration = format.avFrameDuration, duration.seconds > 0 else {
             throw LabError.configuration("the selected format has no supported frame rate")
+        }
+        let requestedCeiling = exposurePolicy.ceiling(minimum: videoFormat.minExposureDuration.seconds,
+                                                     maximum: videoFormat.maxExposureDuration.seconds)
+        if exposurePolicy.requestedSeconds != nil && requestedCeiling == nil {
+            throw LabError.configuration("The selected format has no usable exposure bounds for this policy")
         }
         self.device = device
         session.beginConfiguration()
@@ -588,6 +620,28 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
         if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
         if profile == .handheld { configureHandheld(device) }
+        // activeFormat and sessionPreset reset this property; apply the policy afterwards.
+        do { try applyExposurePolicy(device, stage: "after_format_preset") }
+        catch { device.unlockForConfiguration(); throw error }
+        cameraSetup["exposure_policy"] = exposurePolicy.rawValue
+        if let requested = exposurePolicy.requestedSeconds {
+            cameraSetup["requested_exposure_ceiling_s"] = requested
+            cameraSetup["exposure_ceiling_clamped"] = abs(device.activeMaxExposureDuration.seconds - requested) > 0.000001
+        }
+        cameraSetup["selected_rgb_format"] = LabFormat.describe(device.activeFormat, index: format.id)
+        cameraSetup["selected_depth_format"] = LabFormat.describe(depthFormat)
+        cameraSetup["selected_paired_fps"] = fps
+        cameraSetup["rate_selection_evidence"] = depthFormat.videoSupportedFrameRateRanges.isEmpty
+            ? "compatible_format_RGB_supported_rate; depth_ranges_unreported; system_derives_depth_rate_may_be_lower"
+            : "intersection_of_reported_RGB_and_depth_ranges; delivered_depth_cadence_measured_separately"
+        let depthMinimum = device.activeDepthDataMinFrameDuration.seconds
+        if depthMinimum.isFinite { cameraSetup["depth_min_duration_s_observed"] = depthMinimum }
+        cameraSetup["format_selection"] = format.width == 1920 && format.height == 1440 && abs(fps - 30) < 0.001
+            ? "target_1920x1440_30" : "fallback; target unavailable; compatible pair selected deterministically"
+        cameraSetup["synchronizer_main"] = "video"
+        cameraSetup["active_color_space"] = device.activeColorSpace.rawValue
+        cameraSetup["minimum_focus_distance_mm"] = device.minimumFocusDistance
+        writer?.setManifestValue("camera_setup", cameraSetup)
         device.unlockForConfiguration()
 
         for connection in [videoOut.connection(with: .video), depthOut.connection(with: .depthData)].compactMap({ $0 }) {
@@ -605,6 +659,29 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         let sync = AVCaptureDataOutputSynchronizer(dataOutputs: [videoOut, depthOut])
         sync.setDelegate(self, queue: queue)
         self.sync = sync
+    }
+
+    /// Called with the device configuration lock. Preserve exact framework CMTime bounds.
+    private func applyExposurePolicy(_ device: AVCaptureDevice, stage: String) throws {
+        let f = device.activeFormat
+        if let requested = exposurePolicy.requestedSeconds {
+            var duration = CMTime(seconds: requested, preferredTimescale: 1_000_000_000)
+            if CMTimeCompare(duration, f.minExposureDuration) <= 0 { duration = f.minExposureDuration }
+            if CMTimeCompare(duration, f.maxExposureDuration) >= 0 { duration = f.maxExposureDuration }
+            device.activeMaxExposureDuration = duration
+            effectiveCeiling = duration.seconds
+        }
+        let observed = device.activeMaxExposureDuration.seconds
+        var readbacks = cameraSetup["ae_ceiling_readbacks"] as? [[String: Any]] ?? []
+        var readback: [String: Any] = ["stage": stage, "host_time": HostClock.now()]
+        if observed.isFinite { readback["actual_s"] = observed; cameraSetup["actual_ae_ceiling_s"] = observed }
+        else { readback["state"] = "unavailable" }
+        readbacks.append(readback)
+        cameraSetup["ae_ceiling_readbacks"] = readbacks
+        writer?.setManifestValue("camera_setup", cameraSetup)
+        if let effectiveCeiling, (!observed.isFinite || observed > effectiveCeiling + 0.00001) {
+            throw LabError.configuration("The requested exposure ceiling did not survive device readback")
+        }
     }
 
     /// Plan §7 (device locked for configuration): the LiDAR depth camera's colour comes from the
@@ -629,6 +706,18 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             setup["video_hdr"] = "unsupported"
         }
         setup["auto_focus_range"] = device.isAutoFocusRangeRestrictionSupported ? "near" : "unsupported"
+        if device.isFocusModeSupported(.continuousAutoFocus) {
+            device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false
+            device.isFaceDrivenAutoFocusEnabled = false
+            device.focusMode = .continuousAutoFocus
+        }
+        if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = false
+            device.isFaceDrivenAutoExposureEnabled = false
+            device.exposureMode = .continuousAutoExposure
+        }
+        setup["face_driven_af_enabled"] = device.isFaceDrivenAutoFocusEnabled
+        setup["face_driven_ae_enabled"] = device.isFaceDrivenAutoExposureEnabled
         cameraSetup = setup
     }
 
@@ -659,6 +748,8 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
 
     override func focus(at point: CGPoint) {
         queue.async { [self] in
+            focusRequestedAt = HostClock.now()
+            settleGeneration = UUID()
             if let device { LabCaptureSource.applyFocus(device, at: point) }
         }
     }
@@ -669,40 +760,147 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                 return completion(["focus": false, "exposure": false, "white_balance": false,
                                    "error": "no camera"])
             }
-            completion(LabCaptureSource.applyLocks(device))
+            let generation = settleGeneration
+            // Segmentation can take time; the bounded observation window starts when
+            // preparation can actually observe AF/AE/WB, after seed selection completes.
+            let started = HostClock.now()
+            self.pollSettle(device, state: CapturePolicy.Settle(started: started), generation: generation, completion: completion)
+        }
+    }
+
+    private func pollSettle(_ device: AVCaptureDevice, state: CapturePolicy.Settle, generation: UUID,
+                            completion: @escaping ([String: Any]) -> Void) {
+        guard generation == settleGeneration else { return completion(["error": "settle cancelled"]) }
+        var state = state
+        switch state.observe(at: HostClock.now(), adjusting: device.isAdjustingFocus || device.isAdjustingExposure || device.isAdjustingWhiteBalance) {
+        case .waiting:
+            queue.asyncAfter(deadline: .now() + 0.05) { [self] in
+                pollSettle(device, state: state, generation: generation, completion: completion)
+            }
+        case .timedOut:
+            completion(["focus": false, "exposure": false, "white_balance": false,
+                        "settle_timeout": true, "error": "AF/AE/WB did not settle within 5 seconds"])
+        case .ready:
+            var locks = LabCaptureSource.applyLocks(device)
+            // Allow the mode request to reach the device, then verify an observed readback.
+            queue.asyncAfter(deadline: .now() + 0.1) { [self] in
+                guard generation == settleGeneration else { return completion(["error": "settle cancelled"]) }
+                let actualCeiling = device.activeMaxExposureDuration.seconds
+                let ceilingValid = effectiveCeiling.map { actualCeiling.isFinite && actualCeiling <= $0 + 0.00001 } ?? true
+                let verified = ceilingValid && CapturePolicy.lockVerified(focus: device.focusMode == .locked,
+                    exposure: device.exposureMode == .locked, whiteBalance: device.whiteBalanceMode == .locked,
+                    adjusting: device.isAdjustingFocus || device.isAdjustingExposure || device.isAdjustingWhiteBalance,
+                    duration: device.exposureDuration.seconds, ceiling: effectiveCeiling)
+                locks["verified"] = verified
+                locks["t_verified"] = HostClock.now()
+                if actualCeiling.isFinite { locks["ae_ceiling_s_observed"] = actualCeiling }
+                locks["exposure_s"] = device.exposureDuration.seconds
+                locks["iso"] = device.iso
+                locks["lens_position"] = device.lensPosition
+                let gains = device.deviceWhiteBalanceGains
+                locks["wb_gains"] = [gains.redGain, gains.greenGain, gains.blueGain]
+                if !verified { locks["error"] = "Camera lock readback or exposure ceiling verification failed" }
+                completion(locks)
+            }
         }
     }
 
     func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer,
                                 didOutput collection: AVCaptureSynchronizedDataCollection) {
-        var frame = RGBDRecordingWriter.Frame(info: [:])
+        let delivered = HostClock.now()
+        callbackID += 1
+        var frame = RGBDRecordingWriter.Frame(info: ["callback_id": callbackID, "host_delivery_time": delivered,
+            "rgb_sync_state": "nil_synchronized_data", "depth_sync_state": "nil_synchronized_data"])
+        if let lastDelivery { frame.info["delivery_gap_s"] = delivered - lastDelivery }
+        lastDelivery = delivered
         if let v = collection.synchronizedData(for: videoOut) as? AVCaptureSynchronizedSampleBufferData {
+            if v.timestamp.seconds.isFinite { frame.info["synchronized_rgb_timestamp"] = v.timestamp.seconds }
+            else { frame.info["synchronized_rgb_timestamp_state"] = "invalid_CMTime" }
+            frame.info["rgb_sync_state"] = "unavailable_image_buffer"
             if v.sampleBufferWasDropped {
                 droppedRGB += 1
+                frame.info["rgb_sync_state"] = "flagged_drop"
+                frame.info["rgb_drop_reason"] = v.droppedReason.rawValue
             } else if let pb = CMSampleBufferGetImageBuffer(v.sampleBuffer) {
+                frame.info["rgb_sync_state"] = "delivered"
                 frame.pixelBuffer = pb
-                frame.rgbTime = CMSampleBufferGetPresentationTimeStamp(v.sampleBuffer).seconds
+                let pts = CMSampleBufferGetPresentationTimeStamp(v.sampleBuffer).seconds
+                frame.rgbTime = pts.isFinite ? pts : nil
+                if !pts.isFinite {
+                    frame.info["rgb_sample_pts_state"] = "invalid_CMTime"
+                    frame.info["rgb_sync_state"] = "unusable_invalid_timestamp"
+                    frame.pixelBuffer = nil
+                }
+                frame.info["rgb_sample_pts"] = frame.rgbTime
+                let duration = CMSampleBufferGetDuration(v.sampleBuffer).seconds
+                if duration.isFinite { frame.info["rgb_sample_duration_s"] = duration }
+                var color: [String: Any] = ["pixel_format": LabFormat.fourCC(CVPixelBufferGetPixelFormatType(pb)),
+                    "range": CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ? "full" : "video_or_unknown"]
+                for (name, key) in [("primaries", kCVImageBufferColorPrimariesKey),
+                                    ("transfer", kCVImageBufferTransferFunctionKey), ("ycbcr_matrix", kCVImageBufferYCbCrMatrixKey)] {
+                    if let value = CVBufferCopyAttachment(pb, key, nil) as? String { color[name] = value }
+                }
+                frame.info["color"] = color
+                if let exif = CMGetAttachment(v.sampleBuffer, key: kCGImagePropertyExifDictionary, attachmentModeOut: nil) as? [String: Any],
+                   JSONSerialization.isValidJSONObject(exif) {
+                    frame.info["sample_exif"] = exif
+                    if let exposure = exif[kCGImagePropertyExifExposureTime as String] as? NSNumber,
+                       exposure.doubleValue.isFinite, exposure.doubleValue > 0 {
+                        frame.info["sample_exposure_s"] = exposure.doubleValue
+                    }
+                    if let ratings = exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber],
+                       let iso = ratings.first?.doubleValue, iso.isFinite, iso > 0 {
+                        frame.info["sample_iso"] = iso
+                    }
+                }
                 if let data = CMGetAttachment(v.sampleBuffer, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
                                               attachmentModeOut: nil) as? Data, data.count >= MemoryLayout<matrix_float3x3>.size {
                     let k = data.withUnsafeBytes { $0.loadUnaligned(as: matrix_float3x3.self) }
                     frame.info["K"] = Self.rowMajor(k)
                     frame.info["K_ref"] = [CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb)]
+                    frame.info["K_source"] = "kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix"
+                    frame.info["K_pixel_origin"] = "top_left_pixel_corner"
+                    frame.info["K_pixel_origin_provenance"] = "assumed_corner_for_coherence_with_AVCameraCalibrationData; attachment_API_origin_not_explicit; experimental_unvalidated"
                 }
             }
         }
         if let d = collection.synchronizedData(for: depthOut) as? AVCaptureSynchronizedDepthData {
+            if d.timestamp.seconds.isFinite { frame.info["depth_timestamp"] = d.timestamp.seconds }
+            else { frame.info["depth_timestamp_state"] = "invalid_CMTime" }
             if d.depthDataWasDropped {
                 droppedDepth += 1
-            } else {
+                frame.info["depth_sync_state"] = "flagged_drop"
+                frame.info["depth_drop_reason"] = d.droppedReason.rawValue
+            } else if d.timestamp.seconds.isFinite {
+                frame.info["depth_sync_state"] = "delivered"
                 handleDepth(d.depthData, time: d.timestamp.seconds, into: &frame)
-            }
+            } else { frame.info["depth_sync_state"] = "unusable_invalid_timestamp" }
         }
         if let device {
-            frame.info["exposure_s"] = device.exposureDuration.seconds
-            frame.info["iso"] = device.iso
+            frame.info["observed_exposure_s"] = device.exposureDuration.seconds
+            frame.info["observed_iso"] = device.iso
+            frame.info["exposure_s"] = frame.info["sample_exposure_s"] ?? device.exposureDuration.seconds
+            frame.info["iso"] = frame.info["sample_iso"] ?? Double(device.iso)
             frame.info["lens_position"] = device.lensPosition
+            frame.info["device_observation_host_time"] = HostClock.now()
+            frame.info["exposure_provenance"] = frame.info["sample_exposure_s"] != nil
+                ? "sample_EXIF.ExposureTime" : "device_observed_during_callback; not sample exposure metadata"
+            frame.info["iso_provenance"] = frame.info["sample_iso"] != nil ? "sample_EXIF.ISOSpeedRatings" : "device_observed_during_callback"
+            frame.info["exposure_target_offset"] = device.exposureTargetOffset
+            let gains = device.deviceWhiteBalanceGains
+            frame.info["wb_gains_observed"] = [gains.redGain, gains.greenGain, gains.blueGain]
+            frame.info["wb_provenance"] = "device_observed_during_callback; encoded RGB already white-balanced"
+            frame.info["system_pressure_level"] = device.systemPressureState.level.rawValue
+            frame.info["system_pressure_factors"] = device.systemPressureState.factors.rawValue
+            let minimum = device.minimumFocusDistance
+            frame.info["minimum_focus_distance_mm"] = minimum
+            frame.info["near_focus_guidance_m"] = minimum > 0 ? Double(minimum + 20) / 1000 : HandheldConfig.tooClose
+            frame.info["near_focus_guidance_source"] = minimum > 0 ? "runtime_minimum_plus_provisional_20mm" : "fallback_220mm_unknown_minimum"
+            if device.iso >= device.activeFormat.maxISO * 0.95 || device.exposureTargetOffset < -1 {
+                frame.info["exposure_warning"] = "Light may be insufficient: high ISO or underexposure. Add light or pause."
+            }
         }
-        guard frame.pixelBuffer != nil || frame.depth != nil else { return }
+        // Empty callbacks are diagnostic events, not silently relabelled as late drops.
         deliver(frame)
     }
 
@@ -714,6 +912,15 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         frame.depth = data
         frame.depthSize = (w, h)
         frame.depthTime = time
+        frame.info["depth_observation"] = ["source_pixel_format": sourceType, "stored_pixel_format": "fdep",
+            "conversion": source.depthDataType == kCVPixelFormatType_DepthFloat32 ? "identity_float32" : "AVDepthData.converting(toDepthDataType: DepthFloat32)",
+            "units": "m", "type": "z", "filtered": source.isDepthDataFiltered,
+            "accuracy": source.depthDataAccuracy == .absolute ? "absolute" : "relative",
+            "quality": source.depthDataQuality == .high ? "high" : "low"]
+        if let cal = source.cameraCalibrationData {
+            frame.info["depth_cal"] = Self.calibration(cal)
+            frame.info["depth_cal_state"] = "provided"
+        } else { frame.info["depth_cal_state"] = "unavailable" }
         if let writer, describeNext {
             describeNext = false
             let accuracy = source.depthDataAccuracy == .absolute ? "absolute" : "relative"
@@ -723,7 +930,9 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                 "accuracy": accuracy,
                 "filtered": source.isDepthDataFiltered,
                 "quality": source.depthDataQuality == .high ? "high" : "low",
-                "stored": "float32 z-depth metres, converted on device from the source format",
+                "stored": source.depthDataType == kCVPixelFormatType_DepthFloat32
+                    ? "float32 z-depth metres; original float32 values packed losslessly"
+                    : "float32 z-depth metres; AVDepthData conversion from source format",
             ])
             writer.setManifestValue("depth_format", Self.depthFormat(accuracy: accuracy, filtered: source.isDepthDataFiltered,
                                                                      confidence: false, width: w, height: h, fps: fps))
@@ -734,7 +943,14 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
 
     static func calibration(_ c: AVCameraCalibrationData) -> [String: Any] {
         var out: [String: Any] = [
-            "source": "AVCameraCalibrationData (first depth frame)",
+            "source": "AVCameraCalibrationData",
+            "version": 2,
+            "pixel_origin": "top_left_pixel_corner",
+            "pixel_origin_provenance": "documented_AVCameraCalibrationData.intrinsicMatrix_and_lensDistortionCenter; raw_values_preserved",
+            "registered_to_rgb": true,
+            "registered_relation": "same_optical_frame_separately_calibrated_grids; not_asserted_same_pixel_grid",
+            "depth_intrinsics": rowMajor(c.intrinsicMatrix),
+            "depth_intrinsics_reference": [c.intrinsicMatrixReferenceDimensions.width, c.intrinsicMatrixReferenceDimensions.height],
             "intrinsics": rowMajor(c.intrinsicMatrix),
             "intrinsics_reference": [c.intrinsicMatrixReferenceDimensions.width, c.intrinsicMatrixReferenceDimensions.height],
             "extrinsics_3x4": rowMajor(c.extrinsicMatrix),

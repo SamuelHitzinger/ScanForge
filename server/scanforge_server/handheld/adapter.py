@@ -24,7 +24,6 @@ import hashlib
 import json
 import subprocess
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -33,6 +32,7 @@ import numpy as np
 from ..config import settings
 from ..pipeline.tools import Cancelled, ToolError
 from .bundle import Bundle, R_CAM_FROM_DEVICE
+from .capture_calibration import CalibrationResolver, DERIVATION_VERSION, RadialLUT, extrinsics_metres, lens_spec, lut_from_spec, pair_depth, rgb_K, scaled_K
 
 
 def _json(path):
@@ -76,13 +76,6 @@ def gravity_in_camera(frame, camera_position):
     return np.asarray(R_CAM_FROM_DEVICE[camera_position], float) @ g
 
 
-def scaled_K(K, source_size, target_size):
-    """Exact centre-preserving resize: x' = (x + .5) * sx - .5."""
-    sx, sy = np.asarray(target_size, float) / source_size
-    A = np.array([[sx, 0, (sx-1)/2], [0, sy, (sy-1)/2], [0, 0, 1.]])
-    return A @ np.asarray(K, float).reshape(3, 3)
-
-
 def fit_size(size, side):
     s = min(1., side / max(size))
     return tuple(max(1, round(v*s)) for v in size)
@@ -93,87 +86,17 @@ def _project(points, H):
     return p[:, :2] / p[:, 2:3]
 
 
-@dataclass
-class RadialLUT:
-    """Apple relative radial magnification in calibration reference pixels.
-
-    lensDistortionLookupTable is RECTIFIED -> DISTORTED (inverse sampling for
-    rectification); inverseLensDistortionLookupTable is the opposite direction.
-    See Apple WWDC17/507 and AVCameraCalibrationData.h reference implementation.
-    Inverting our forward model numerically preserves a precise round trip even
-    when Apple's separately sampled inverse table is an approximation.
-    """
-    values: object
-    center: object
-    reference: object
-
-    def __post_init__(self):
-        self.values = np.asarray(self.values, float)
-        self.center = np.asarray(self.center, float)
-        self.reference = np.asarray(self.reference, float)
-        if self.values.ndim != 1 or len(self.values) < 2 or not np.isfinite(self.values).all():
-            raise ToolError('Invalid lens distortion lookup table')
-        self.radius = float(np.linalg.norm(np.maximum(self.center, self.reference-self.center)))
-        if self.radius <= 0 or not np.isfinite(self.radius):
-            raise ToolError('Invalid lens distortion reference dimensions')
-        # r*(1+lerp(LUT,r)) must be monotone, including between knots.
-        r = np.linspace(0, self.radius, len(self.values))
-        slope = np.diff(self.values) / np.diff(r)
-        if np.any(1+self.values[:-1]+r[:-1]*slope <= 0) or np.any(1+self.values[1:]+r[1:]*slope <= 0):
-            raise ToolError('Lens distortion LUT is not invertible')
-
-    def _radius_map(self, r):
-        return r * (1 + np.interp(r/self.radius, np.linspace(0, 1, len(self.values)), self.values))
-
-    def distort(self, points):
-        p = np.asarray(points, float).reshape(-1, 2)
-        d = p-self.center
-        r = np.linalg.norm(d, axis=1)
-        return self.center+d*(1+np.interp(r/self.radius, np.linspace(0, 1, len(self.values)), self.values))[:, None]
-
-    def rectify(self, points):
-        p = np.asarray(points, float).reshape(-1, 2)
-        d = p-self.center
-        target = np.linalg.norm(d, axis=1)
-        lo = np.zeros_like(target)
-        hi = np.maximum(self.radius, target / (1+self.values[-1]))
-        for _ in range(45):
-            mid = (lo+hi)/2
-            smaller = self._radius_map(mid) < target
-            lo = np.where(smaller, mid, lo)
-            hi = np.where(smaller, hi, mid)
-        ratio = np.divide((lo+hi)/2, target, out=np.ones_like(target), where=target > 0)
-        return self.center+d*ratio[:, None]
-
-
 def source_K(frame, calibration, size):
     raw = frame.get('K', calibration.get('intrinsics'))
     ref = frame.get('K_ref', calibration.get('intrinsics_reference'))
     if raw is None or ref is None:
         raise ToolError(f"Frame {frame['id']} has no calibrated RGB intrinsics")
-    K = scaled_K(raw, ref, size)
+    K = rgb_K(frame, calibration, size)
     if not np.isfinite(K).all() or K[0, 0] <= 0 or K[1, 1] <= 0 or not np.allclose(K[2], [0, 0, 1]):
         raise ToolError(f"Frame {frame['id']} has invalid RGB intrinsics")
     if abs(K[0, 1]) > 1e-8 or abs(K[1, 0]) > 1e-8:
         raise ToolError('Skewed calibration cannot be represented by a PINHOLE camera')
     return K
-
-
-def extrinsics_metres(matrix, units):
-    t = np.asarray(matrix, float)
-    if t.size == 12:
-        t = np.vstack((t.reshape(3, 4), [0, 0, 0, 1]))
-    else:
-        t = t.reshape(4, 4).copy()
-    if units not in ('m', 'mm'):
-        raise ToolError('Depth-to-RGB extrinsics need explicit m or mm units')
-    if units == 'mm':
-        t[:3, 3] *= .001
-    R = t[:3, :3]
-    if (not np.isfinite(t).all() or not np.allclose(t[3], [0, 0, 0, 1])
-            or not np.allclose(R.T @ R, np.eye(3), atol=1e-5) or np.linalg.det(R) < .999):
-        raise ToolError('Depth-to-RGB extrinsics must be a rigid transform')
-    return t
 
 
 def build_camera(bundle, cfg=settings):
@@ -191,21 +114,18 @@ def build_camera(bundle, cfg=settings):
     if not stable:
         stable = list(ks.values())
     common = scaled_K(np.median(stable, axis=0), size, working)
-    lut = cal.get('distortion_lut', cal.get('lensDistortionLookupTable'))
-    inverse = cal.get('inverse_distortion_lut', cal.get('inverseLensDistortionLookupTable'))
-    ref = cal.get('intrinsics_reference', list(size))
-    center = cal.get('distortion_center', cal.get('lensDistortionCenter'))
-    if lut is not None and not cal.get('rectified', False):
-        if center is None:
-            raise ToolError('Lens distortion LUT has no distortion center')
-        RadialLUT(lut, center, ref)
-        state = 'lut_rectified'
-    else:
-        state = 'already_rectified' if cal.get('rectified', False) else 'unavailable'
-    lens = dict(values=lut if state == 'lut_rectified' else None, inverse_values=inverse,
-                center=center, reference=list(ref), direction='rectified_to_distorted',
-                inverse_direction='distorted_to_rectified', inverse_used='numerical_inverse_of_forward',
-                domain='radius/max_radius in reference dimensions', state=state)
+    lens = lens_spec(cal, size)
+    state = lens['state']
+    resolver = CalibrationResolver(bundle)
+    frame_lenses = {}
+    for f in rows:
+        frame_cal, lens_source = resolver.rgb_calibration(f)
+        try:
+            frame_lenses[str(f['id'])] = dict(lens_spec(frame_cal, size), source=lens_source)
+        except (TypeError, ValueError, ToolError) as e:
+            raise ToolError(f"Unusable RGB observation {f['id']}: invalid associated depth calibration LUT: {e}") from e
+    states = {frame_lenses.get(str(f['id']), lens)['state'] for f in rows}
+    state = next(iter(states)) if len(states) == 1 else 'per_frame'
     df = bundle.depth_format or {}
     for chunk in bundle.manifest.get('depth_chunks', []):
         if df and (chunk['width'], chunk['height']) != (df['width'], df['height']):
@@ -236,19 +156,27 @@ def build_camera(bundle, cfg=settings):
         raise ToolError('Registered depth must declare an identity depth-to-RGB image transform')
     if not registered and (dk is None or dr is None):
         raise ToolError('Unregistered depth needs depth intrinsics and reference dimensions')
-    depth = dict(intrinsics=dk, reference=dr, registered_to_rgb=registered,
-                 relation='same_field_of_view_scaled_K' if registered else 'physical_extrinsics',
+    has_inline = any('depth_cal' in f for f in bundle.frames)
+    depth = dict(intrinsics=None if has_inline else dk, reference=None if has_inline else dr, registered_to_rgb=registered,
+                 relation=('same_optical_frame_calibrated_grids' if has_inline else 'same_field_of_view_scaled_K') if registered else 'physical_extrinsics',
                  verified=False, depth_to_rgb=T.ravel().tolist(), direction=direction, units='m',
+                 validation='structural_conventions_only; physical_registration_unvalidated',
                  source_units=units, kind='already_registered' if registered else 'physical')
     frame_cameras = {str(f['id']): dict(K=ks[str(f['id'])].ravel().tolist(),
-                    reference=list(size), source_K=f.get('K', cal.get('intrinsics')),
+                    reference=list(size), **({'lens': frame_lenses[str(f['id'])]} if str(f['id']) in frame_lenses else {}),
+                    source_K=f.get('K', cal.get('intrinsics')),
                     source_reference=f.get('K_ref', cal.get('intrinsics_reference')),
+                    K_source=f.get('K_source', 'frame_K' if 'K' in f else 'first_calibration_fallback'),
+                    K_pixel_origin=f.get('K_pixel_origin', 'top_left_pixel_centre') if 'K' in f else cal.get('pixel_origin', 'top_left_pixel_centre'),
+                    origin_provenance=f.get('K_pixel_origin_provenance', 'historical_untagged_integer_centre_assumption') if 'K' in f else cal.get('pixel_origin_provenance', 'historical_untagged_integer_centre_assumption'),
+                    grid_relation=resolver.grid_relation(f, size),
                     warp=(common @ np.linalg.inv(ks[str(f['id'])])).ravel().tolist()) for f in rows}
-    cam = dict(version=1, width=working[0], height=working[1], K=common.ravel().tolist(),
-               model='PINHOLE', rectified=state != 'unavailable', rectification_state=state,
+    cam = dict(version=1, derivation_version=DERIVATION_VERSION, width=working[0], height=working[1], K=common.ravel().tolist(),
+               model='PINHOLE', rectified='unavailable' not in states, rectification_state=state,
                camera_position=bundle.orientation['camera_position'],
                source=dict(rgb=dict(intrinsics=cal.get('intrinsics', rows[0].get('K')),
-                                    reference=cal.get('intrinsics_reference', rows[0].get('K_ref', list(size)))), depth=depth,
+                                    reference=cal.get('intrinsics_reference', rows[0].get('K_ref', list(size))),
+                                    summary_source='first_calibration_summary; authoritative_independent_RGB_K_and_origin_in_frames'), depth=depth,
                            lens= lens, physical_extrinsics_3x4=cal.get('extrinsics_3x4'),
                            physical_extrinsics_units='mm' if bundle.mode.startswith('avf') else None),
                common_camera_selection='median_K_after_focus_lock', frames=frame_cameras)
@@ -258,8 +186,8 @@ def build_camera(bundle, cfg=settings):
               native_norm='unmirrored: x=u*width-0.5; y=v*height-0.5',
               unavailable='outside any valid image/remap footprint',
               chain=[dict(source='native', target='unmirrored', forward='horizontal_flip_if_mirrored', inverse='same'),
-                     dict(source='unmirrored', target='rectified', forward='inverse_LUT' if state == 'lut_rectified' else 'identity',
-                          inverse='LUT' if state == 'lut_rectified' else 'identity', rectification_state=state),
+                     dict(source='unmirrored', target='rectified', forward='per_frame_inverse_LUT' if frame_lenses else ('inverse_LUT' if state == 'lut_rectified' else 'identity'),
+                          inverse='per_frame_LUT' if frame_lenses else ('LUT' if state == 'lut_rectified' else 'identity'), rectification_state=state),
                      dict(source='rectified', target='working', forward='frames[id].warp', inverse='matrix_inverse'),
                      dict(source='working', target='tracking', forward='pixel_centre_resize', inverse='pixel_centre_resize')],
               depth_registration=dict(chain=False, inverse='unavailable', correspondence='hh/depth/f_{id:06d}.npz:source_xy'))
@@ -273,27 +201,28 @@ class CoordinateSpaces:
     def __init__(self, data):
         self.data = data
         lens = data['lens']
-        self.lut = RadialLUT(lens['values'], lens['center'], lens['reference']) if lens['values'] is not None else None
+        self.lut = lut_from_spec(lens)
 
-    def _lens(self, p, inverse=False):
-        if self.lut is None:
+    def frame_lut(self, frame_id):
+        lens = self.data['frames'].get(str(frame_id), {}).get('lens')
+        if lens is None or lens.get('source') == 'first_calibration_fallback':
+            return self.lut
+        return lut_from_spec(lens)
+
+    def _lens(self, p, inverse=False, frame_id=None):
+        lut = self.lut if frame_id is None else self.frame_lut(frame_id)
+        if lut is None:
             return p.copy()
-        # The lens map does not depend on the frame: a dense grid (a review image maps ~590k
-        # pixels, 0.3 s of bisection) is the same for every frame of a recording, so the last
-        # few results are reused (exact: keyed by the input bytes and the lens).
+        # Reuse dense grids only when their input and complete per-frame lens agree.
         key = None
         if len(p) > 4096:
             key = (inverse, hashlib.blake2b(np.ascontiguousarray(p).tobytes(), digest_size=16).digest(),
-                   self.lut.values.tobytes(), self.lut.center.tobytes(), self.lut.reference.tobytes(),
-                   tuple(self.data['native']))
+                   lut.values.tobytes(), lut.center.tobytes(), lut.reference.tobytes(),
+                   tuple(self.data['native']), lut.pixel_origin)
             hit = _LENS_CACHE.get(key)
             if hit is not None:
                 return hit.copy()
-        size, ref = np.asarray(self.data['native']), np.asarray(self.lut.reference)
-        # Calibration coordinates share the pixel-centre resize convention.
-        p_ref = (p+.5)*ref/size-.5
-        q = self.lut.rectify(p_ref) if inverse else self.lut.distort(p_ref)
-        out = (q+.5)*size/ref-.5
+        out = lut.map_grid(p, np.asarray(self.data['native']), inverse=inverse)
         if key is not None:
             _LENS_CACHE[key] = out.copy()
             while len(_LENS_CACHE) > 4:
@@ -327,7 +256,7 @@ class CoordinateSpaces:
                 if self.data['mirrored']:
                     p[:, 0] = size[0]-1-p[:, 0]
             elif edge == 1:
-                p = self._lens(p, inverse=forward)
+                p = self._lens(p, inverse=forward, frame_id=frame_id)
             elif edge == 2:
                 p = _project(p, H if forward else np.linalg.inv(H))
             else:
@@ -342,7 +271,7 @@ class CoordinateSpaces:
                 rect = (rect+.5)*np.asarray(dims[3])/dims[4]-.5
             if end >= 3:
                 rect = _project(rect, np.linalg.inv(H))
-            valid &= self._inside(rect, size) & self._inside(self._lens(rect), size)
+            valid &= self._inside(rect, size) & self._inside(self._lens(rect, frame_id=frame_id), size)
         if target_norm:
             p = (p+.5)/size
         p[~valid] = np.nan
@@ -405,19 +334,6 @@ def decode_rgb(bundle, *, warnings=None, cancel=None):
             elif code or missing or index != int(seg.get('frames', index)):
                 err.seek(0)
                 raise ToolError(f"RGB decode failed for {seg['file']} ({index} frames): {err.read(2000).decode(errors='replace')}")
-
-
-def pair_depth(t, samples, interval):
-    if not samples:
-        return None
-    times = np.fromiter((s['t'] for s in samples), float)
-    j = int(np.searchsorted(times, t))
-    choices = [i for i in (j-1, j) if 0 <= i < len(samples)]
-    i = min(choices, key=lambda x: abs(times[x]-t))
-    dt = times[i]-t
-    if abs(dt) > interval/2+1e-9:
-        return None
-    return {**samples[i], 'dt_ms': float(dt*1000)}
 
 
 def depth_to_z(depth, K, kind='z', units='m'):
@@ -488,24 +404,31 @@ def adapt_depth(bundle, frame, pair, cam, coordinate_spaces, clock_bound_ms=2.):
         if conf is not None:
             conf = np.fliplr(conf)
     spec = cam['source']['depth']
-    # Source depth calibration belongs to the DEPTH sample, not its nearest RGB.
-    depth_frame = next(f for f in bundle.frames if f['id'] == pair['frame_id'])
+    resolver = getattr(bundle, '_capture_calibration_resolver', None)
+    if resolver is None:
+        resolver = bundle._capture_calibration_resolver = CalibrationResolver(bundle)
+    depth_frame = resolver.rows[pair['frame_id']]
+    resolved = resolver.depth(depth_frame, (w, h))
+    K = resolved['K']
     size = coordinate_spaces.data['native']
-    if spec['registered_to_rgb']:
-        K = scaled_K(source_K(depth_frame, bundle.calibration or {}, size), size, (w, h))
-        if spec['intrinsics'] is not None:
-            explicit = scaled_K(spec['intrinsics'], spec['reference'], (w, h))
-            if not np.allclose(explicit, K, atol=1e-4):
-                raise ToolError('Registered depth intrinsics disagree with the declared scaled RGB relation')
-    else:
-        K = scaled_K(spec['intrinsics'], spec['reference'], (w, h))
+    depth_cal = resolved['calibration']
+    if resolved['inline']:
+        spec = dict(spec, relation='registered_sample_calibration' if spec['registered_to_rgb'] else 'physical_extrinsics')
+        T = extrinsics_metres(depth_cal['depth_to_rgb'], depth_cal['depth_to_rgb_units'])
+        if spec['registered_to_rgb'] and not np.allclose(T, np.eye(4), atol=1e-8):
+            raise ToolError(f"Unusable depth observation {depth_frame['id']}: registered image transform must be identity")
+        spec['depth_to_rgb'] = T.ravel().tolist()
+    elif spec['registered_to_rgb'] and spec['intrinsics'] is not None:
+        explicit = scaled_K(spec['intrinsics'], spec['reference'], (w, h))
+        if not np.allclose(explicit, K, atol=1e-4):
+            raise ToolError('Registered depth intrinsics disagree with the declared scaled RGB relation')
     df = bundle.depth_format or {'type': 'z', 'units': 'm'}
     # Rectify native depth categorically. Convert range after rectification so
     # the radial ray length uses its rectilinear pixel, not its distorted pixel.
-    if coordinate_spaces.lut is not None:
-        p = (np.c_[xx.ravel(), yy.ravel()]+.5)*np.asarray(size)/(w, h)-.5
-        q = coordinate_spaces._lens(p)
-        q = (q+.5)*np.array([w, h])/size-.5
+    lens = lens_spec(depth_cal, size)
+    depth_lut = lut_from_spec(lens)
+    if depth_lut is not None:
+        q = depth_lut.map_grid(np.c_[xx.ravel(), yy.ravel()], (w, h))
         mx, my = q[:, 0].reshape(h, w).astype('float32'), q[:, 1].reshape(h, w).astype('float32')
         raw = cv2.remap(raw, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         source_xy = cv2.remap(source_xy.astype('float32'), mx, my, cv2.INTER_NEAREST,
@@ -519,10 +442,14 @@ def adapt_depth(bundle, frame, pair, cam, coordinate_spaces, clock_bound_ms=2.):
                   t_unc_ms=np.float64(abs(pair['dt_ms'])+max(0., frame.get('exposure_s', 0))*500+clock_bound_ms),
                   provenance=np.array(json.dumps(dict(chunk=pair['chunk'], chunk_frame=pair['chunk_frame'],
                     frame_id=pair['frame_id'], conversion=f"{df['type']}:{df['units']} -> z:m",
-                    registration=spec['relation'], rectification=cam['rectification_state'],
+                    registration=spec['relation'], rectification=lens['state'],
+                    depth_K_source=resolved['depth_K_source'], association=resolved['association'],
+                    derivation_version=DERIVATION_VERSION, K_depth=K.ravel().tolist(),
+                    K_depth_reference=[w, h], K_rgb_reference=list(size),
+                    K_rgb=cam['frames'][str(frame['id'])]['K'],
+                    grid_relation=cam['frames'][str(frame['id'])]['grid_relation'],
+                    depth_observation=depth_frame.get('depth_observation'),
                     resampling='nearest + minimum-z z-buffer', source_xy_space='stored_depth_pixels'))))
-    spec['verified'] = True
-    spec['verification'] = 'declared registration, identity extrinsic and scaled intrinsics checked' if spec['registered_to_rgb'] else 'rigid extrinsic and independent depth intrinsics checked'
     return result
 
 

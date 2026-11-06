@@ -44,10 +44,12 @@ enum HandheldConfig {
     static let scanSeconds = 60.0
     static let lostStopSeconds = 5.0
     /// Upper bound of one recording, for the storage check.
-    static var maxRecordingSeconds: Double { tapTimeout + 10 + Double(countdown) + uprightSeconds + scanSeconds }
+    static var maxRecordingSeconds: Double {
+        tapTimeout + CapturePolicy.preparationBudgetSeconds + Double(countdown) + uprightSeconds + scanSeconds + 5
+    }
     /// Stop (and keep the data) when free space falls below this while recording.
     static let minFreeWhileRecording: Int64 = 300_000_000
-    /// Distance advice (m): the main camera can't focus much closer than ~20 cm; 25–40 cm works.
+    /// Provisional fallback advice (m) when runtime minimumFocusDistance is unknown.
     static let tooClose = 0.22
     static let tooFar = 0.45
 
@@ -60,7 +62,10 @@ enum HandheldConfig {
     /// Colour format for the recording: 1920×1440 at 30 fps (the PC works at ≤1920 px), else the
     /// largest 4:3 format up to 1920 wide, else the largest at 30 fps. ARKit: the wide camera.
     static func pickFormat(_ formats: [LabFormat], arkit: Bool) -> LabFormat? {
-        var pool = formats.filter { $0.fps >= 30 }
+        var pool = arkit ? formats.filter { $0.fps >= 30 } : formats.filter { $0.avFrameDuration != nil }
+        if !arkit, let distance = pool.map({ abs($0.fps - 30) }).min() {
+            pool = pool.filter { abs(abs($0.fps - 30) - distance) < 1e-9 }
+        }
         if arkit {
             let wide = pool.filter { $0.arFormat?.captureDeviceType == .builtInWideAngleCamera }
             pool = wide
@@ -73,11 +78,16 @@ enum HandheldConfig {
             }
             if !fullRange.isEmpty { pool = fullRange }
         }
-        if let exact = pool.first(where: { $0.width == 1920 && $0.height == 1440 }) { return exact }
+        func preferred(_ candidates: [LabFormat]) -> LabFormat? {
+            let choices = candidates.map { CapturePolicy.FormatCandidate(index: $0.id, width: $0.width,
+                height: $0.height, binned: $0.avFormat?.isVideoBinned ?? false, rate: $0.fps) }
+            guard let index = CapturePolicy.preferredFormat(choices) else { return nil }
+            return candidates.first { $0.id == index }
+        }
+        if let exact = preferred(pool.filter { $0.width == 1920 && $0.height == 1440 }) { return exact }
         let fourThree = pool.filter { $0.width * 3 == $0.height * 4 && $0.width <= 1920 }
-        return fourThree.max { $0.width * $0.height < $1.width * $1.height }
-            ?? pool.max { $0.width * $0.height < $1.width * $1.height }
-            ?? (arkit ? nil : formats.first)
+        return preferred(fourThree) ?? preferred(pool)
+            ?? (arkit ? nil : preferred(formats))
     }
 
     /// Prefer 30 fps, but never manufacture a frame duration outside the selected format's
@@ -95,7 +105,7 @@ enum HandheldConfig {
 
     /// Frame rate shared by configuration, manifest, encoder and storage estimate.
     static func fps(for format: LabFormat, arkit: Bool) -> Double {
-        if !arkit, let av = format.avFormat, let duration = avFrameDuration(for: av), duration.seconds > 0 {
+        if !arkit, let duration = format.avFrameDuration, duration.seconds > 0 {
             return 1 / duration.seconds
         }
         return format.fps
@@ -160,7 +170,7 @@ enum HandheldFiles {
     /// Recovery (plan §7): a recording that was still "recording" when the app died is closed
     /// as interrupted at its last checkpoint; its open phase ends at the last frame on disk.
     /// Returns the (updated) manifest, nil if there is none.
-    static func recover(_ folder: URL) -> [String: Any]? {
+    static func recover(_ folder: URL, detail: String? = nil) -> [String: Any]? {
         guard var m = manifest(folder) else { return nil }
         guard m["status"] as? String == "recording" else { return m }
         // Legacy Lab readers do not apply a metadata-prefix limit while parsing JSONL.
@@ -179,20 +189,22 @@ enum HandheldFiles {
         }
         m["status"] = "interrupted"
         m["stop_reason"] = "interrupted"
+        if let detail { m["failure_reason_detail"] = detail }
         let rows = committedFrames(folder, manifest: m)
         var stats = m["stats"] as? [String: Any] ?? [:]
         stats["frames"] = rows.count
         stats["rgb_frames"] = rows.filter { $0["seg"] != nil }.count
         stats["depth_frames"] = rows.filter { $0["chunk"] != nil }.count
-        let first = rows.first.flatMap { ($0["t_rgb"] ?? $0["t_depth"]) as? Double } ?? 0
-        let last = rows.last.flatMap { ($0["t_rgb"] ?? $0["t_depth"]) as? Double } ?? first
+        let times = rows.compactMap { ($0["t_rgb"] ?? $0["t_depth"]) as? Double }
+        let first = times.first ?? 0
+        let last = times.last ?? first
         stats["duration_s"] = max(0, last - first)
         m["stats"] = stats
         if let seed = m["seed"] as? [String: Any], let id = seed["frame_id"] as? Int,
            !rows.contains(where: { $0["id"] as? Int == id && $0["seg"] != nil }) {
             m.removeValue(forKey: "seed")
         }
-        if let t = rows.last.flatMap({ ($0["t_rgb"] ?? $0["t_depth"]) as? Double }),
+        if let t = times.last,
            let phases = m["phases"] as? [[String: Any]] {
             m["phases"] = phases.compactMap { phase -> [String: Any]? in
                 guard let start = phase["t0"] as? Double, start <= t else { return nil }
@@ -201,6 +213,17 @@ enum HandheldFiles {
                 return phase
             }
         }
+        return writeManifest(m, to: folder) ? m : nil
+    }
+
+    /// Publish failure against the last atomic committed prefix, without hashing torn tails.
+    static func recoverFailure(_ folder: URL, detail: String) -> [String: Any]? {
+        guard var m = recover(folder) else { return nil }
+        m["status"] = "failed"
+        m["stop_reason"] = "failed"
+        m["failure_reason_detail"] = detail
+        m["disk_error"] = detail
+        m["committed_prefix_only"] = true
         return writeManifest(m, to: folder) ? m : nil
     }
 
@@ -241,7 +264,7 @@ enum HandheldFiles {
                 for key in ["chunk", "chunk_frame", "t_depth"] { row.removeValue(forKey: key) }
                 row["depth_missing"] = true
             }
-            guard row["seg"] != nil || row["chunk"] != nil else { return nil }
+            guard row["seg"] != nil || row["chunk"] != nil || row["callback_id"] != nil else { return nil }
             return row
         }
     }

@@ -58,11 +58,15 @@ import re
 import shutil
 import zipfile
 import zlib
+
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+
+from ..pipeline.tools import ToolError
+from .capture_calibration import CalibrationResolver
 
 FORMAT = "scanforge-rgbd"
 VERSION = 1
@@ -319,8 +323,17 @@ class Bundle:
     _chunks: dict[int, dict] = field(default_factory=dict)
 
     @property
+    def recoverable_failure(self) -> bool:
+        """Only an explicitly checkpoint-recovered failure can be processed as partial."""
+        return (self.capture_mode == 'handheld' and self.manifest.get('status') == 'failed'
+                and self.manifest.get('committed_prefix_only') is True
+                and isinstance(self.manifest.get('failure_reason_detail'), str)
+                and bool(self.manifest['failure_reason_detail'].strip()))
+
+    @property
     def _partial(self) -> bool:
-        return self.capture_mode == "handheld" and self.manifest.get("status") in ("recording", "interrupted")
+        return self.capture_mode == "handheld" and (self.manifest.get("status") in ("recording", "interrupted")
+                                                    or self.recoverable_failure)
 
     def _metadata_limit(self, name: str) -> int | None:
         metadata = self.manifest.get("metadata", {})
@@ -367,7 +380,7 @@ class Bundle:
                         for name in fields:
                             f.pop(name, None)
                         f[flag] = True
-                if "seg" in f or "chunk" in f:
+                if "seg" in f or "chunk" in f or "callback_id" in f:
                     committed.append(f)
             b.frames = committed
         return b
@@ -563,18 +576,17 @@ class Bundle:
         return chunk[k] if 0 <= k < len(chunk) else None
 
     def depth_intrinsics(self, frame: dict, shape: tuple[int, int]) -> tuple[float, float, float, float] | None:
-        """(fx, fy, cx, cy) in depth-map pixels, scaled from the frame's RGB intrinsics (or the
-        calibration intrinsics) assuming depth covers the same field of view."""
+        """(fx, fy, cx, cy), resolved from this depth sample, timestamp-associated RGB,
+        or labelled first-calibration fallback. Invalid inline metadata is an error."""
         h, w = shape
-        if _valid_intrinsics(frame.get("K"), frame.get("K_ref")):
-            k, (rw, rh) = frame["K"], frame["K_ref"]
-        else:
-            cal = self.calibration or {}
-            if not _valid_intrinsics(cal.get("intrinsics"), cal.get("intrinsics_reference")):
-                return None
-            k, (rw, rh) = cal["intrinsics"], cal["intrinsics_reference"]
-        sx, sy = w / float(rw), h / float(rh)
-        return (k[0] * sx, k[4] * sy, (k[2] + 0.5) * sx - 0.5, (k[5] + 0.5) * sy - 0.5)
+        try:
+            resolved = CalibrationResolver(self).depth(frame, (w, h))
+        except ToolError:
+            if 'depth_cal' in frame:
+                raise  # New metadata must never silently fall back.
+            return None
+        K = resolved['K']
+        return float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2])
 
     # ------------------------------------------------------------------ checks
 
@@ -590,7 +602,11 @@ class Bundle:
         elif status == "interrupted":
             warnings.append(_W_INTERRUPTED)
         elif status == "failed":
-            errors.append(f"Recording failed on the phone: {m.get('disk_error') or 'unknown error'}")
+            detail = m.get('failure_reason_detail') or m.get('disk_error') or 'unknown error'
+            if self.recoverable_failure:
+                warnings.append(f"Recording stopped with a phone failure: {detail}. Only the verified committed checkpoint is usable.")
+            else:
+                errors.append(f"Recording failed on the phone: {detail}")
         if self.bad_frame_lines:
             warnings.append(f"{self.bad_frame_lines} unreadable frames.jsonl line(s) (torn write).")
         if self.invalid_frame_lines:
@@ -670,7 +686,7 @@ class Bundle:
             n = seg_frames.get(int(s["index"]), 0)
             if n != int(s.get("frames", n)):
                 warnings.append(f"Video segment {s['index']}: manifest {s.get('frames')} frames, frames.jsonl {n}.")
-        if m.get("video_error"):
+        if m.get("video_error") and not self.recoverable_failure:
             errors.append(f"Video writer error on the phone: {m['video_error']}")
 
         # checksums
@@ -681,10 +697,8 @@ class Bundle:
         dep_rows = self.depth_frames()
         t_rgb = np.array([f["t_rgb"] for f in rgb_rows], dtype=float)
         t_dep = np.array([f["t_depth"] for f in dep_rows], dtype=float)
-        # Ingest pairs every RGB frame with the depth sample NEAREST in time (adapter.pair_depth),
-        # not with the depth stored in the same frames.jsonl row: AVFoundation's synchronizer hands
-        # the phone each LiDAR map one frame after its colour frame, so same-row offsets are a
-        # constant frame interval that never reaches reconstruction. Report the actual pairing.
+        # Same callback row is not evidence of simultaneity. Report timestamp pairing and
+        # callback offsets separately; their physical timing still needs device validation.
         same_row = np.array([f["t_depth"] - f["t_rgb"] for f in self.frames if "t_depth" in f and "t_rgb" in f],
                             dtype=float)
         pair = _nearest_offsets(t_rgb, np.sort(t_dep))
@@ -709,14 +723,39 @@ class Bundle:
                 warnings.append(f"{g['count']} gap(s) in the {label} timestamps (longest {g['longest_s']:.2f} s).")
             if g["backwards"]:
                 warnings.append(f"{g['backwards']} {label} timestamp(s) repeat or go backwards.")
-        flags = {"rgb_dropped": sum(f.get("rgb_dropped") is True for f in self.frames),
-                 "depth_missing": sum(f.get("depth_missing") is True for f in self.frames)}
+        sensor_rows = [f for f in self.frames if 'seg' in f or 'chunk' in f]
+        flags = {"rgb_dropped": sum(f.get("rgb_dropped") is True for f in sensor_rows),
+                 "depth_missing": sum(f.get("depth_missing") is True for f in sensor_rows)}
+        def summary(values):
+            values = np.asarray(values, float)
+            return dict(count=len(values), median=float(np.median(values)) if len(values) else None,
+                        max_abs=float(np.max(np.abs(values))) if len(values) else None)
+        observability = {
+            "rgb_sample_minus_sync_s": summary([f['rgb_sample_pts']-f['synchronized_rgb_timestamp']
+                for f in self.frames if _num(f.get('rgb_sample_pts')) and _num(f.get('synchronized_rgb_timestamp'))]),
+            "host_delivery_minus_sample_pts_s": summary([f['host_delivery_time']-f['rgb_sample_pts']
+                for f in self.frames if _num(f.get('host_delivery_time')) and _num(f.get('rgb_sample_pts'))]),
+            "motion_association_error_s": summary([f['motion_association_error_s']
+                for f in self.frames if _num(f.get('motion_association_error_s'))]),
+            "metadata_only_callbacks": sum('callback_id' in f and 'seg' not in f and 'chunk' not in f for f in self.frames),
+            "depth_cal_samples": sum('depth_cal' in f and 'chunk' in f for f in self.frames),
+            "timing_interpretation": "reported clock differences; not physical exposure/depth simultaneity proof",
+        }
+        for stream in ('rgb', 'depth'):
+            field = f'{stream}_sync_state'
+            counts = {}
+            for f in self.frames:
+                state = f.get(field, 'not_recorded')
+                state = state if isinstance(state, str) else 'invalid_metadata'
+                counts[state] = counts.get(state, 0) + 1
+            observability[field] = counts
+        observability['encoder_rejected'] = sum(f.get('rgb_storage_state') == 'encoder_rejected' for f in self.frames)
         if flags["rgb_dropped"]:
-            warnings.append(f"{flags['rgb_dropped']} frame(s) have no video image (dropped on the phone).")
+            warnings.append(f"{flags['rgb_dropped']} callback row(s) have no stored video image; see sync/storage states when recorded.")
         if flags["depth_missing"]:
             n = len(self.frames)
             warnings.append(f"{flags['depth_missing']} of {n} frames ({flags['depth_missing'] / max(n, 1):.0%}) have no "
-                            "depth (the phone discarded late depth data); those frames are skipped.")
+                            "stored depth; absence alone does not establish a late drop. RGB may pair with depth from another callback by timestamp.")
         with_k = [f for f in self.frames if "K" in f or "K_ref" in f]
         if not with_k:
             warnings.append("No per-frame intrinsics recorded.")
@@ -751,6 +790,7 @@ class Bundle:
             "thermal_max": stats.get("thermal_max"),
             "duration_s": float(t_rgb[-1] - t_rgb[0]) if len(t_rgb) > 1 else stats.get("duration_s"),
             "timing": timing,
+            "capture_observability": observability,
             "gaps": gaps,
             "checksums": sums,
             "has_calibration": self._calibration_or_none() is not None,
@@ -948,7 +988,7 @@ class Bundle:
             errors += self._handheld_fields()[0]
         errors += r["errors"]
         warnings = [w for w in r["warnings"] if w not in (_W_UNFINISHED, _W_INTERRUPTED)]
-        if r["status"] in ("recording", "interrupted"):
+        if self._partial:
             why = f" ({self.stop_reason.replace('_', ' ')})" if self.stop_reason else ""
             warnings.insert(0, f"Partial recording{why}: only the data up to the phone's last checkpoint is used.")
         mismatched = set((r.get("checksums") or {}).get("mismatched", []))

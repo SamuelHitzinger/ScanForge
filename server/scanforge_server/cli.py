@@ -41,7 +41,22 @@ def main() -> None:
     saved.add_argument("--no-recolour", action="store_true", help="keep integrated RGB instead of visible-view reprojection")
     saved.add_argument("--max-eval", type=int, default=48)
     saved.add_argument("--threads", type=int, default=4, help="CPU thread limit; avoids oversubscribing small reconstruction kernels")
+    bench = sub.add_parser("benchmark-capture", help="read-only CPU capture/input diagnostics from original recording RGB-D")
+    bench.add_argument("source", type=Path, help="recording or job directory (no extraction or production re-ingest)")
+    bench.add_argument("--out", required=True, type=Path, help="new output directory outside the source; refuses overwrite")
+    bench.add_argument("--max-pairs", type=int, default=4)
+    bench.add_argument("--downsample-side", type=int, default=640)
+    bench.add_argument("--features", type=int, default=2000)
     args = ap.parse_args()
+
+    if args.cmd == "benchmark-capture":
+        import json
+        from .handheld.capture_benchmark import benchmark_capture
+        report = benchmark_capture(args.source, args.out, max_pairs=args.max_pairs,
+            downsample_side=args.downsample_side, feature_budget=args.features)
+        print(json.dumps(dict(output=str(args.out.resolve()), observations=len(report['observations']),
+                              registration_pairs=len(report['registration']), seconds=report['seconds']), indent=2))
+        return
 
     if args.cmd == "reconstruct-saved":
         import json

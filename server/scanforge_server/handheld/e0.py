@@ -12,8 +12,8 @@ Per recording (phone static, scene static, see the in-app test protocol):
   camera's entrance pupil isn't the phone's front face)
 - RGB sharpness (variance of the Laplacian, central third) if ffmpeg is available
 
-Lens distortion is ignored (only the central region is used). Depth intrinsics are the frame's
-RGB intrinsics scaled to the depth map, which assumes the depth map covers the same view.
+Legacy plane diagnostics retain their labelled central-region distortion approximation.
+New inline data uses bounded per-sample calibrated raw rays, including nonzero LUTs.
 """
 from __future__ import annotations
 
@@ -140,8 +140,39 @@ def analyse(bundle: Bundle, with_sharpness: bool = True, ffmpeg: str = "ffmpeg")
     })
     intr = bundle.depth_intrinsics(sel[0], (h, w))
     report["depth_intrinsics"] = list(intr) if intr else None
-    if intr:
-        pts = backproject(median_map, intr, central)
+    if any('depth_cal' in f for f in sel):
+        from .capture_calibration import CalibrationResolver, depth_rays
+        resolver = CalibrationResolver(bundle)
+        clouds = []
+        per_frame_limit = max(1, 30_000 // len(sel))
+        for f, raw in zip(sel, maps):
+            yy, xx = np.indices((h, w))
+            mask = np.zeros((h, w), bool)
+            mask[central] = True
+            yy, xx = np.where(mask & np.isfinite(raw) & (raw > 0))
+            if len(xx) > per_frame_limit:
+                take = np.linspace(0, len(xx)-1, per_frame_limit, dtype=int)
+                xx, yy = xx[take], yy[take]
+            resolved = resolver.depth(f, (w, h))
+            rays = depth_rays(np.c_[xx, yy], (w, h), resolved, mirrored=bundle.orientation['mirrored'])
+            z = raw[yy, xx].astype(float)
+            df = bundle.depth_format or {'type': 'z', 'units': 'm'}
+            if (df['type'], df['units']) == ('range', 'm'):
+                z /= np.linalg.norm(rays, axis=1)
+            elif (df['type'], df['units']) == ('disparity', '1/m'):
+                z = 1/z
+            elif (df['type'], df['units']) != ('z', 'm'):
+                raise ValueError('Unsupported calibrated E0 depth units')
+            clouds.append(rays*z[:, None])
+        pts = np.concatenate(clouds)
+        single_points = clouds[len(clouds)//2]
+        report['plane_input'] = 'per_sample_calibrated_original_rays; max_30000_points; static_scene_protocol_assumed'
+    else:
+        pts = backproject(median_map, intr, central) if intr else np.empty((0, 3))
+        single_points = backproject(maps[len(maps)//2], intr, central) if intr else np.empty((0, 3))
+        report['plane_input'] = 'legacy_median_map_single_K_distortion_ignored; historical_approximation'
+    report['temporal_noise_provenance'] = 'raw pixel-grid statistic; calibration changes and motion can confound it; not certified sensor noise'
+    if len(pts):
         fit = fit_plane(pts)
         if fit:
             nrm, d, inl = fit
@@ -156,8 +187,7 @@ def analyse(bundle: Bundle, with_sharpness: bool = True, ffmpeg: str = "ffmpeg")
                 "axis_distance_m": float(axis_dist) if axis_dist is not None else None,
             }
             # single-frame flatness (what one depth map looks like, before temporal averaging)
-            mid = maps[len(maps) // 2]
-            p1 = backproject(mid, intr, central)
+            p1 = single_points
             if len(p1):
                 r1 = p1 @ nrm + d
                 plane["single_frame_rms_mm"] = float(np.sqrt(np.mean(np.clip(r1, -0.05, 0.05) ** 2)) * 1000)

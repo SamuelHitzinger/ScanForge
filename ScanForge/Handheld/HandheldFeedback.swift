@@ -149,10 +149,10 @@ final class HandheldFeedback {
         state.inFrame = b.minX >= m && b.minY >= m && b.maxX <= 1 - m && b.maxY <= 1 - m
         lastSeen = t
         frame.info["roi"] = HandheldCoordinates.roi(roi)
-        measure(pb, box: roi, time: t, depth: frame.depth, depthSize: frame.depthSize)
+        measure(pb, box: roi, time: t, frame: &frame)
     }
 
-    private func measure(_ pb: CVPixelBuffer, box: CGRect, time t: Double, depth: Data?, depthSize: (Int, Int)?) {
+    private func measure(_ pb: CVPixelBuffer, box: CGRect, time t: Double, frame: inout RGBDRecordingWriter.Frame) {
         let aspect = Double(CVPixelBufferGetWidth(pb)) / Double(max(CVPixelBufferGetHeight(pb), 1))
         var tooFast = false
         let centre = CGPoint(x: box.midX, y: box.midY)
@@ -166,7 +166,18 @@ final class HandheldFeedback {
             if let flow = luma.flowCells, let previous = grid, t > previous.t {
                 let pxPerSecond = flow * Double(Limits.cell) / (t - previous.t)
                 tooFast = tooFast || pxPerSecond > Limits.maxFlowPxPerSecond
+                frame.info["roi_flow_px_per_s"] = pxPerSecond
+                if let exposure = frame.info["exposure_s"] as? Double {
+                    frame.info["roi_predicted_blur_px"] = pxPerSecond * exposure
+                    frame.info["roi_predicted_blur_provenance"] = "normal-flow proxy times exposure; advisory, not physical blur measurement"
+                    frame.info["roi_predicted_blur_exposure_provenance"] = frame.info["exposure_provenance"]
+                }
             }
+            frame.info["roi_sharpness_laplacian_variance"] = luma.sharpness
+            frame.info["roi_luma_mean_code"] = luma.mean
+            frame.info["roi_dark_fraction"] = luma.darkFraction
+            frame.info["roi_bright_fraction"] = luma.brightFraction
+            frame.info["roi_luma_provenance"] = "sampled encoded-range luma; clipping thresholds provisional; full-range 5/250, video-range 20/231"
             grid = Grid(values: luma.grid, width: luma.gridWidth, height: luma.gridHeight, t: t)
             // Recent best sharpness, forgotten over ~10 s so a plainer side doesn't read as blur.
             let decayed = best.map { $0.value * exp(-(t - $0.t) / 10) } ?? 0
@@ -176,8 +187,9 @@ final class HandheldFeedback {
         }
         state.tooFast = tooFast
         state.distance = nil
-        if let depth, let size = depthSize {
+        if let depth = frame.depth, let size = frame.depthSize {
             state.distance = Self.medianDepth(depth, width: size.0, height: size.1, box: box)
+            if let distance = state.distance { frame.info["roi_distance_m"] = distance }
         }
     }
 
@@ -252,6 +264,9 @@ final class HandheldFeedback {
 
     private struct Luma {
         var sharpness: Double
+        var mean: Double
+        var darkFraction: Double
+        var brightFraction: Double
         var grid: [Float]
         var gridWidth: Int
         var gridHeight: Int
@@ -275,6 +290,8 @@ final class HandheldFeedback {
 
         let step = max(1, Int((Double((x1 - x0) * (y1 - y0)) / 20_000).squareRoot()))
         var sum = 0.0, sumSq = 0.0, n = 0.0
+        var lumaSum = 0.0, dark = 0.0, bright = 0.0
+        let fullRange = CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         var yy = y0
         while yy < y1 {
             let r = yy * row
@@ -285,6 +302,10 @@ final class HandheldFeedback {
                 sum += v
                 sumSq += v * v
                 n += 1
+                let code = Int(y[r + xx])
+                lumaSum += Double(code)
+                if code <= (fullRange ? 5 : 20) { dark += 1 }
+                if code >= (fullRange ? 250 : 231) { bright += 1 }
                 xx += step
             }
             yy += step
@@ -327,7 +348,8 @@ final class HandheldFeedback {
             }
             if den > 0 { flow = num / den }
         }
-        return Luma(sharpness: sharpness, grid: values, gridWidth: gw, gridHeight: gh, flowCells: flow)
+        return Luma(sharpness: sharpness, mean: lumaSum / max(n, 1), darkFraction: dark / max(n, 1),
+                    brightFraction: bright / max(n, 1), grid: values, gridWidth: gw, gridHeight: gh, flowCells: flow)
     }
 
     /// Median valid depth (m) inside the box; depth is registered to the RGB image, so the

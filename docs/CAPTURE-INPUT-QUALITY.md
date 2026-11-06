@@ -1,0 +1,275 @@
+# Rear RGB-D capture input checkpoint
+
+This change improves recording controls, metadata and calibrated decoding. Physical
+accuracy and the benefit of a shorter shutter remain **unvalidated on a phone**.
+Legacy exposure remains the production default. No saved reconstruction or capture
+has been rerun, replaced or used as independent ground truth.
+
+## Capture behavior
+
+- Rear AVFoundation wide + LiDAR remains the default. Fixed zoom, HDR/stabilization
+  off and unfiltered depth remain in the handheld path. Front TrueDepth and ARKit
+  remain separate experimental paths.
+- Runtime inventory records every supported RGB/depth format pair, complete rate
+  ranges, binning, exposure/ISO limits, photo dimension limits, color spaces and
+  device/focus support. Selection targets 1920Ã—1440 at 30 fps, uses intersecting
+  RGB/depth rates when reported, prefers nonbinned at equal RGB dimensions and selects the largest
+  compatible depth format with deterministic ties. Fixed and fractional-rate
+  fallbacks are preserved. If depth ranges are unreported, a compatible format uses
+  a supported RGB rate and Apple's video-derived depth scheduler; the unknown depth
+  cadence is labelled and measured separately, not claimed equal to RGB. Requested
+  and selected settings are recorded.
+- `legacy`, `cap8` and `cap4` exposure choices are available for rear AVFoundation.
+  Caps apply after format/preset selection and are clamped to format bounds, with
+  requested and actual ceilings logged. Exact framework CMTime bounds are retained;
+  the cap is reapplied/read after session start and read again at lock. They are AE ceilings, not promises that
+  every sample uses that exposure. High ISO/negative exposure offset warns; the
+  selected cap is never silently relaxed to brighten a recording.
+- Rear preparation requires at least 2 seconds and 300 ms continuously without
+  AF/AE/WB adjustment, with a 5 second limit. Focus/exposure/WB modes and values are
+  read back after locking; unsuccessful settling or verification stays in recorded
+  preparation with a retry button. The observation window starts after seed work;
+  preparation is bounded to 30 seconds/three attempts, with attempt history. Storage
+  and recording deadlines reserve that budget plus a full 60-second scan. The tapped
+  seed is retained; retry success clears the active preparation error.
+- In-hand and stationary-object choices share the AVFoundation path. Group identity
+  is the project UUID; each recording has a fresh pass UUID. A stationary-object flip
+  requires another recording/pass. Grouping never establishes a common pose gauge.
+
+## Additive recording metadata
+
+The format remains `scanforge-rgbd` v1; `capture_policy.version` is 2.
+`calibration.json` stays first-write-only. Existing payload hashes, metadata byte
+prefixes and atomic checkpoints remain authoritative.
+
+`frames.jsonl` adds `rgb_sample_pts`, `synchronized_rgb_timestamp`,
+`rgb_sample_duration_s` when valid, `depth_timestamp` (including flagged depth
+drops), `callback_id` and `host_delivery_time`. Sync states distinguish a nil
+synchronized-data entry from a flagged drop. Encoder rejection is a separate storage
+state. A callback with neither payload remains a metadata event; absence alone
+does not establish a late drop. These are reported clocks, not physical timing proof.
+
+Each delivered AVFoundation depth sample carries inline `depth_cal` version 2:
+raw AVCameraCalibrationData K/reference dimensions and distortion center are retained
+in Apple's documented top-left pixel-corner coordinates, alongside raw LUTs and
+separately labelled physical extrinsics. At the boundary, corner-origin K becomes
+`T(-0.5,-0.5) * diag(sx,sy,1) * Kraw` in integer pixel-centre coordinates. LUTs are
+evaluated in the original corner domain, retaining Apple's raw center and radius.
+
+The RGB CoreMedia attachment retains raw K, its own origin tag and provenance.
+Its corner-origin treatment is an **experimental assumption** for coherence with
+associated depth calibration: the attachment API does not explicitly document that
+origin. AVCameraCalibrationData documentation is not cited as proof for RGB/ARKit
+attachments. Untagged historical data keeps its previous integer-centre assumption,
+now labelled. Version 1 inline calibration remains backwards-readable. `depth_observation` records quality, accuracy, filtering and actual
+conversion provenance. Float32 source values remain losslessly packed Float32.
+Apple's quality/absolute flags do not certify physical accuracy; delivered depth
+is not described as independent raw LiDAR returns.
+
+Callback-observed exposure, ISO, focus, white balance and their observation time
+are explicitly labelled as device readbacks. `sample_exif` is recorded only when
+supplied, and sample exposure/ISO are preferred when valid. Motion association records its sample timestamp and signed time error.
+Color primaries/transfer/matrix/range are retained in frame metadata and encoded
+stream tags where a complete supported tag triple is supplied; partial tags are
+retained as metadata without constructing invalid encoder settings. Derived image metadata retains their source and WB provenance.
+
+ROI measurements include existing flow/sharpness/distance plus sampled luma and
+dark/bright fractions. Predicted blur is a normal-flow proxy times sample/observed shutter,
+not measured physical blur. These remain advisory and create no rejection mask.
+Near-focus advice uses runtime minimum focus distance plus a provisional 20 mm;
+unknown minimum distance uses a labelled 220 mm fallback. Pressure, thermal state,
+delivery gaps and recording payload backlog are recorded.
+
+## Storage and recovery
+
+The 64 MiB recording payload budget includes pending depth/confidence/JSONL/motion
+and queued IO payloads. A chunk retains its reservation when queued; release occurs
+after its IO block exits. Complete frame admission reserves JSONL and depth **before
+RGB encoding**, so racing motion cannot consume the frame's metadata allowance.
+AVAssetWriter owns its encoder buffers; the budget is not a total process
+memory limit. Compression scratch, preview and analysis allocations are separate.
+
+Exhaustion stops with failed status and a reason detail, retaining the last atomic
+checkpoint. Failure recovery uses `committed_prefix_only: true`; new readers honor
+that prefix even for failed status. The server accepts only explicitly recovered
+failed prefixes with a reason, emits a failure warning, and still requires all normal
+checksums, usable RGB/depth, seed and calibration checks. Ordinary failed recordings
+and damaged committed prefixes remain blocked. First calibration hashes are never rewritten.
+No queued depth observations are silently shed to continue scanning.
+
+## Server boundary
+
+`handheld/capture_calibration.py` owns optical calibration and association.
+`handheld/calibration.py` continues to own the unchanged E3 measured sensor-bias
+table APIs; these concepts are separate.
+
+Timestamp pairing and its existing half-depth-interval tolerance are preserved.
+Depth K resolves from the depth sample first, then timestamp-associated RGB K with
+legacy calibration, then a labelled first-calibration fallback. Callback-row RGB K
+is no longer used to infer timing. Independent RGB/depth K are stored in derivation
+provenance. Registered depth uses an identity image extrinsic, never the physical
+LiDAR-to-wide translation again. New inline depth K is not subjected to the legacy
+assertion that it equals scaled RGB K. "Registered" here means a common optical frame,
+not an assertion of identical pixel grids. Each grid uses its own K and lens model.
+`H = Krgb * inv(Kd)` is logged only for rectified pinhole grids at a common reference;
+it is not a homography between distorted raw images or proof of physical registration.
+Disagreement above a provisional one-native-pixel advisory is telemetry, not a rejection.
+Camera metadata describes structural checks; adaptation no longer mutates it to
+claim globally verified registration.
+
+Per-frame LUTs reach RGB remapping, depth remapping, coordinate conversion and mask
+prompt coordinates. The legacy depth-intrinsics helper uses the same resolver.
+Invalid inline calibration fails explicitly with the unusable observation ID;
+the whole derivation aborts rather than silently falling back or publishing a partly
+calibrated result. E0 uses up to 30,000 per-sample calibrated original-ray points for
+inline recordings, including varying K/nonzero LUTs. Untagged E0 keeps its labelled
+historical median-map approximation. Plane residuals remain static-protocol
+consistency statistics, not absolute accuracy or certified sensor noise.
+
+Derivations are labelled `capture-calibration-v3-origin-aware`. Ingest refuses to overwrite a
+previous derivation version; use a new experiment/job destination. Existing common
+camera/BundleSDF raster interfaces and historical rejection logic remain intact.
+No tracking-only poses are promoted to refined poses.
+
+## Validation and next measurements
+
+The Python synthetic checks cover callback offsets/gaps, distinct K, varying LUTs
+through mask coordinates, units/pixel centres, no doubled physical extrinsic,
+invalid metadata and metadata-only/failed-prefix recovery. The affected regression
+suites include scale/E3 experiments and masks.
+
+Pure Swift tests are in `Tests/CapturePolicyTests` (`swift test`), also exposed as
+an iOS unit-test target. Hosted `RecordingWriterTests` are written to exercise real writer
+checkpoint recovery, pending plus queued payload exhaustion and a motion failure
+after RGB acceptance before JSONL publication. HEVC-dependent coverage explicitly
+skips when the runtime cannot encode it. These tests require execution on a Swift/
+Xcode host; adding them does not establish iOS compilation or device behavior.
+The workflow now includes a simulator `xcodebuild test` step and both test targets.
+It has not been triggered here. The cumulative-budget tests use motion payloads
+that fit an empty budget and only fail with retained queued/pending/frame bytes.
+
+Before release: macOS/Xcode app build, pure-policy tests, hosted writer tests and a
+real rear-LiDAR smoke test. No build has been pushed or triggered externally here.
+Then alternate legacy/8 ms/4 ms policy order on the same object/light/distance bands,
+with guided still and moving portions. Repeat the two finalists three times, test
+both workflows and a depth-main synchronizer arm. Compare sharpness, clipping/noise,
+valid ROI depth, gaps and refined-pose coverage with the same backend/config.
+Promotion requires repeatable image/registration benefit, no median refined-view
+coverage reduction and at most five percentage points of valid ROI depth loss.
+There is no automatic default promotion.
+
+The offline benchmark described below is implemented. Hardware-only high-resolution
+video/photo/ARKit arms remain future work. Photo poses must be
+registered independently; gaps over 0.2 s require explicit segmentation. Future
+physical bias/repeatability checks need measured references with uncertainty;
+plane-fit residuals alone cannot certify absolute accuracy or isolate pose error.
+
+## Offline command
+
+From `server/`, using the server virtual environment:
+
+```powershell
+& C:/Users/samue/ScanForgeServer/venv/Scripts/python.exe -B -m scanforge_server.cli benchmark-capture `
+  C:/Users/samue/ScanForgeServer/data/jobs/20261102-001924-a12e1a `
+  --out C:/Users/samue/ScanForgeServer/data/capture_benchmarks/choose-a-new-name `
+  --max-pairs 4 --downsample-side 640 --features 2000
+```
+
+The source may be an extracted recording directory or a job with exactly one
+recording. Existing output directories and outputs inside the source are refused.
+The command does not extract archives into jobs, ingest, invoke GPU models, run
+tracking/fusion or access existing derived images as input.
+
+It hashes the recording before and after, verifies committed checksums/prefixes,
+and streams original video segments through the existing decoder. Up to 12 sampled
+adjacent pairs are allowed (four by default). Gaps over 0.2 seconds and non-positive
+timestamp gaps are explicit segment boundaries and are not registered. Selected native images are
+exported losslessly to `native/*.png` with source and decoded-pixel hashes. They
+retain native distortion/mirroring. `camera.json` and `spaces.json` provide their
+per-observation calibrated coordinate access.
+
+The native feature arm reads the full decoded image, including widths beyond
+1920 pixels. The comparison arm area-downsamples the same original observations.
+SIFT feature coordinates from both arms pass through the same per-frame calibration
+before epipolar RANSAC, with the same feature budget and thresholds expressed in
+common native pixels. Match/inlier counts and residuals are diagnostics; backgrounds,
+hands, texture and degenerate motion can influence them. They are not registered
+camera poses and do not independently establish a resolution benefit.
+
+The native-ray diagnostic unprojects original depth pixels with their resolved K
+and LUT, then compares retained raster samples with those original rays. It reports
+lateral/axial coordinate approximation, valid depth and calibrated ROI coverage when
+a registered RGB ROI is available. It neither restores historical reconstruction
+rejections nor estimates physical sensor error. `report.json` includes runtime/code/
+input/output hashes, derivation versions, timing/drop/calibration/quality summaries,
+pair boundaries, warnings and limitations. New tests check source immutability,
+overwrite/nested-output refusal, actual timestamp/inline calibration, full-resolution
+feature access and gap handling. Identical resolution arms are labelled as such.
+Identity z-depth axial differences are labelled algebraically zero, not independent
+measurement. If processing fails after output creation, a failed/incomplete report
+is written when the filesystem permits; the new directory is retained for diagnosis.
+
+## Checkpoint results and review
+
+Checkpoint validation on Windows (2026-11-06), after the review fixes: full server
+regression **1,284 passed, 28 skipped** (206.65 s). This includes the new origin/LUT
+common-ray tests, end-to-end ingestion of recovered failure prefixes, corrupt-prefix
+refusal, benchmark partial-failure reporting and resolution-arm labels. `git diff
+--check` and YAML parsing passed. Swift/Xcode tests were **not run**: `swift` is absent
+on this machine. Both hosted and pure-policy tests are wired into the future macOS
+workflow, which has not been triggered. All five protected reconstruction files
+match their saved baseline hashes; the E3 `calibration.py` matches HEAD exactly.
+
+The refreshed saved-duck command produced eight original 1920×1440 RGB observations
+and four adjacent-pair diagnostics in 17.51 s. Its recording hashes matched before
+and after; source verification had no errors, and code/output artifact hashes were
+verified. The immutable result is
+`C:/Users/samue/ScanForgeServer/data/capture_benchmarks/duck-input-origin-v3-852f69e8-8fec-4a26-bbc7-67a982135534/report.json`.
+Earlier benchmark directories remain intact. The duck recording has **zero inline
+calibration samples**: it exercises legacy decoding, not the new Apple-origin path.
+Native feature support is sparse in these observations; fitted epipolar residuals
+and nearest-raster differences establish neither a resolution benefit nor physical
+accuracy. No exposure policy was promoted.
+
+Opus 5.5 HIGH completed one read-only review. Its concrete storage, encoder, test,
+clock, preparation, AE, provenance and benchmark findings were addressed locally.
+The forced-K-equality recommendation was not adopted, with supervisor agreement:
+same optical frame does not assert an identical pixel grid. The source-origin
+finding led to the explicit boundary above, rather than an undocumented half-pixel
+shift. Invalid inline metadata still aborts the whole derivation, now stated
+explicitly. E0 now uses calibrated per-sample rays for new data rather than disabling
+all nonzero-LUT recordings. No duplicate review was launched. The corrected changes
+were verified by the Python suite; they have not received another independent review.
+
+Remaining release evidence: macOS app/test compilation and simulator writer tests,
+real-device capture/settling/backpressure smoke tests, actual format/cadence/color
+readbacks, RGB attachment-origin validation, controlled shutter/noise comparisons,
+high-resolution hardware arms and physical reference measurements. No phone/Mac is
+connected, and no production ingest, GPU run, push, PR or external build was performed.
+
+## Changed-file inventory
+
+- Capture policy/inventory/source/writer: `ScanForge/Lab/CapturePolicy.swift`,
+  `LabCapabilities.swift`, `LabCaptureSource.swift`, `RGBDRecordingWriter.swift`.
+- Workflow/preparation/feedback/recovery: `ScanForge/Handheld/HandheldCaptureModel.swift`,
+  `HandheldCaptureView.swift`, `HandheldFeedback.swift`, `HandheldRecording.swift`.
+- Tests/build wiring: `Package.swift`, `Tests/CapturePolicyTests`,
+  `Tests/RecordingWriterTests`, `project.yml`, `.github/workflows/build.yml`, `.gitignore`.
+- Server: `server/scanforge_server/handheld/capture_calibration.py`,
+  `capture_benchmark.py`, `adapter.py`, `bundle.py`, `ingest.py`, `e0.py`, plus
+  `server/scanforge_server/cli.py` and the two new capture test modules.
+- Documentation: this file. The pre-existing reconstruction changes are excluded.
+
+## Primary API references
+
+- [Apple: calibration K origin](https://developer.apple.com/documentation/avfoundation/avcameracalibrationdata/intrinsicmatrix)
+- [Apple: distortion center origin](https://developer.apple.com/documentation/avfoundation/avcameracalibrationdata/lensdistortioncenter)
+- [Apple: depth cadence follows video](https://developer.apple.com/documentation/avfoundation/avcapturedevice/activedepthdataformat)
+- [Apple: LiDAR capture](https://developer.apple.com/documentation/avfoundation/capturing-depth-using-the-lidar-camera)
+- [Apple: AE ceiling and reset semantics](https://developer.apple.com/documentation/avfoundation/avcapturedevice/activemaxexposureduration)
+- [Apple: photo dimension inventory](https://developer.apple.com/documentation/avfoundation/avcapturedevice/format/supportedmaxphotodimensions)
+- [Apple: face-driven AF](https://developer.apple.com/documentation/avfoundation/avcapturedevice/isfacedrivenautofocusenabled)
+- [Apple: face-driven AE](https://developer.apple.com/documentation/avfoundation/avcapturedevice/isfacedrivenautoexposureenabled)
+- [Apple: pixel buffer color attachments](https://developer.apple.com/documentation/corevideo/cvbuffercopyattachment(_:_:_:))
+- [OpenCV: SIFT](https://docs.opencv.org/4.x/da/df5/tutorial_py_sift_intro.html)
+- [OpenCV: epipolar geometry and calibration](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html)
