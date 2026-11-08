@@ -18,8 +18,16 @@ final class CalibratedDistanceTests: XCTestCase {
         ["K": [110.0,0,70, 0,108,45, 0,0,1], "K_ref": [128,96], "K_pixel_origin": "top_left_pixel_corner"]
     }
     private var depth: Data {
-        let values = (0..<48).flatMap { y in (0..<64).map { x in Float(0.2 + Double(x)*0.001 + Double(y)*0.01) } }
-        return values.withUnsafeBytes { Data($0) }
+        var values: [Float] = []
+        values.reserveCapacity(64 * 48)
+        for y in 0..<48 {
+            for x in 0..<64 {
+                let xMetres = Double(x) * 0.001
+                let yMetres = Double(y) * 0.01
+                values.append(Float(0.2 + xMetres + yMetres))
+            }
+        }
+        return values.withUnsafeBytes { raw in Data(bytes: raw.baseAddress!, count: raw.count) }
     }
     private func remember(_ association: inout CalibratedDistance, time: Double = 1, metadata: [String: Any]? = nil) {
         association.remember(time: time, duration: 1/30, fps: 30, box: [0.25,0.2,0.7,0.8], width: 128, height: 96, info: metadata ?? info)
