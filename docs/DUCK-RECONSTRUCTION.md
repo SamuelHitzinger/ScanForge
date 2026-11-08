@@ -96,6 +96,7 @@ evaluation. All candidates use the same gauge; there is no fitted alignment or s
 | Previous delivered/clipped mesh | 0.698 | 77.2% | 12.0% | 15.80 mm |
 | Observed-depth fusion | 0.748 | 92.3% | 20.2% | 4.44 mm |
 | Fusion + conservative background | 0.759 | 89.3% | 16.5% | 4.20 mm |
+| Fusion + background, 8 mm truncation | 0.760 | 90.9% | 17.7% | 3.94 mm |
 
 Depth inlier coverage (within 10 mm, including missing pixels as failures) was
 89.96% raw, 54.05% previously delivered, 86.91% plain fusion and 84.59% with
@@ -111,6 +112,55 @@ control, not an independent blind test.
 Final outputs: `reviewed/deliverable/model.glb` uses conservative background
 constraints; `reviewed_plain/deliverable/model.glb` preserves more coverage.
 Both directories include PLY, STL, exact evaluation reports and input/code hashes.
+
+A later truncation control keeps the same poses, saved depth rejections, masks,
+1 mm voxels and exact split. Plain fusion at 3/5/8/12 mm truncation gave depth MAE
+5.91/4.44/4.21/4.38 mm and visible coverage 90.4/92.3/93.2/94.0%; the broader bands
+also increased excess surface. Combining 8 mm truncation with the existing weak
+background votes retained IoU 0.760 and improved depth inlier coverage to 86.87%,
+versus 84.59% for 5 mm background fusion. Compared with plain 5 mm fusion, it gives
+lower excess and depth MAE while losing 1.44 percentage points of visible coverage.
+Compared with 5 mm background fusion, it restores 1.57 points of coverage while
+adding 1.26 points of excess. It remains a tradeoff, and the defaults are unchanged.
+
+The reversed-block control showed the same direction for background fusion:
+5 to 8 mm truncation changed IoU 0.7629 to 0.7631, coverage 90.10% to 91.20%,
+depth MAE 4.69 to 4.36 mm, and depth inlier coverage 84.75% to 86.72%; excess grew
+from 16.73% to 17.62%. These are further development controls, not blind tests.
+The scripts [truncation_sweep.py](../server/scripts/fast_tier/truncation_sweep.py)
+and [render_mesh_comparison.py](../server/scripts/fast_tier/render_mesh_comparison.py)
+save source/code/mesh hashes and use new output directories. The current sweep verifies
+baseline code, input-image hashes and evaluator settings before reporting a comparison.
+The initial plain 3/8/12 mm sweep predates the input-hash guard; independent review
+verified its saved source/image/code hashes against the baseline afterwards. Neutral
+geometry comparisons share one transform, camera centre and absolute camera scale;
+they still show residual surface noise and incomplete regions.
+
+`candidate_balanced8/` contains the separate 8 mm background reconstruction and
+all-view coloured exports, preserving both earlier final directories. Its evaluated
+candidate uses the original training split; the deliverable uses all 124 valid
+refined views and is not a heldout result.
+To reproduce it in a new output directory, use the command above with
+`--truncation-mm 8 --free-space --all-views`.
+Repeated extraction can reorder mesh vertices and change file hashes: this candidate
+and the 8 mm diagnostic have identical vertex sets and evaluation metrics, while each
+artifact's own saved hash is verified separately.
+
+A read-only [missing-support diagnostic](../server/scripts/fast_tier/missing_support_diagnostic.py)
+backprojects trustworthy heldout pixels with no mesh hit. Of 43,020 missing pixels,
+85.0% are within 5 mm of an accepted training-depth point. With accepted support
+given priority, 3.6% are near historical-only rejected depth, 7.2% near depth
+filtered for other safety reasons, and 4.2% have no eligible training-depth point
+within 5 mm. The accepted/rejected neighbourhoods overlap; the priority categories
+are disjoint. Historical-only points pass every other preparation rule; hand and
+unavailable samples never supply support. No depth is restored. These distances
+do not establish compatible ray visibility, normals, weight, or coherent surface
+support, and missing nearby points do not prove the surface was unobserved.
+A final extraction-threshold control lowered minimum TSDF weight from 1 to 0.5
+while keeping 8 mm background fusion unchanged. Coverage increased by less than
+0.01 percentage point in either split; depth MAE improved by 0.02 mm on the
+original split and 0.21 mm on the reverse split. It remains a diagnostic result;
+`candidate_balanced8/` and the defaults retain minimum weight 1.
 
 These numbers measure agreement with the saved automatic masks, estimated poses
 and device depth, **not physical ground truth**. Original pose refinement and the
@@ -157,6 +207,11 @@ Validation: the complete server suite passed **1,249 tests**, with **28 skipped*
 (380 seconds). Both final exports passed input/code/output hash checks, exact
 candidate/evaluator split equality, and GLB-metre versus STL-millimetre checks.
 The optional completion experiment also received a separate read-only review.
+For the later truncation iteration, **47 targeted tests passed** (4.94 seconds);
+the full suite was not repeated. The separate `balanced8_validation/report.json`
+records live source/image hashes, output/code hashes, exact split and all-view ID
+checks, high-resolution RGB resize checks, and GLB/PLY-metre versus Z-up STL-mm
+geometry checks. The balanced all-view command took 48.8 seconds on this machine.
 
 - [Open3D TSDF integration](https://www.open3d.org/docs/latest/tutorial/t_reconstruction_system/integration.html)
 - [BundleSDF upstream](https://github.com/NVlabs/BundleSDF), pinned by the existing route

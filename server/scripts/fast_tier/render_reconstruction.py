@@ -8,13 +8,13 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 
-def render(mesh, size=384, label=""):
+def render(mesh, size=384, label="", *, centre=None, radius=None, neutral_colour=None):
     import open3d as o3d
     vertices, faces = np.asarray(mesh.vertices), np.asarray(mesh.faces)
     if not len(faces):
         raise ValueError("Cannot render an empty mesh")
-    centre = mesh.bounds.mean(axis=0)
-    radius = float(np.max(mesh.extents)) * .65
+    centre = mesh.bounds.mean(axis=0) if centre is None else np.asarray(centre, float)
+    radius = float(np.max(mesh.extents)) * .65 if radius is None else float(radius)
     scene = o3d.t.geometry.RaycastingScene(nthreads=4)
     scene.add_triangles(o3d.core.Tensor(vertices.astype(np.float32)),
                         o3d.core.Tensor(faces.astype(np.uint32)))
@@ -34,7 +34,9 @@ def render(mesh, size=384, label=""):
         tid = result["primitive_ids"].numpy()[valid].astype(int)
         uv = result["primitive_uvs"].numpy()[valid]
         weights = np.c_[1 - uv.sum(axis=1), uv]
-        if mesh.visual.kind == "texture":
+        if neutral_colour is not None:
+            colour = np.broadcast_to(np.asarray(neutral_colour, float), (len(tid), 3))
+        elif mesh.visual.kind == "texture":
             tex_uv = (np.asarray(mesh.visual.uv)[faces[tid]] * weights[..., None]).sum(axis=1)
             image = np.asarray(mesh.visual.material.image.convert("RGB"))
             u = np.clip(np.rint(tex_uv[:, 0] * (image.shape[1] - 1)).astype(int), 0, image.shape[1] - 1)
