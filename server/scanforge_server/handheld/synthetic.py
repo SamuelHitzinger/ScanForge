@@ -1178,12 +1178,6 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
             "roll": roll, "occluder": occluder, "extra": extra}
 
 
-def _box_mesh(half) -> tuple[np.ndarray, np.ndarray]:
-    import trimesh
-    m = trimesh.creation.box(extents=2 * np.asarray(half))
-    return np.asarray(m.vertices), np.asarray(m.faces)
-
-
 def _target_mesh(spec: SceneSpec) -> tuple[np.ndarray, np.ndarray]:
     """Exterior of the body + tab union; internal overlap faces are not ground truth."""
     import trimesh

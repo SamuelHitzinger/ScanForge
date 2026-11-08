@@ -159,7 +159,7 @@ struct HandheldInfo: Codable, Hashable {
     /// One sentence on why the recording stopped (nil for a normal stop).
     static func stopText(_ reason: String?) -> String? {
         switch reason {
-        case "target_lost": return "Stopped: the object was out of view for 5 s."
+        case "target_lost": return "Stopped: target tracking was lost for 5 s."
         case "thermal": return "Stopped because the phone got hot. The data so far is kept."
         case "storage": return "Stopped: the iPhone is almost out of storage. The data so far is kept."
         case "time_limit": return "Stopped at the 60 s limit."

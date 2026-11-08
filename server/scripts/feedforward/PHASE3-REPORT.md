@@ -89,7 +89,7 @@ checkout. Python compilation of all assigned modules/scripts/tests also passed.
 `nvidia-smi` measured RTX 5080, **16,303 MiB**, compute capability **12.0**.
 The [upstream requirement](https://github.com/microsoft/TRELLIS.2) is at least
 24 GB. Result: **not run: needs >=24 GB VRAM**. No weights/dependencies were
-installed and no smaller/offloaded variant was evaluated. Log: `probe-trellis.json`.
+installed and no smaller/offloaded variant was evaluated. Log: `evidence/probe-trellis.json`.
 Even on a larger GPU, aligned partial-mesh completion needs a validated bridge;
 image-to-3D generation alone cannot satisfy the observed-face guard.
 
@@ -105,7 +105,7 @@ documented in [Open3D issue 7592](https://github.com/isl-org/Open3D/issues/7592)
 The image alone is pinned to Open3D 0.19; host Open3D 0.20 is unchanged.
 
 The probe tests imports, CUDA KNN, rasterizer forward/backward, and actual TSDF
-plane extraction. Final probe: `../refine/probe-final.json`.
+plane extraction. Final probe: `../refine/evidence/probe-final.json`.
 
 The complete API smoke used eight 96×96 analytic sphere views and 7,000 iterations.
 It completed in approximately **462 seconds** wall time under concurrent workloads,
@@ -143,7 +143,7 @@ Published PoseResult revision: **e5e709d7ce3e6d67**, under
 The full API smoke explicitly forced synthetic recovery instead of inventing a
 baseline failure, returned two frames, left selection absent, and created no
 calibrated export. Logs: `synthetic-e2e.log`, `smoke-mapanything-518.log`,
-`probe-mapanything-final.json`. Low-resolution random-input attempts were rejected
+`evidence/probe-mapanything-final.json`. Low-resolution random-input attempts were rejected
 by calibration consistency checks and remain recorded as failures.
 
 ### VGGT / MASt3R-SLAM
@@ -151,7 +151,7 @@ by calibration consistency checks and remain recorded as failures.
 Both actual isolated probes return **not evaluated — environment blocked** because
 their packages/checkpoints and native masked-input/trajectory bridges are not
 installed/validated in the image. No inference/accuracy result is claimed.
-Logs: `probe-vggt.json`, `probe-mast3r_slam.json`. Contract conversion and gating are
+Logs: `evidence/probe-vggt.json`, `evidence/probe-mast3r_slam.json`. Contract conversion and gating are
 fast-tested; native execution remains future work.
 
 ## Installed things and removal
@@ -171,8 +171,8 @@ Removal: `docker image rm scanforge-refine:sm120 scanforge-feedforward:sm120`.
 Older task-only build-image IDs are preserved in the build logs. Remove only those
 specific task images if reclaiming build cache; do not globally prune shared Docker
 resources. The PyTorch base and BundleSDF image pre-existed and are not task-owned.
-Complete final package inventories: `pip-freeze.txt`, `../refine/pip-freeze.txt`,
-`../refine/dpkg-packages.txt`.
+Complete final package inventories: `evidence/pip-freeze.txt`, `../refine/evidence/pip-freeze.txt`,
+`../refine/evidence/dpkg-packages.txt`.
 
 Task-owned disposable directories, removable by their exact absolute paths after
 inspection:

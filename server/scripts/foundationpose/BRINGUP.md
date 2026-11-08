@@ -27,9 +27,10 @@ The inherited base was `scanforge-bundlesdf:sm120`, inspected ID
 PyTorch reports 2.7.1+cu128 / CUDA 12.8. Inherited Warp 1.18.0 separately reports
 its own CUDA toolkit 13.4 and successfully ran its kernels on this GPU.
 
-`probe.json` includes the upstream revision, image ID, device, and exact SHA-256
-of both weight files and their configs. `smoke.json`/`smoke.log` contain real
-three-frame registration results and per-frame consistency. No outputs are
+`evidence/probe.json` includes the upstream revision, image ID, device, and exact SHA-256
+of both weight files and their configs. `evidence/smoke.json` records the real
+three-frame registration results and per-frame consistency; the original local,
+untracked run log is `smoke.log` outside `evidence/`. No outputs are
 substituted for failed estimates.
 
 ## Installed things and removal
@@ -40,9 +41,9 @@ were already running; this task did not start or stop them.
 
 The child layer adds the pinned FoundationPose source, compiled mycpp extension,
 official scorer/refiner weights, and Python dependencies. The complete installed
-package inventory is `pip-freeze.txt`; the inherited inventory is
-`base-pip-freeze.txt`; `installed-delta.json` lists every added/changed and replaced
-Python distribution. `dpkg-packages.txt` records inherited system packages; the
+package inventory is `evidence/pip-freeze.txt`; the inherited inventory is
+`evidence/base-pip-freeze.txt`; `evidence/installed-delta.json` lists every added/changed and replaced
+Python distribution. `evidence/dpkg-packages.txt` records inherited system packages; the
 child adds no apt packages. Download/build caches remain within Docker storage.
 
 Remove the final image with:
@@ -69,7 +70,7 @@ web/ and docs/ was copied to
 `C:/Users/samue/AppData/Local/Temp/scanforge-join-verify-nyr5dhzy`. This avoids
 concurrent builders changing the global source digest during provenance tests.
 It is a plain temporary copy, not a git worktree, and installs no packages.
-`verification-snapshot.json` records all server Python source hashes. Remove
+`evidence/verification-snapshot.json` records all server Python source hashes. Remove
 only that exact inspected directory with Remove-Item -LiteralPath when no
 longer needed; the original workspace was not moved or changed by the copy.
 
@@ -98,7 +99,7 @@ longer needed; the original workspace was not moved or changed by the copy.
   eval registration share was 0%. Accepted joins=0, wrong-join count unavailable/
   null. This is safe abstention, **not successful recovery or passing E1**.
 
-Exact geometric measurements are in `geometric-measurements.json`; slow COLMAP
+Exact geometric measurements are in `evidence/geometric-measurements.json`; slow COLMAP
 reports and tool failures are in `slow-colmap.log` and the retained scene jobs.
 
 ## Scope and remaining limitations

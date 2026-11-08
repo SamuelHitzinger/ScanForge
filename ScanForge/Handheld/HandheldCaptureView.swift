@@ -85,7 +85,7 @@ struct HandheldCaptureView: View {
                 Toggle("Experimental — stabilisation can't be turned off with ARKit; pending sensor test (E0)", isOn: $model.experimentalARKit)
                 Toggle("Experimental — pending sensor test (E0)", isOn: $model.experimentalSelfie)
                 Text("Enables front TrueDepth with a mirrored preview. Sensor pixels remain unmirrored.").font(.caption)
-                Text("Sensor comparison is pending real recordings. ARKit controls its own stabilization; rear AVFoundation LiDAR is the default.")
+                Text("Cross-sensor validation is incomplete. ARKit controls its own stabilization; rear AVFoundation LiDAR is the default.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Live guidance") {

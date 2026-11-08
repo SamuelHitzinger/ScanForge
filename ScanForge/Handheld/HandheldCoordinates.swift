@@ -51,7 +51,6 @@ enum HandheldCoordinates {
     }
 
     /// Vision .up sees native pixels but has a lower-left origin. Box flip is self-inverse.
-    static func visionPointToNative(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: 1 - p.y) }
     static func visionBoxToNative(_ r: CGRect) -> CGRect {
         CGRect(x: r.minX, y: 1 - r.minY - r.height, width: r.width, height: r.height)
     }

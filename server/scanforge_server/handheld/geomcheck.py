@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 
 from .labels import BACKGROUND, OBJECT, OCCLUDER, UNCERTAIN, resize_nearest
-from .provenance import atomic_json, current_mask_revision, mask_directory, tracked
+from .provenance import atomic_json, current_mask_revision, tracked
 
 
 DEFAULTS = {

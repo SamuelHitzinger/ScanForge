@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 from ..config import settings
-from ..pipeline.tools import Cancelled, ToolError
+from ..pipeline.tools import ToolError
 from . import adapter as a
 from .bundle import Bundle, BundleError, extract_zip, find_root
 from .provenance import StageProvenance, atomic_json, declare, sha256, tracked

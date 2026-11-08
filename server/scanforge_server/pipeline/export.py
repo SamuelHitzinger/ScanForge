@@ -2,8 +2,6 @@
 GLB (full + web-sized), OBJ zip, STL (mm, Z-up) and PLY, plus dimensions and a report."""
 from __future__ import annotations
 
-import io
-import json
 import shutil
 import zipfile
 from pathlib import Path

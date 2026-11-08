@@ -68,17 +68,17 @@ remains required.
 - Model-route tests: **10 passed, 1 skipped**; the skip is the actual symlink case because
   Windows denied unprivileged symlink creation. Portable case-sensitive tree ordering,
   auth, traversal, missing/incomplete packages, stored ZIP contract, CRC and revision
-  changes are tested. Log: `logs/models-route-tests.txt`.
+  changes are tested. Log: `evidence/models-route-tests.txt`.
 - Real four-model API smoke: all four packages listed and downloaded through TestClient;
   Python ZIP CRC verification returned no bad entries for every archive.
 - Downloaded asset inventory and package manifest references: passed; see
-  `logs/community_result.json`.
+  `evidence/community_result.json`.
 - Tree-sitter parsed all 14 Handheld Swift files without syntax errors. This is explicitly
   **not Swift typechecking, SDK validation or an iOS build**.
 - `git diff --check`: passed for tracked edits.
 - Final full server suite: **734 passed, 26 skipped in 223.63 seconds**, exit code 0,
   using the requested Windows server interpreter and `-m pytest -q tests` from server/.
-  The complete output is in `logs/server-suite.txt`. Earlier runs while builders were editing reported 691 passed/23 skipped/
+  The complete output is in `evidence/server-suite.txt`. Earlier runs while builders were editing reported 691 passed/23 skipped/
   2 failures, then 719 passed/26 skipped/1 failure. Failures were in BundleSDF fixtures and
   source-provenance assertions, outside the assigned files. The BundleSDF/runner cases
   passed on isolated rerun; geometric-check provenance failures varied by parameter.

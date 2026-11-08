@@ -110,8 +110,9 @@ promoted to measured geometry. No seam filling is performed.
 New images: `scanforge-feedforward:sm120` and `scanforge-refine:sm120`. Remove their
 tags with `docker image rm` when finished. Earlier image IDs are in the build logs;
 delete only task-specific images, never globally prune shared caches. All Python
-packages are listed in each directory's `pip-freeze.txt`; refinement OS packages
-are in its `dpkg-packages.txt`. The shared base image and BundleSDF image pre-existed.
+packages are listed in each directory's `evidence/pip-freeze.txt`; refinement OS packages
+are in [refine/evidence/dpkg-packages.txt](../refine/evidence/dpkg-packages.txt).
+The shared base image and BundleSDF image pre-existed.
 
 Downloads are isolated at `C:\Users\samue\ScanForgePhase3Cache`; synthetic jobs are
 at `C:\Users\samue\ScanForgePhase3Smoke`. Both are disposable task-owned directories,

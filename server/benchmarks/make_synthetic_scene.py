@@ -15,9 +15,8 @@ import os
 import sys
 
 import bpy
-import bmesh
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT = argv[0] if argv else "synth"

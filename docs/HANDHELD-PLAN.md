@@ -4,8 +4,8 @@ Next stage of ScanForge: **scan an object while moving the phone, the object in 
 both at once, in an ordinary cluttered scene** (see §0).
 Baseline: the user's ChatGPT conversation "Explain 3D Scanning Methods" (segment the object,
 track its rotation over time, accumulate confident points into a hypothetical model, keep every
-observation, resolve conflicts, let a second model correct it). History: `HANDHELD-PLAN-draft-r0`
-→ `-r1` (Astra: REWORK, 17 points) → `-r2` (REWORK, 16 points) → this (ACCEPT WITH CHANGES,
+observation, resolve conflicts, let a second model correct it). History: [draft r0](archive/plan-history/HANDHELD-PLAN-draft-r0.md)
+→ [r1](archive/plan-history/HANDHELD-PLAN-r1.md) (Astra: REWORK, 17 points) → [r2](archive/plan-history/HANDHELD-PLAN-r2.md) (REWORK, 16 points) → this (ACCEPT WITH CHANGES,
 9 points + cuts, all applied). Evidence: `HANDHELD-RESEARCH.md`. Personal non-commercial
 project, so non-commercial research code is allowed.
 

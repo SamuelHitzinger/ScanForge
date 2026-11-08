@@ -7,7 +7,6 @@ import re
 import shutil
 import sys
 import threading
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -15,7 +14,6 @@ from typing import Callable
 import numpy as np
 from PIL import Image
 
-from ..config import settings
 from . import ingest, scale
 from .colmap_model import read_model
 from .tools import ToolError, colmap_cmd, openmvs_cmd, run
@@ -198,7 +196,6 @@ def _public_scale(s: dict | None) -> dict | None:
 # ----------------------------------------------------------------------------- segmentation
 
 def st_keyframes(ctx: Context) -> None:
-    ctx.write_json("job_settings_for_segment.json", {})  # placeholder (kept for compatibility)
     ctx.python_stage("keyframes", "scanforge_server.pipeline.segment", "keyframes", str(ctx.job_dir))
 
 

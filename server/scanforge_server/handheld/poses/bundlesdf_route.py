@@ -687,7 +687,7 @@ def _remove_container(cfg, name):
 
 def run_route(job_dir: Path, cfg: dict | None = None, *, progress=None, cancel=None) -> PoseResult:
     """probe -> prepare -> run -> convert -> publish; the caller selects the revision."""
-    from ...pipeline.tools import Cancelled, ToolError, run as run_tool
+    from ...pipeline.tools import ToolError, run as run_tool
     cfg = route_config(cfg)
     report = probe_environment(cfg)
     if not report["ok"]:

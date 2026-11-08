@@ -2,7 +2,7 @@
 
 The geometry-only GPU smoke passed on RTX 5080: real tracking/refinement,
 metre SDF export and immutable pose publication. Read `BRINGUP.md` and
-`smoke-result.json` for evidence and limitations: 61.54% held-out registration
+`evidence/smoke-result.json` for evidence and limitations: 61.54% held-out registration
 on the easy smoke split fails the E1 coverage gate, and the fast full-turn clip
 lost tracking. This remains an experimental contender, not a validated default.
 
@@ -215,8 +215,8 @@ the architecture list and hardcodes another Python path. Full source commits and
 the base image digest are pinned; the candidate's remaining Python/system
 dependencies are not yet a validated lock. A successful bring-up must additionally
 archive `pip freeze`, image digest, extension build details and model SHA256.
-The observed package inventories are `pip-freeze.txt` and `dpkg-packages.txt`;
-`environment-probe.json` records the tested image ID, CUDA stack, native binary
+The observed package inventories are `evidence/pip-freeze.txt` and `evidence/dpkg-packages.txt`;
+`evidence/environment-probe.json` records the tested image ID, CUDA stack, native binary
 hashes and model SHA256. Transitive apt/pip downloads are recorded, but are not
 locked to a historical package mirror for future from-scratch builds.
 
@@ -258,5 +258,5 @@ Create a small real encoded/decoded bundle with oracle masks using
 `--scenario same_depth_distractor --scan-seconds 3 --fps 10` select a 65-degree
 motion with a separate distractor; the default turntable scenario performs a
 full turn. Add `--run` to run and evaluate against the generator's GT split.
-`smoke-evaluation-split.json` records the separate, predeclared keyframe split
+`evidence/smoke-evaluation-split.json` records the separate, predeclared keyframe split
 used for the environment-only smoke experiment; it does not establish E1 gates.

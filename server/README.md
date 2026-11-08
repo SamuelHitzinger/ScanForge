@@ -1,8 +1,10 @@
 # ScanForge server (Windows + NVIDIA)
 
-Turns photos or a video of an object (from the ScanForge web app on your iPhone, or the native
-ScanForge app) into an accurate, textured 3D model on your own PC. See `../docs/WEB-PLAN.md` for
-the design and the reasoning behind it.
+Processes photos, video and native iPhone RGB-D recordings on your Windows PC. The
+server runs several reconstruction routes and exports their models and diagnostics.
+Processing completion does not certify geometric or dimensional accuracy. See
+`../docs/WEB-PLAN.md` for the static-photo design and `../docs/BUNDLESDF-ROUTE.md` for
+the current handheld route.
 
 ## Install (once)
 ```powershell
@@ -28,8 +30,9 @@ python -m scanforge_server.cli resume <job-id> --from-stage dense
 ```
 
 ## Where things are
-- Jobs: `%USERPROFILE%\ScanForgeServer\data\jobs\<id>\` (photos, masks, COLMAP/OpenMVS work,
-  `output\` with model.glb / model_obj.zip / model.stl / model.ply / report.json, `logs\`).
+- Jobs: `%USERPROFILE%\ScanForgeServer\data\jobs\<id>\` (source recordings/photos,
+  masks, route-specific work, `output\` and `logs\`). Export formats depend on the
+  route; the output report identifies the selected backend, revision and units.
 - Pairing code: `%USERPROFILE%\ScanForgeServer\data\token.txt` (delete it to revoke all devices).
 
 ## Temporary reference batch scans
@@ -77,24 +80,56 @@ from the repository root. The [pipeline inspector](../docs/PIPELINE-INSPECTOR.md
 RGB/mask/depth views, an interactive accumulated object point cloud, camera paths, stage reports,
 and available final/evidence meshes. It includes saved development scans so you can test immediately.
 
-The app's handheld mode uploads a scanforge-rgbd v1 recording. The server checks it at
-upload and runs the handheld stage list (`scanforge_server/handheld/stages.py`; design in
-`../docs/HANDHELD-PLAN.md` §7). You can also run a recording from the command line:
+The app's handheld mode uploads a scanforge-rgbd v1 recording. The server verifies it
+before queueing reconstruction. The actual stage lists and review behavior are defined
+in `scanforge_server/handheld/stages.py` and `scanforge_server/jobs.py`.
+
+New handheld jobs use `hh_route="bundlesdf"` by default:
+
+```text
+ingest -> masks -> review -> bundlesdf -> orient -> export
+```
+
+BundleSDF jointly estimates object poses and a neural surface, then performs global
+refinement and texturing. Its registration/support checks retain diagnostics and
+warnings; a completed job can still contain an inconsistent reconstruction.
+
+`SCANFORGE_HH_ROUTE=classic` changes the default for new jobs to the separate classic route:
+
+```text
+ingest -> masks -> review -> poses -> identity -> review2 -> scale -> orient
+       -> dense -> mesh -> evidence -> export
+```
+
+Stored jobs retain their route. A job without `hh_route` uses classic for compatibility.
+Static photo/video/native-photo jobs use the COLMAP/OpenMVS pipeline in
+`scanforge_server/pipeline/`; changing the handheld route does not change that workflow.
+
+Run a recording from the command line:
 ```powershell
 python -m scanforge_server.cli run C:\rec\20261028-120000.zip --handheld
 ```
-- **Review:** the web job page pauses at *review* (approve the object outline, or click
-  object/hand/background, reject a candidate, exclude an interval, set a new seed) and
-  again at *review2* when the geometric check changed a lot.
+- **Segmentation:** new handheld jobs use the SAM 2.1 tracker-first segmenter by default
+  (`SCANFORGE_HH_SEGMENTER=tracker`). Stored jobs retain their segmenter; jobs without
+  that field use the earlier identity driver. See `../docs/SEGMENTATION-TRACKER.md`.
+- **Review:** clean segmentation normally advances automatically. Uncertain segmentation
+  pauses for review, where the web page supports object/hand/background clicks, candidate
+  rejection, interval exclusion and new seeds. `SCANFORGE_HH_AUTO_REVIEW=0` disables
+  automatic acceptance. The classic route also has a second geometry review gate.
 - **Result:**
-  - Normal and evidence-coloured GLB (observed / weak / inferred surfaces).
-  - Scale badge (§8): sizes are metric only with a depth calibration (E3) or a manual
-    length.
+  - BundleSDF route: textured GLB, OBJ/MTL/texture ZIP, STL and a report. The server
+    does not write USDZ. Its depth-derived metre gauge is not an accuracy certificate.
+  - Classic route: normal and evidence-coloured GLB, PLY and other measured exports.
+    Evidence distinguishes observed, weak and inferred support.
+  - Scale status and any manual measurement are recorded separately from backend
+    units. Check the route's scale and registration diagnostics before using dimensions.
   - Component picker and orientation control.
-- **Pose back-ends:** `pose_backend` in the job: `colmap_masked` (default), `bundlesdf`
-  or `both`. BundleSDF, FoundationPose (Phase 2 joins), 2DGS and MapAnything (Phase 3) run in
+- **Classic pose backends:** `pose_backend` selects `colmap_masked` (classic default),
+  `bundlesdf` or `both`. This is distinct from `hh_route`; the BundleSDF route produces
+  poses and geometry in its own stage. BundleSDF, FoundationPose (component joins),
+  2DGS and MapAnything (optional refinement/recovery) run in
   Docker images built by `scripts/<name>/setup.ps1`; each README lists what is installed and
-  how to remove it.
+  its limitations. These optional tools do not all run in one scan pipeline.
 - **Phase 2/3 tools**, run on demand after a job finishes:
   ```powershell
   python -m scanforge_server.handheld.poses.join <job> [--with <job2>]
@@ -118,7 +153,23 @@ Gate thresholds, dev/eval scene lists and the identity config live in
 `scanforge_server/handheld/experiments/gates.json`. Evaluation is refused until gates and
 identity are frozen (`python -m scanforge_server.handheld.experiments.gates --help`).
 
-### What to record on the phone (pending real data)
+### Real-data status and validation protocol
+
+Real iPhone recordings, capture diagnostics and reconstruction attempts are available.
+They establish that the capture-to-server path runs; they do not establish physical
+RGB/depth alignment, successful tracking for every scan or calibrated size accuracy.
+See `../docs/CAPTURE-INPUT-QUALITY.md`, `../docs/CAPTURE-POSE-SUPPORT.md` and
+`../docs/DUCK-RECONSTRUCTION.md` for the measured results and remaining limitations.
+
+Read-only diagnostics can reuse a saved recording without running reconstruction:
+
+```powershell
+python -m scanforge_server.cli benchmark-capture <recording-or-job> --out <new-directory>
+```
+
+The following is the broader validation protocol, not a claim that every case has
+already been recorded or passed:
+
 1. **E0 sensors:**
    - Sensor Lab, each depth mode (rear AVFoundation LiDAR, rear ARKit sceneDepth, front
      TrueDepth);

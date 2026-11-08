@@ -1,8 +1,8 @@
 import AVFoundation
 import Foundation
 
-/// Which depth API a handheld recording uses (exactly one per recording). The E0 sensor
-/// shortlist is pending real data, so this is a setting; rear AVFoundation LiDAR is the default.
+/// Which depth API a handheld recording uses (exactly one per recording). Cross-sensor
+/// validation is incomplete, so this remains a setting; rear AVFoundation LiDAR is the default.
 enum HandheldSensor: String, CaseIterable, Identifiable {
     case avfLiDAR = "avf-lidar"
     case arkitSceneDepth = "arkit-scenedepth"
@@ -137,21 +137,6 @@ enum HandheldConfig {
     }
 }
 
-/// What the completion screen shows about a finished recording.
-struct HandheldRecordingSummary: Equatable {
-    var partial: Bool
-    var stopReason: String?
-    var seconds: Double
-    var frames: Int
-
-    init(_ info: HandheldInfo) {
-        partial = info.isPartial
-        stopReason = info.stopReason
-        seconds = info.durationS ?? 0
-        frames = info.frames ?? 0
-    }
-}
-
 /// Recording folders on disk: manifest access, the relaunch recovery scan, packing.
 enum HandheldFiles {
     static func manifest(_ folder: URL) -> [String: Any]? {
@@ -225,11 +210,6 @@ enum HandheldFiles {
         m["disk_error"] = detail
         m["committed_prefix_only"] = true
         return writeManifest(m, to: folder) ? m : nil
-    }
-
-    /// The scan phase started, i.e. the recording is worth keeping.
-    static func hasScanPhase(_ manifest: [String: Any]) -> Bool {
-        ((manifest["phases"] as? [[String: Any]]) ?? []).contains { $0["name"] as? String == "scan" }
     }
 
     /// Copies status, stop reason and stats of a finished recording into `info`.

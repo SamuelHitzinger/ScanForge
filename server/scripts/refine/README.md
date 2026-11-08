@@ -64,7 +64,7 @@ already trained Gaussians. PGSR is not implemented/evaluated; this task uses 2DG
 `docker image rm scanforge-refine:sm120` removes the task image. Older task-image
 config IDs are recorded in `build-attempt-*.log`; remove only those specific images
 if cleaning failed builds. Do not prune shared Docker images/caches globally.
-`pip-freeze.txt` and `dpkg-packages.txt` list the complete final image environment.
+`evidence/pip-freeze.txt` and `evidence/dpkg-packages.txt` list the complete final image environment.
 The pre-existing PyTorch base and BundleSDF image are shared and must be retained.
 Synthetic work is isolated at `C:\Users\samue\ScanForgePhase3Smoke`; it can be
 removed by its exact absolute path after inspection. No services were installed.

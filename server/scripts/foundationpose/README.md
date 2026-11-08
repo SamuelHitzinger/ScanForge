@@ -113,7 +113,7 @@ docker build --progress=plain -t scanforge-foundationpose:sm120 server/scripts/f
 
 Upstream is pinned to `a1b694b83e633c2cb6115b9063d940a687759392`, fetched as a
 source archive. The official scorer and refiner weights are downloaded into the
-image, and their hashes are checked into `probe.json`. The runtime has no network
+image, and their hashes are checked into `evidence/probe.json`. The runtime has no network
 and only mounts the scripts read-only plus an automatically cleaned temporary
 job directory. Probes and registrations time out and remove only their named
 container. Setup/build details and exact inventory are in BRINGUP.md.

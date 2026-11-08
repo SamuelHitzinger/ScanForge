@@ -22,7 +22,7 @@ Docker runtime/image, no other overrides. Other builders shared the GPU.
   rigid alignment (calibration centres collinear), **no fitted scale**.
   **8/13 held-out frames registered (61.54%)**. On those eight: rotation median
   **0.846275 degrees**, p90 **1.352984 degrees**; translation median
-  **2.358923 mm**, p90 **2.491561 mm**. Full rows/tails are in `smoke-result.json`.
+  **2.358923 mm**, p90 **2.491561 mm**. Full rows/tails are in `evidence/smoke-result.json`.
 * Generator's original split: **not evaluated — no calibration frame is
   registered in the component**. The smoke split was recorded before either
   geometry-export run; it is not a replacement E1 result.
@@ -38,10 +38,11 @@ Docker runtime/image, no other overrides. Other builders shared the GPU.
 Artifacts are at
 `%TEMP%\scanforge-bundlesdf-scene-3\job\poses\bundlesdf\17c41adfb1a190ca\`
 (`poses.json`, `geometry/component_0.ply`, revision manifest/native result).
-`synthetic-run-5.log`, `slow-test-run-5.log`, `synthetic-run-5-memory.csv`,
-`environment-probe.json` and `smoke-result.json` archive the evidence here.
+`evidence/synthetic-run-5-memory.csv`, `evidence/environment-probe.json` and
+`evidence/smoke-result.json` are frozen tracked snapshots. Original local run logs
+`synthetic-run-5.log` and `slow-test-run-5.log` are untracked and remain outside `evidence/`.
 `smoke-pose-revision/` is a byte-verified copy of the published revision and PLY;
-`smoke-gt-poses.json` / `smoke-gt-meta.json` preserve the associated ground truth.
+`evidence/smoke-gt-poses.json` / `evidence/smoke-gt-meta.json` preserve the associated ground truth.
 The split/scene use clean synthetic depth and oracle identity/object/occluder
 masks; identity segmentation accuracy, noisy depth, surface accuracy, E0/E3
 calibration and the full E1 challenge suite are not claimed.
@@ -111,7 +112,7 @@ calibration and the full E1 challenge suite are not claimed.
 13. Run 4 uses a separate `same_depth_distractor` scene: the same 35-frame/no-noise
     format, but 65 degrees of object motion instead of the fast full turn. It is
     an environment smoke test, not a replacement E1 result. Before running it,
-    recorded `smoke-evaluation-split.json`: every third selected pose frame is
+    recorded `evidence/smoke-evaluation-split.json`: every third selected pose frame is
     calibration, all other selected pose frames are held out. The generator's
     original split is also retained in the scene's `gt/meta.json`.
 14. Run 4 finished tracking, online updates, and all 2,001 global-refinement
@@ -133,7 +134,7 @@ The final candidate image is
 `sha256:cd416fc9bc2cc6816bd89f7f8b7c54c6e29052ba01a07cf4b383f651f88f763e`.
 Its source-built stack is Torch 2.7.1+cu128 / CUDA 12.8, Kaolin 0.18.0,
 PyTorch3D 0.7.9, nvdiffrast 0.4.0, CUDA OpenCV 4.11 and BundleTrack/mycuda
-built for sm_120. `environment-probe.json` preserves native binary hashes and
+built for sm_120. `evidence/environment-probe.json` preserves native binary hashes and
 the successful kernel/import/patch verification. This local immutable image ID
 pins the tested environment; future network builds can receive newer transitive
 packages because apt/pip repositories are not frozen mirrors.
@@ -189,7 +190,7 @@ Everything installed/downloaded for this task is isolated:
   content), prior task image layers, and associated
   BuildKit layers containing apt dependencies, Python packages and the pinned
   source builds. Dockerfile lists direct dependencies; logs list downloaded
-  packages and versions. `pip-freeze.txt` / `dpkg-packages.txt` inventory the final
+  packages and versions. `evidence/pip-freeze.txt` / `evidence/dpkg-packages.txt` inventory the final
   image, including base-image packages; source commits are pinned in Dockerfile.
   LoFTR `outdoor_ds.ckpt` is inside the image only, SHA256
   `21f5bec5968178e8bc8b7633441836fe5de4f47d861dd2cd7dc38e271b0479ec`.
