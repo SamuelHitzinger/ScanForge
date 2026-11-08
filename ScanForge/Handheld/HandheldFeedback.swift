@@ -24,6 +24,15 @@ final class HandheldFeedback {
         var tooFast = false
         /// Median depth in the box (m).
         var distance: Double?
+        var distanceState = "unavailable"
+        var distanceAge: Double?
+        var distanceExpiresAt: Double?
+        /// Consumers must also expire a published reading when callbacks stop.
+        /// Legacy experimental sources have no new expiry policy.
+        func freshDistance(at time: Double) -> Double? {
+            if let distanceExpiresAt, !time.isFinite || time >= distanceExpiresAt { return nil }
+            return distance
+        }
     }
 
     /// Provisional thresholds, pending real data (tune on the E1 clips).
@@ -64,10 +73,28 @@ final class HandheldFeedback {
     private var lastCentre: (p: CGPoint, t: Double)?
     private var grid: Grid?
     private var best: (value: Double, t: Double)?
+    private let calibratedRear: Bool
+    private let fps: Double
+    private var distanceAssociation = CalibratedDistance()
+    private var lastDistance: (value: Double, time: Double)?
+    private var associationResetReason = "new_source"
 
     /// `queue` is the capture source's queue (every frame arrives there).
-    init(queue: DispatchQueue) {
+    init(queue: DispatchQueue, calibratedRear: Bool = false, fps: Double = 30) {
         self.queue = queue
+        self.calibratedRear = calibratedRear
+        self.fps = fps
+    }
+
+    /// Any thread. Does not cancel seed segmentation or reset the object tracker.
+    func resetDistanceAssociation(reason: String) {
+        queue.async { [self] in clearDistanceAssociation(reason: reason) }
+    }
+
+    private func clearDistanceAssociation(reason: String) {
+        distanceAssociation.reset(); lastDistance = nil
+        state.distance = nil; state.distanceAge = nil; state.distanceExpiresAt = nil; state.distanceState = "reset"
+        associationResetReason = reason
     }
 
     /// Segment precisely the recorded image the user tapped, not a later capture frame.
@@ -77,9 +104,11 @@ final class HandheldFeedback {
             let generation = UUID()
             seedGeneration = generation
             request = nil
+            clearDistanceAssociation(reason: "seed")
+            let useSeedDepth = !calibratedRear
             seedQueue.async { [weak self] in
                 let box = Self.instanceBox(frame.pixelBuffer, at: point)
-                    ?? Self.fallbackBox(at: point, frame: frame)
+                    ?? Self.fallbackBox(at: point, frame: frame, useDepth: useSeedDepth)
                 self?.queue.async { [weak self] in
                     guard let self, self.seedGeneration == generation else { return }
                     self.startTracker(box, time: frame.time, keepLost: false)
@@ -101,13 +130,18 @@ final class HandheldFeedback {
             request = nil
             grid = nil
             state = State()
+            clearDistanceAssociation(reason: "tracker_reset")
         }
     }
 
     // MARK: - Frames (capture queue)
 
     func process(_ frame: inout RGBDRecordingWriter.Frame) {
-        defer { liveGuidance?.submit(frame, feedback: state) }
+        defer {
+            if calibratedRear { measureAssociatedDistance(frame: &frame) }
+            if let lastSeen, state.tracking { frame.info["roi_measured_rgb_pts"] = lastSeen }
+            liveGuidance?.submit(frame, feedback: state)
+        }
         guard let pb = frame.pixelBuffer, let t = frame.rgbTime else { return }
         if let lostAt {
             state.tracking = false
@@ -149,7 +183,40 @@ final class HandheldFeedback {
         state.inFrame = b.minX >= m && b.minY >= m && b.maxX <= 1 - m && b.maxY <= 1 - m
         lastSeen = t
         frame.info["roi"] = HandheldCoordinates.roi(roi)
+        if calibratedRear {
+            let generation = distanceAssociation.generation
+            distanceAssociation.remember(time: t, duration: frame.info["rgb_sample_duration_s"] as? Double,
+                fps: fps, box: HandheldCoordinates.roi(roi), width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), info: frame.info)
+            if distanceAssociation.generation != generation { lastDistance = nil }
+        }
         measure(pb, box: roi, time: t, frame: &frame)
+    }
+
+    private func measureAssociatedDistance(frame: inout RGBDRecordingWriter.Frame) {
+        // A depth-only callback may carry an old PTS. Its own timestamp must not
+        // make stale guidance look fresh again; AVF records host delivery in the
+        // same declared clock domain. This is reported sample age, not physical lag.
+        let now = [frame.rgbTime, frame.depthTime, frame.info["host_delivery_time"] as? Double]
+            .compactMap { $0 }.filter { $0.isFinite }.max() ?? HostClock.now()
+        var result = distanceAssociation.measure(depth: frame.depth, width: frame.depthSize?.0 ?? 0,
+            height: frame.depthSize?.1 ?? 0, time: frame.depthTime ?? frame.info["depth_timestamp"] as? Double, now: now,
+            calibration: frame.info["depth_cal"] as? [String: Any], flaggedDrop: frame.info["depth_sync_state"] as? String == "flagged_drop")
+        if !state.tracking {
+            result.state = "target_not_tracked"; result.median = nil; lastDistance = nil
+        } else if let value = result.median, let time = result.depthTime { lastDistance = (value, time) }
+        else if !["no_depth", "depth_flagged_drop", "no_roi_within_tolerance", "roi_not_yet_available"].contains(result.state) { lastDistance = nil }
+        state.distance = nil; state.distanceAge = nil; state.distanceExpiresAt = nil; state.distanceState = result.state
+        if let lastDistance, now >= lastDistance.time, now - lastDistance.time <= CalibratedDistance.displaySeconds {
+            state.distance = lastDistance.value; state.distanceAge = now - lastDistance.time
+            state.distanceExpiresAt = lastDistance.time + CalibratedDistance.displaySeconds
+            if result.median == nil { state.distanceState = "recent_measurement" }
+        }
+        var metadata = result.metadata
+        metadata["association_generation"] = distanceAssociation.generation
+        metadata["last_reset_reason"] = associationResetReason
+        if let time = result.depthTime { metadata["reported_delivery_age_s"] = now - time }
+        if let age = state.distanceAge { metadata["display_measurement_age_s"] = age }
+        frame.info["roi_depth"] = metadata // Own depth row, never redefines historical roi_distance_m.
     }
 
     private func measure(_ pb: CVPixelBuffer, box: CGRect, time t: Double, frame: inout RGBDRecordingWriter.Frame) {
@@ -186,8 +253,8 @@ final class HandheldFeedback {
             state.blurry = settled && luma.sharpness < Limits.blurRatio * (best?.value ?? 0)
         }
         state.tooFast = tooFast
-        state.distance = nil
-        if let depth = frame.depth, let size = frame.depthSize {
+        if !calibratedRear { state.distance = nil }
+        if !calibratedRear, let depth = frame.depth, let size = frame.depthSize {
             state.distance = Self.medianDepth(depth, width: size.0, height: size.1, box: box)
             if let distance = state.distance { frame.info["roi_distance_m"] = distance }
         }
@@ -201,6 +268,7 @@ final class HandheldFeedback {
         request = r
         handler = VNSequenceRequestHandler()
         if !keepLost {
+            clearDistanceAssociation(reason: "start_tracker")
             lostAt = nil
             lastSeen = time
             trackingSince = time
@@ -242,10 +310,10 @@ final class HandheldFeedback {
 
     /// Approximate 10 cm square projected with the tapped depth and native RGB focal length.
     /// When depth/K is unavailable use 30 cm and a conservative field-of-view estimate.
-    private static func fallbackBox(at p: CGPoint, frame: LabSeedFrame) -> CGRect {
+    private static func fallbackBox(at p: CGPoint, frame: LabSeedFrame, useDepth: Bool = true) -> CGRect {
         let small = CGRect(x: max(0, p.x - 0.03), y: max(0, p.y - 0.03), width: 0.06, height: 0.06)
         let distance: Double
-        if let depth = frame.depth, let size = frame.depthSize {
+        if useDepth, let depth = frame.depth, let size = frame.depthSize {
             distance = medianDepth(depth, width: size.0, height: size.1, box: small) ?? 0.3
         } else { distance = 0.3 }
         let width = Double(CVPixelBufferGetWidth(frame.pixelBuffer))

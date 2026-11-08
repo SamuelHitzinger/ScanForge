@@ -21,7 +21,7 @@ from . import capture_calibration as calibration
 from .bundle import Bundle, FORMAT
 from .provenance import atomic_json, sha256
 
-BENCHMARK_VERSION = 'capture-input-benchmark-v1'
+BENCHMARK_VERSION = 'capture-input-benchmark-v2-cadence'
 
 
 def _hashes(root):
@@ -234,10 +234,23 @@ def _run_benchmark(source, output, *, max_pairs, downsample_side, feature_budget
     after = _hashes(root)
     if after != before:
         raise ToolError('Source recording changed during read-only benchmark')
-    quality_summary = {field: _summary([f[field] for f in bundle.frames if isinstance(f.get(field), (int, float))])
-        for field in ('exposure_s', 'iso', 'lens_position', 'roi_sharpness_laplacian_variance',
+    quality_fields = ('exposure_s', 'iso', 'lens_position', 'roi_sharpness_laplacian_variance',
                       'roi_flow_px_per_s', 'roi_predicted_blur_px', 'roi_luma_mean_code',
-                      'roi_dark_fraction', 'roi_bright_fraction', 'roi_distance_m')}
+                      'roi_dark_fraction', 'roi_bright_fraction', 'roi_distance_m')
+    def quality(rows):
+        return {field: _summary([f[field] for f in rows if isinstance(f.get(field), (int, float))]) for field in quality_fields}
+    quality_summary = quality(bundle.frames)
+    raw_rgb = bundle.manifest.get('rgb_format')
+    raw_locks = raw_rgb.get('locks') if isinstance(raw_rgb, dict) else None
+    verified = raw_locks.get('t_verified') if isinstance(raw_locks, dict) else None
+    if isinstance(verified, bool):
+        verified = None
+    quality_by_phase = [dict(name=p['name'], t0=p['t0'], t1=p['t1'],
+        summary=quality([f for f in bundle.frames if 't_rgb' in f and p['t0'] <= f['t_rgb'] < p['t1']])) for p in bundle.phases]
+    scan_quality = [dict(t0=max(p['t0'], verified), t1=p['t1'],
+        summary=quality([f for f in bundle.frames if 't_rgb' in f and max(p['t0'], verified) <= f['t_rgb'] < p['t1']]))
+        for p in bundle.phases if p['name']=='scan' and isinstance(verified, (int,float)) and np.isfinite(verified) and p['t1'] > max(p['t0'], verified)]
+    distance_results = [f['roi_depth'] for f in bundle.frames if isinstance(f.get('roi_depth'), dict)]
     report = dict(status='complete', version=1, benchmark_version=BENCHMARK_VERSION, derivation_version=calibration.DERIVATION_VERSION,
         source=str(source), recording=str(root), source_sha256=before, source_unchanged=True,
         code_sha256={Path(p).name: sha256(p) for p in [__file__, a.__file__, calibration.__file__, bundle_module.__file__]},
@@ -247,6 +260,11 @@ def _run_benchmark(source, output, *, max_pairs, downsample_side, feature_budget
                         maximum_registration_gap_s=.2, feature_method='SIFT; ratio .75; epipolar RANSAC 1.5 common-native px'),
         verification=verification, capture_policy=bundle.manifest.get('capture_policy'),
         camera_setup=bundle.manifest.get('camera_setup'), quality_summary=quality_summary,
+        quality_by_phase=quality_by_phase, quality_post_verified_lock_scan=scan_quality,
+        live_distance=dict(policy=bundle.manifest.get('live_distance_policy'), samples=len(distance_results),
+            states={s:sum(r.get('state')==s for r in distance_results) for s in sorted({str(r.get('state')) for r in distance_results})},
+            median_z_m=_summary([r['median_z_m'] for r in distance_results if isinstance(r.get('median_z_m'), (int,float))]),
+            interpretation='per-depth-row timestamped results; historical roi_distance_m retains old meaning'),
         workflow=bundle.manifest.get('workflow'), capture_group_id=bundle.manifest.get('capture_group_id'), pass_id=bundle.manifest.get('pass_id'),
         calibration_summary=dict(inline_samples=sum('depth_cal' in f for f in bundle.frames),
             inline_unique_calibrations=len({json.dumps(f['depth_cal'], sort_keys=True) for f in bundle.frames if 'depth_cal' in f}),

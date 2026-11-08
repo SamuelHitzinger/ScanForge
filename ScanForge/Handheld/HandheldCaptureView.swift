@@ -117,8 +117,15 @@ struct HandheldCaptureView: View {
                 }
                 Text(model.feedbackText).font(.footnote).multilineTextAlignment(.center)
                 if model.liveGuidanceEnabled { LiveGuidanceView(snapshot: model.guidance) }
-                if let distance = model.live.feedback?.distance {
-                    Text(String(format: "Object distance: %.0f cm (approximate)", distance * 100)).font(.caption)
+                TimelineView(.periodic(from: .now, by: 0.05)) { _ in
+                    let now = HostClock.now()
+                    if let feedback = model.live.feedback, let distance = feedback.freshDistance(at: now) {
+                        let age = feedback.distanceExpiresAt.map { now - ($0 - CalibratedDistance.displaySeconds) } ?? 0
+                        Text(String(format: "Object distance: %.0f cm (%@)", distance * 100,
+                                    age > 0.05 ? "recent estimate" : "approximate")).font(.caption)
+                    } else {
+                        Text("Object distance: unavailable").font(.caption)
+                    }
                 }
                 if model.state == .scanning {
                     Text(String(format: "%.0f / 60 s", model.scanElapsed)).monospacedDigit()

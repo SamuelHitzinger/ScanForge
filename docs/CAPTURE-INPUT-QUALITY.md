@@ -5,6 +5,92 @@ accuracy and the benefit of a shorter shutter remain **unvalidated on a phone**.
 Legacy exposure remains the production default. No saved reconstruction or capture
 has been rerun, replaced or used as independent ground truth.
 
+## 2026-11-08 build14 follow-up
+
+Two real recordings were independently analysed in the preserved
+`2026-11-08-build14-research-de7e5fa9e0dd40d588bb52639d81f2cd` directory.
+Cap8 is the leading experimental candidate, with focus/viewpoint/gain/ISP and
+order confounds; it is not promoted. No cap4 or further phone capture is needed
+for this change. The earlier validation statements below describe their original
+checkpoint; build14 subsequently passed hosted Swift/iOS/writer checks and was
+installed. The current change adds the following bounded corrections.
+
+`Bundle.verify().cadence` is additive and labelled `capture-cadence-v2`.
+Historical `timing.*_fps`, `_rate`, `_gaps`, warnings and backend timestamp pairing
+are unchanged. New reports separate `(N-1)/(last-first)` effective delivered rate,
+reciprocal positive-median interval, and rates per continuous timestamp segment.
+Nonincreasing/nonfinite timestamps make whole-window effective rate unavailable.
+Discontinuities above .2 s start a new segment and do not manufacture missing
+slots; start/end gaps are not extrapolated. Quarter-slot tolerance around the
+nearest integer admits jittered doubled intervals on either side of 2x. Off-grid
+intervals are counted as ambiguous, not forced into the slot count. This is a
+diagnostic fixed-cadence model, never proof of the physical drop cause.
+
+RGB uses valid per-sample durations, then selected RGB fps, then observed median;
+duration variation above 5% is labelled. Depth uses its own positive median:
+the stored depth-format fps can inherit the selected RGB rate and is not an
+independent measurement of depth cadence. Sustained slower/variable depth can
+still hide missing slots; that limitation and model provenance are recorded.
+Nil synchronized entries, explicit source flags, encoder rejection and manifest
+source/writer counters stay separate; absent metadata remains unknown, not zero.
+All-recording, phase and post-verified-lock scan summaries are separate, using
+own sample timestamps in `[t0,t1)` windows. The two real scan depth rates are
+28.861/28.676 fps with 64/79 inferred one-slot holes, despite ~30 fps median
+interval rates. Missing timestamp pairs remain 65/80; row offsets are not a
+physical lag. Benchmark version is now `capture-input-benchmark-v2-cadence`;
+existing benchmark destinations/reports are never overwritten.
+
+Rear AVFoundation live distance uses `CalibratedDistance`, a four-entry measured
+ROI/K history bounded to .2 s, with half the RGB sample duration (selected-rate
+fallback), capped at 25 ms, as association tolerance. Carried 15 Hz tracker boxes
+are not invented 30 Hz measurements. Depth is considered on every callback,
+including depth-only rows, after the current tracker update. A future ROI is not
+buffered or interpolated. No camera image, depth payload or world pose is retained.
+Callbacks from untracked RGB times can therefore be explicitly unavailable.
+When Vision instance segmentation cannot initialize the rear seed box, its
+existing 10 cm projected-square fallback now assumes 30 cm standoff. It deliberately
+does not use the unassociated callback depth at the tap; this rare startup-size
+approximation also needs device validation.
+
+For each sample, at most 4096 original depth pixels are unprojected with its own
+K and numerically inverted forward LUT, then projected with the associated RGB
+K and lens model into that ROI. Both grids use integer-centre coordinates;
+corner-origin K becomes `scale*Kraw` followed by a -0.5 shift, and LUT evaluation
+stays in the raw corner reference domain. Registered depth uses identity image
+extrinsics; the physical translation is not applied again. The associated RGB
+corner origin and borrowing that depth sample's LUT for RGB remain **explicitly
+experimental**. Direct distorted-grid cancellation was considered but is not
+assumed for distinct K/grids without evidence. Neither method validates physical
+registration. Calibration/source/aspect/support failures have no normalized-box
+fallback. Median positive z is advisory axial depth in a tracker ROI, not a mask,
+Euclidean range or a physical focus-distance measurement. Minimum support is ten
+positive samples and 50% validity, labelled provisional.
+
+New `roi_depth` v1 metadata belongs to the depth callback row and includes
+associated RGB PTS, depth PTS, tolerance, support, unavailable reason, generation
+and model provenance. `roi_distance_m` is no longer emitted by this rear path;
+historical/front/ARKit values retain their old semantics. `roi_measured_rgb_pts`
+identifies carried tracker boxes. The UI can retain an explicitly age-labelled
+recent measurement for at most 150 ms across ordinary missing/unmatched callbacks;
+the native result also records delivery-based sample age so a delayed depth-only
+callback cannot make an old reading fresh. A 50 ms UI refresh checks the reading's
+expiry even during a complete callback stall; advice also checks freshness.
+loss, calibration/support failure and lifecycle resets clear it. An unavailable
+distance is shown explicitly. A separate association reset preserves the tracker
+and seed generation at preparation/retry, lock, phase and end-of-pass boundaries;
+new sensor/pass instances have no shared history. Front TrueDepth and ARKit keep
+their source-specific experimental behavior. This change does not alter the
+separate optional live ICP/coverage model or promote its poses.
+
+Six new pure/hosted Swift tests cover calibrated correspondence against independent
+Python golden vectors, varying own-sample K/LUT, pixel conventions, identity versus
+physical extrinsics, timing/age, bounded history/reset and unavailable support.
+Python tests cover cadence jitter, variable durations, discontinuities, boundaries,
+flags and CPU diagnostic PnP direction/withheld-match behavior. Phone runtime
+latency and real guidance still require device validation; hosted tests cannot
+establish those. See [the calibrated local pose audit](CAPTURE-POSE-SUPPORT.md)
+for existing-recording evidence and the explicitly unrun GPU refinement experiment.
+
 ## Capture behavior
 
 - Rear AVFoundation wide + LiDAR remains the default. Fixed zoom, HDR/stabilization
@@ -220,7 +306,7 @@ on this machine. Both hosted and pure-policy tests are wired into the future mac
 workflow, which has not been triggered. All five protected reconstruction files
 match their saved baseline hashes; the E3 `calibration.py` matches HEAD exactly.
 
-The refreshed saved-duck command produced eight original 1920×1440 RGB observations
+The refreshed saved-duck command produced eight original 1920Ã—1440 RGB observations
 and four adjacent-pair diagnostics in 17.51 s. Its recording hashes matched before
 and after; source verification had no errors, and code/output artifact hashes were
 verified. The immutable result is

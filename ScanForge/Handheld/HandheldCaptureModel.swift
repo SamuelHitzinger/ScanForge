@@ -150,7 +150,16 @@ final class HandheldCaptureModel {
             else { source = AVFLabSource(mode: sensor.labMode, format: format, filtered: false) }
             source.profile = .handheld
             source.exposurePolicy = sensor == .avfLiDAR ? exposurePolicy : .legacy
-            source.feedback = HandheldFeedback(queue: source.queue)
+            source.feedback = HandheldFeedback(queue: source.queue, calibratedRear: sensor == .avfLiDAR, fps: fps)
+            if sensor == .avfLiDAR {
+                writer.setManifestValue("live_distance_policy", ["version": CalibratedDistance.version,
+                    "association": "measured_RGB_ROI_history; half_RGB_sample_duration_or_selected_rate; capped_25ms; no_interpolation",
+                    "history": "4_ROIs_max_200ms; display_max_150ms; no_depth_or_image_buffering",
+                    "geometry": "own_sample_depth_K_LUT_rays; associated_RGB_K; identity_registered_extrinsic",
+                    "RGB_model": "experimental_corner_origin_and_same_depth_sample_LUT; not_physical_registration_validation",
+                    "seed_fallback": "10cm_box_at_assumed_30cm_if_Vision_instance_mask_unavailable; no_uncalibrated_callback_depth",
+                    "support": "at_most_4096_original_samples; minimum_10_positive_and_50_percent_valid; advisory_ROI_not_mask"])
+            }
             if liveGuidanceEnabled {
                 let pipeline = LiveGuidance(front: sensor == .frontTrueDepth)
                 livePipeline = pipeline
@@ -240,6 +249,7 @@ final class HandheldCaptureModel {
             }
             guard !Task.isCancelled, self.state == .countdown else { return }
             self.preparationObserving = false
+            source.feedback?.resetDistanceAssociation(reason: "preparation_lock_completed")
             self.rgbFormat["locks"] = locks
             source.setManifestValue("rgb_format", self.rgbFormat)
             self.preparationAttempts.append(["attempt": self.preparationAttempts.count + 1,
@@ -300,6 +310,7 @@ final class HandheldCaptureModel {
     }
 
     private func phase(_ name: String) {
+        source?.feedback?.resetDistanceAssociation(reason: "phase_\(name)")
         let now = HostClock.now()
         phases.append(["name": name, "t0": now, "t1": now])
         source?.setManifestValue("phases", phases)
@@ -326,12 +337,13 @@ final class HandheldCaptureModel {
             lostSeconds = liveLostAt.map { HostClock.now() - $0 } ?? 0
         }
         let text: String
+        let distance = feedback.freshDistance(at: HostClock.now())
         if !tracking && lostSeconds > 0 { text = "Object lost. Keep it in view." }
         else if !feedback.inFrame { text = "Keep the whole object in view." }
         else if feedback.tooFast { text = "Move more slowly." }
         else if feedback.blurry { text = "The object looks blurry. Hold still briefly." }
-        else if let distance = feedback.distance, distance < (live.nearFocusMetres ?? HandheldConfig.tooClose) { text = "Move a little farther away." }
-        else if let distance = feedback.distance, distance > HandheldConfig.tooFar { text = "Move a little closer." }
+        else if let distance, distance < (live.nearFocusMetres ?? HandheldConfig.tooClose) { text = "Move a little farther away." }
+        else if let distance, distance > HandheldConfig.tooFar { text = "Move a little closer." }
         else if let warning = live.exposureWarning { text = warning }
         else { text = "Keep the object in view. Feedback is approximate." }
         feedbackText = text

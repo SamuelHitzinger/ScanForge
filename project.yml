@@ -37,6 +37,7 @@ targets:
     platform: iOS
     sources:
       - path: ScanForge/Lab/CapturePolicy.swift
+      - path: ScanForge/Lab/CalibratedDistance.swift
       - path: Tests/CapturePolicyTests
     settings:
       base:

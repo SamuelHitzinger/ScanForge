@@ -168,6 +168,7 @@ class LabCaptureSource: NSObject {
 
     /// `completion` (main queue) receives the disk error, if saving failed.
     func endRecording(status: String, stopReason: String? = nil, completion: @escaping (String?) -> Void) {
+        feedback?.resetDistanceAssociation(reason: "recording_ended_\(stopReason ?? status)")
         queue.async { [self] in
             motion.stopDeviceMotionUpdates()
             guard let writer else {
@@ -255,7 +256,7 @@ class LabCaptureSource: NSObject {
             return
         }
         if frame.rgbTime != nil { rgbTimes.append(now) }
-        if frame.depthTime != nil { depthTimes.append(now) }
+        if let time = frame.depthTime { depthTimes.append(time) }
         rgbTimes.removeAll { now - $0 > 1 }
         depthTimes.removeAll { now - $0 > 1 }
         let thermal = ProcessInfo.processInfo.thermalState

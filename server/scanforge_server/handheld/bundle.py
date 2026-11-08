@@ -67,6 +67,7 @@ import numpy as np
 
 from ..pipeline.tools import ToolError
 from .capture_calibration import CalibrationResolver
+from .capture_cadence import capture_cadence
 
 FORMAT = "scanforge-rgbd"
 VERSION = 1
@@ -790,6 +791,7 @@ class Bundle:
             "thermal_max": stats.get("thermal_max"),
             "duration_s": float(t_rgb[-1] - t_rgb[0]) if len(t_rgb) > 1 else stats.get("duration_s"),
             "timing": timing,
+            "cadence": capture_cadence(self),
             "capture_observability": observability,
             "gaps": gaps,
             "checksums": sums,
@@ -1053,6 +1055,7 @@ def _checked_chunk(c: dict) -> dict:
 
 
 def _rate(t: np.ndarray) -> float | None:
+    """Historical reciprocal median positive interval, NOT effective delivered rate."""
     if len(t) < 2:
         return None
     d = np.diff(np.sort(t))

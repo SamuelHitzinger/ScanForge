@@ -51,6 +51,10 @@ def test_benchmark_original_RGB_actual_calibration_and_immutable_source(benchmar
     np.testing.assert_array_equal(image, originals[0])
     assert first['decoded_native_pixels_sha256'] == hashlib.sha256(image.tobytes()).hexdigest()
     assert json.loads((output / 'report.json').read_text())['benchmark_version'] == bench.BENCHMARK_VERSION
+    assert report['verification']['cadence']['version'] == 'capture-cadence-v2'
+    assert report['quality_by_phase']
+    assert report['quality_post_verified_lock_scan'] == []  # no verified lock in this historical synthetic recording
+    assert report['live_distance']['samples'] == 0  # absence is not a measured zero distance
     assert (output / 'spaces.json').is_file()
 
 
