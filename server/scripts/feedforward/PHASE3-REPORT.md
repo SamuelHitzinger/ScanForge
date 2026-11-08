@@ -1,5 +1,11 @@
 # Phase 3 implementation handoff — 2026-10-28
 
+Historical implementation report. The nonworking TRELLIS completion option and
+native VGGT/MASt3R-SLAM run/probe options were retired during the 2026-11-09 cleanup.
+The results and earlier interface descriptions below are retained as history;
+use the [current guide](README.md) for supported commands. Canonical external-output
+conversion and saved-result compatibility remain supported.
+
 Implemented only the assigned files; no commits, pushes, state-changing repository
 git commands, or edits to `docs/`. All tools are opt-in Python APIs/CLIs. Default
 Phase 1 stages and measured exports remain unchanged. Other builders' files were

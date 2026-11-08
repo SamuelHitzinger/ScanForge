@@ -1,4 +1,4 @@
-"""Opt-in recovery adapters for MapAnything, VGGT and MASt3R-SLAM.
+"""Opt-in MapAnything recovery and canonical external-output conversion.
 
 These publish PoseResult candidates without selecting them. A hash-bound baseline
 failure record (or explicit force) is mandatory. Learned metric output remains
@@ -28,11 +28,19 @@ from ..provenance import atomic_json, mask_directory, sha256
 from .contract import Component, FramePose, Points, PoseResult, backend_block, config_hash, write_revision
 
 BACKENDS = ('mapanything', 'vggt', 'mast3r_slam')
+# BACKENDS also covers saved/external bridge formats, not executable native runners.
+NATIVE_BACKENDS = ('mapanything',)
 VERSIONS = {'mapanything': '3d10cf7a3016fc0f9bb13a071ee66c47b10be0d9',
             'vggt': 'a288dd0f14786c93483e45524328726ab7b1b4ce',
             'mast3r_slam': 'e6f4e3d474fad0e11f561482012be864ba8c3f17'}
 SCRIPTS = Path(__file__).resolve().parents[3] / 'scripts/feedforward'
 DEFAULT_IMAGE = 'scanforge-feedforward:sm120'
+
+
+def _require_native_backend(backend):
+    if backend not in NATIVE_BACKENDS:
+        raise ValueError(f'Unsupported native recovery backend {backend!r}; use mapanything. '
+                         'Canonical external outputs remain supported by convert_output.')
 
 
 def _read(path):
@@ -217,6 +225,7 @@ def prepare_input(job_dir, destination, *, backend, force=False):
 
 
 def _execute(backend, cfg, args, *, work=None, timeout=60):
+    _require_native_backend(backend)
     name = 'scanforge-feedforward-' + uuid.uuid4().hex
     command = ['docker', 'run', '--rm', '--name', name, '--gpus', 'all',
                '-v', f'{SCRIPTS.resolve()}:/adapter:ro']
@@ -237,8 +246,7 @@ def _execute(backend, cfg, args, *, work=None, timeout=60):
 
 
 def probe_environment(backend='mapanything', cfg=None):
-    if backend not in BACKENDS:
-        raise ValueError('Unknown feed-forward backend')
+    _require_native_backend(backend)
     cfg = dict(cfg or {})
     try:
         p = _execute(backend, cfg, ['--probe'], timeout=float(cfg.get('probe_timeout_s', 60)))
@@ -395,6 +403,7 @@ def _code_hash():
 
 
 def run_feedforward(job_dir, backend='mapanything', cfg=None, *, force=False):
+    _require_native_backend(backend)
     root, cfg = Path(job_dir).resolve(), dict(cfg or {})
     gate = require_recovery(root, force=force)
     work = root / 'alternatives/feedforward' / uuid.uuid4().hex[:16]
@@ -439,7 +448,7 @@ def run_feedforward(job_dir, backend='mapanything', cfg=None, *, force=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('job', type=Path, nargs='?')
-    parser.add_argument('--backend', choices=BACKENDS, default='mapanything')
+    parser.add_argument('--backend', choices=NATIVE_BACKENDS, default='mapanything')
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--probe', action='store_true')
     parser.add_argument('--cache', type=Path)

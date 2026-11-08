@@ -99,13 +99,33 @@ def test_closed_export_keeps_measured_files_and_labels_additions(tmp_path):
     assert layer['hypothetical'] is True and layer['coordinates'] == 'output'
 
 
-def test_trellis_probe_uses_actual_vram(monkeypatch):
+@pytest.mark.parametrize('options', [['--probe-trellis'], ['--method', 'trellis2']])
+def test_retired_completion_options_rejected_before_work(monkeypatch, options):
+    import subprocess
+    import sys
     from scanforge_server.handheld import completion
-    monkeypatch.setattr(completion, 'probe_gpus', lambda: [{'name': 'test', 'memory_mib': 16303}])
-    result = completion.probe_trellis()
-    assert not result['ok']
-    assert '24 GB' in result['status']
-    assert result['gpus'][0]['memory_mib'] == 16303
+    def unexpected(*a, **kw):
+        pytest.fail('A retired completion option started work or probed a GPU')
+    monkeypatch.setattr(subprocess, 'run', unexpected)
+    monkeypatch.setattr(completion, 'complete_job', unexpected)
+    monkeypatch.setattr(sys, 'argv', ['completion', 'unused-job', *options])
+    with pytest.raises(SystemExit) as error:
+        completion.main()
+    assert error.value.code == 2
+
+
+def test_geometric_completion_cli_remains_available(monkeypatch, tmp_path, capsys):
+    import sys
+    from scanforge_server.handheld import completion
+    calls = []
+    def complete(job, **options):
+        calls.append((job, options))
+        return {'method': 'planar-hole-cap-v1'}
+    monkeypatch.setattr(completion, 'complete_job', complete)
+    monkeypatch.setattr(sys, 'argv', ['completion', str(tmp_path), '--method', 'geometric', '--epsilon', '0.0001'])
+    completion.main()
+    assert calls == [(tmp_path, {'epsilon': .0001})]
+    assert json.loads(capsys.readouterr().out)['method'] == 'planar-hole-cap-v1'
 
 
 def test_completion_rejects_stale_evidence(tmp_path):

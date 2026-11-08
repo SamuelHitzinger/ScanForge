@@ -1,8 +1,4 @@
-"""Isolated native bridges. MapAnything consumes calibrated, object-only crops.
-
-VGGT/MASt3R-SLAM are probe adapters until their masked/camera/trajectory bridges
-are validated; installing a package alone never falsely marks them executable.
-"""
+"""Isolated MapAnything runner for calibrated, object-only recovery crops."""
 import argparse
 import importlib.util
 import hashlib
@@ -19,6 +15,12 @@ CHECKPOINT_REVISION = '00f9c245bbcb60522d1ed7f9e9d88462c6e3f38a'
 DINO_REVISION = '7764ea0f912e53c92e82eb78a2a1631e92725fc8'
 WEIGHTS_SHA256 = 'fa06c0fdccefc5048e072c85935d5789b1e36b307f3859033c17f9dcb9fd5201'
 CONFIG_SHA256 = '65701d09d99ed37a21d295f0d138978b3d584ab3bccdbcb4a2853da212b676c5'
+NATIVE_BACKENDS = ('mapanything',)
+
+
+def _require_native_backend(backend):
+    if backend not in NATIVE_BACKENDS:
+        raise ValueError(f'Unsupported native recovery backend {backend!r}; use mapanything')
 
 
 def fit_calibrated_pose(points_world, valid, K, native_camera_to_world):
@@ -61,18 +63,17 @@ def fit_calibrated_pose(points_world, valid, K, native_camera_to_world):
 
 
 def probe(backend):
+    _require_native_backend(backend)
     import torch
     if not torch.cuda.is_available():
         raise RuntimeError('CUDA not available inside isolated environment')
     value = torch.randn(32, 32, device='cuda')
     assert torch.isfinite(value @ value).all()
     torch.cuda.synchronize()
-    module = {'mapanything': 'mapanything', 'vggt': 'vggt', 'mast3r_slam': 'mast3r_slam'}[backend]
+    module = 'mapanything'
     installed = importlib.util.find_spec(module) is not None
     if not installed:
         raise RuntimeError(module + ' package/checkpoint not installed in this isolated image')
-    if backend != 'mapanything':
-        raise RuntimeError(backend + ' native masked-input/trajectory bridge not validated; external adapter only')
     from mapanything.models import MapAnything
     from mapanything.utils.image import preprocess_inputs
     return {'ok': True, 'backend': backend, 'upstream': VERSION, 'checkpoint': CHECKPOINT,
@@ -146,9 +147,10 @@ def infer_views(views, *, size=518, diagnostic_dir=None):
 
 
 def run(source, output):
-    import torch
     source = Path(source)
     manifest = json.loads((source / 'manifest.json').read_text())
+    _require_native_backend(manifest['backend'])
+    import torch
     camera = manifest['intrinsics']
     records = {f['id']: f for f in manifest['frames']}
     frame_ids, poses, diagnostics = [], [], []
@@ -187,7 +189,7 @@ def run(source, output):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--backend', choices=['mapanything', 'vggt', 'mast3r_slam'], default='mapanything')
+    parser.add_argument('--backend', choices=NATIVE_BACKENDS, default='mapanything')
     parser.add_argument('--probe', action='store_true')
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--input')
@@ -218,8 +220,6 @@ def main():
         if args.output:
             Path(args.output).write_text(json.dumps(result), encoding='utf-8')
     else:
-        if args.backend != 'mapanything':
-            raise RuntimeError('Native masked-input/trajectory bridge not validated for ' + args.backend)
         run(args.input, args.output)
 
 

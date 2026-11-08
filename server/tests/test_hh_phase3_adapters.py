@@ -323,16 +323,24 @@ def test_object_crop_excludes_occluder_and_preserves_pixel_coordinates():
     np.testing.assert_allclose(cropped_pixel[:2]/cropped_pixel[2] + [x0, y0], original_pixel[:2]/original_pixel[2])
 
 
-def test_feedforward_conversion_does_not_join_tracklets(tmp_path):
-    from scanforge_server.handheld.poses.feedforward import convert_output
+@pytest.mark.parametrize('backend', ['vggt', 'mast3r_slam'])
+def test_external_feedforward_conversion_and_saved_revision_remain_supported(tmp_path, backend):
+    from scanforge_server.handheld.poses.feedforward import convert_output, prepare_input
+    from scanforge_server.handheld.poses.contract import read_revision
     result = pose_job(tmp_path)
-    manifest = {'backend': 'vggt', 'intrinsics': result.intrinsics, 'frame_ids': [0, 1, 2],
+    prepared = prepare_input(tmp_path, tmp_path / 'external-input', backend=backend, force=True)
+    assert prepared['backend'] == backend
+    manifest = {'backend': backend, 'intrinsics': result.intrinsics, 'frame_ids': [0, 1, 2],
                 'components': [{'id': 0, 'frame_ids': [0, 1]}, {'id': 1, 'frame_ids': [2]}]}
     native = {'frame_ids': [0, 1, 2], 'camera_to_world': [np.eye(4).tolist()]*3,
               'intrinsics': result.intrinsics, 'units': 'model'}
     converted = convert_output(manifest, native)
     assert [f.component for f in converted.frames] == [0, 0, 1]
     assert converted.joins == []
+    write_revision(converted, tmp_path / 'poses', input_fingerprint={}, model_revisions={}, code_version='external-bridge')
+    saved = read_revision(tmp_path / 'poses', backend, converted.revision)
+    assert saved.backend['name'] == backend
+    assert [f.component for f in saved.frames] == [0, 0, 1]
     native['units'] = 'm'
     with pytest.raises(ValueError, match='scale'):
         convert_output(manifest, native)
@@ -360,14 +368,92 @@ def test_refinement_blocked_run_persists_report(tmp_path, monkeypatch):
     assert not (tmp_path / 'output').exists()
 
 
-@pytest.mark.parametrize('backend', ['mapanything', 'vggt', 'mast3r_slam'])
-def test_feedforward_probe_blocked_paths(backend, monkeypatch):
+def test_mapanything_probe_reports_missing_runtime(monkeypatch):
     from scanforge_server.handheld.poses.feedforward import probe_environment
     def unavailable(*a, **kw):
         raise FileNotFoundError('isolated runtime unavailable')
     monkeypatch.setattr(subprocess, 'run', unavailable)
-    report = probe_environment(backend)
+    report = probe_environment('mapanything')
     assert not report['ok'] and 'not evaluated' in report['status']
+
+
+@pytest.mark.parametrize('backend', ['vggt', 'mast3r_slam'])
+@pytest.mark.parametrize('entrypoint', ['probe_environment', 'run_feedforward', '_execute'])
+def test_retired_native_backends_rejected_before_process_or_gate(tmp_path, monkeypatch, backend, entrypoint):
+    from scanforge_server.handheld.poses import feedforward as ff
+    def unexpected(*a, **kw):
+        pytest.fail('A retired native backend reached a recovery gate or spawned a process')
+    monkeypatch.setattr(subprocess, 'run', unexpected)
+    monkeypatch.setattr(ff, 'require_recovery', unexpected)
+    with pytest.raises(ValueError, match='Unsupported native recovery backend'):
+        if entrypoint == 'probe_environment':
+            ff.probe_environment(backend)
+        elif entrypoint == 'run_feedforward':
+            ff.run_feedforward(tmp_path, backend)
+        else:
+            ff._execute(backend, {}, ['--probe'])
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('backend', ['vggt', 'mast3r_slam'])
+def test_feedforward_cli_rejects_retired_native_backend(monkeypatch, backend):
+    import sys
+    from scanforge_server.handheld.poses import feedforward as ff
+    def unexpected(*a, **kw):
+        pytest.fail('Retired CLI selection reached a native backend')
+    monkeypatch.setattr(ff, 'probe_environment', unexpected)
+    monkeypatch.setattr(ff, 'run_feedforward', unexpected)
+    monkeypatch.setattr(sys, 'argv', ['feedforward', '--probe', '--backend', backend])
+    with pytest.raises(SystemExit) as error:
+        ff.main()
+    assert error.value.code == 2
+
+
+@pytest.fixture
+def native_feedforward_runner():
+    import importlib.util
+    from pathlib import Path
+    script = Path(__file__).parents[1] / 'scripts/feedforward/runner.py'
+    spec = importlib.util.spec_from_file_location('phase3_mapanything_runner', script)
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    return runner
+
+
+@pytest.mark.parametrize('backend', ['vggt', 'mast3r_slam'])
+def test_native_runner_rejects_retired_backend_before_torch(tmp_path, monkeypatch, backend, native_feedforward_runner):
+    import builtins
+    import sys
+    imported = builtins.__import__
+    def guarded(name, *a, **kw):
+        if name == 'torch' or name.startswith('torch.'):
+            pytest.fail('A retired native backend imported torch before rejecting the selection')
+        return imported(name, *a, **kw)
+    monkeypatch.setattr(builtins, '__import__', guarded)
+    runner = native_feedforward_runner
+    with pytest.raises(ValueError, match='Unsupported native recovery backend'):
+        runner.probe(backend)
+    atomic_json(tmp_path / 'input/manifest.json', {'backend': backend})
+    with pytest.raises(ValueError, match='Unsupported native recovery backend'):
+        runner.run(tmp_path / 'input', tmp_path / 'output.json')
+    assert not (tmp_path / 'output.json').exists()
+    monkeypatch.setattr(sys, 'argv', ['runner', '--probe', '--backend', backend])
+    with pytest.raises(SystemExit) as error:
+        runner.main()
+    assert error.value.code == 2
+
+
+def test_native_runner_retains_mapanything_probe_cli(monkeypatch, capsys, native_feedforward_runner):
+    import sys
+    calls = []
+    def probe(backend):
+        calls.append(backend)
+        return {'ok': True, 'backend': backend}
+    monkeypatch.setattr(native_feedforward_runner, 'probe', probe)
+    monkeypatch.setattr(sys, 'argv', ['runner', '--probe', '--backend', 'mapanything'])
+    native_feedforward_runner.main()
+    assert calls == ['mapanything']
+    assert json.loads(capsys.readouterr().out.split('=', 1)[1])['backend'] == 'mapanything'
 
 
 def test_feedforward_gating_happens_before_environment_launch(tmp_path, monkeypatch):
@@ -426,13 +512,8 @@ def test_feedforward_native_reprojection_matches_pose_contract(tmp_path):
     assert check['max_px'] < 1e-6
 
 
-def test_mapanything_pose_fit_uses_fixed_calibrated_intrinsics():
-    import importlib.util
-    from pathlib import Path
-    script = Path(__file__).parents[1] / 'scripts/feedforward/runner.py'
-    spec = importlib.util.spec_from_file_location('phase3_mapanything_runner', script)
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
+def test_mapanything_pose_fit_uses_fixed_calibrated_intrinsics(native_feedforward_runner):
+    runner = native_feedforward_runner
     yy, xx = np.indices((32, 32))
     K = np.array([[40, 0, 15.5], [0, 40, 15.5], [0, 0, 1.]])
     depth = 2 + .1*np.sin(xx/4)*np.cos(yy/4)

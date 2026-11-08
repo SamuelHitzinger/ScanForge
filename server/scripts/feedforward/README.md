@@ -7,6 +7,8 @@ recovery pose revision or replace the default measured mesh automatically.
 
 `handheld.poses.feedforward` exposes `record_failure`, `require_recovery`,
 `prepare_input`, `convert_output`, `probe_environment`, and `run_feedforward`.
+MapAnything is the only supported native run/probe backend. Native API and CLI
+selections are checked before launching Docker or probing a GPU.
 The recovery gate requires a baseline `colmap_masked` / `bundlesdf` failure report
 with failed registration or registration coverage below a recorded threshold.
 The report and current camera/frame/mask/selection inputs are hash-bound; a changed
@@ -40,13 +42,14 @@ The returned camera-to-world poses are inverted into `PoseResult.T_CO`. Units `m
 and scale status `metric` are provisional backend claims; §8 export calibration
 remains required. Every candidate revision records that requirement explicitly.
 
-VGGT and MASt3R-SLAM expose probes and canonical-output conversion through the same
-contract. Their native masked-input/trajectory bridges and weights are not installed
-or validated in this image: the run path returns an explicit blocked report. They
-are not silently substituted for failed baseline methods. `convert_output` supports
-external bridges using calibrated common intrinsics, frame IDs, separate component
-membership and rigid OpenCV camera-to-world matrices; unknown IDs/metric claims are
-rejected. A future native bridge must pass that contract before use.
+The nonworking VGGT and MASt3R-SLAM native run/probe selections have been retired.
+Their names and version metadata remain supported for existing saved revisions and
+external canonical-output conversion. `prepare_input(..., backend='vggt')` or
+`backend='mast3r_slam'` can still write inputs for an external bridge; neither
+launches a native engine. `convert_output` accepts those external results using
+calibrated common intrinsics, frame IDs, separate component membership and rigid
+OpenCV camera-to-world matrices. Unknown IDs and unsupported metric claims are
+rejected. Conversion publishes no automatic selection or accuracy certificate.
 
 ## Isolated setup and weights
 
@@ -71,7 +74,6 @@ The generic API enforces process timeouts and removes its named container on tim
 
 ```powershell
 python -m scanforge_server.handheld.completion JOB
-python -m scanforge_server.handheld.completion --probe-trellis
 python -m scanforge_server.handheld.merge_static HANDHELD_JOB STATIC_JOB
 python -m scanforge_server.handheld.merge_static HANDHELD_JOB STATIC_JOB --fuse-base
 ```
@@ -86,11 +88,12 @@ has its own hash-bound evidence and report explicitly identifying hypothetical
 geometry. Existing `model.*`, `report.json`, `evidence.json` are never replaced.
 STL is geometry-only, Z-up, mm for metric inputs; GLB uses evidence colours.
 
-TRELLIS.2 is probed with nvidia-smi. The measured RTX 5080 has 16,303 MiB; the
-documented minimum is 24 GB. The result is `not run: needs >=24 GB VRAM`.
-No smaller/offloaded variant was evaluated. Even on a larger GPU, an aligned
-partial-mesh completion bridge must be validated before image-to-3D generation
-could satisfy the measured-face preservation contract.
+Geometric completion is the supported CLI method (`--method geometric` remains
+accepted). The TRELLIS.2 placeholder and GPU probe have been retired because no
+aligned partial-mesh completion bridge was implemented. Historical bring-up results
+remain under `evidence/` and in `PHASE3-REPORT.md`; they are not current commands.
+The Python `Completer` interface remains available for separately evaluated methods
+that satisfy the measured-face preservation contract.
 
 `merge_static.register_similarity` uses normalized FPFH and scaling RANSAC,
 24 principal-axis hypotheses, similarity ICP, mutual residual/inlier checks,

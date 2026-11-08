@@ -8,9 +8,7 @@ geometric implementation. Closed exports have their own sidecar and report.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
-import subprocess
 import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -157,36 +155,6 @@ def validate_completion(measured, candidate, labels, *, epsilon=1e-6):
             'observed_faces': int((values == 0).sum()), 'added_faces': len(candidate.faces) - n}
 
 
-def probe_gpus():
-    p = subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader,nounits'],
-                       capture_output=True, text=True, check=True, timeout=20)
-    return [{'name': row.rsplit(',', 1)[0].strip(), 'memory_mib': int(row.rsplit(',', 1)[1])}
-            for row in p.stdout.splitlines() if row.strip()]
-
-
-def probe_trellis():
-    report = {'method': 'TRELLIS.2', 'minimum_vram_gib': 24,
-              'requirement_source': 'https://github.com/microsoft/TRELLIS.2',
-              'smaller_variant_or_offloading': 'not evaluated; no measured fit claimed'}
-    try:
-        report['gpus'] = probe_gpus()
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        return {**report, 'ok': False, 'status': 'not run: GPU probe failed: ' + str(exc)}
-    if max((g['memory_mib'] for g in report['gpus']), default=0) < 24 * 1024:
-        return {**report, 'ok': False, 'status': 'not run: needs >=24 GB VRAM'}
-    # Image-to-3D generation is not itself an aligned partial-mesh completion API.
-    installed = importlib.util.find_spec('trellis2') is not None
-    return {**report, 'ok': False, 'installed': installed,
-            'status': 'not run: aligned partial-mesh TRELLIS.2 completion bridge is not validated'}
-
-
-class TrellisCompleter(Completer):
-    name = 'TRELLIS.2'
-
-    def complete(self, measured):
-        raise RuntimeError(probe_trellis()['status'])
-
-
 def _read(path):
     return json.loads(Path(path).read_text(encoding='utf-8'))
 
@@ -267,18 +235,11 @@ def complete_job(job_dir, *, completer=None, epsilon=1e-6):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('job', nargs='?', type=Path)
-    parser.add_argument('--probe-trellis', action='store_true')
-    parser.add_argument('--method', choices=['geometric', 'trellis2'], default='geometric')
+    parser.add_argument('job', type=Path)
+    parser.add_argument('--method', choices=['geometric'], default='geometric')
     parser.add_argument('--epsilon', type=float, default=1e-6)
     args = parser.parse_args()
-    if args.probe_trellis:
-        print(json.dumps(probe_trellis(), indent=2))
-    elif args.job:
-        print(json.dumps(complete_job(args.job, completer=TrellisCompleter() if args.method == 'trellis2' else None,
-                                      epsilon=args.epsilon), indent=2))
-    else:
-        parser.error('job or --probe-trellis required')
+    print(json.dumps(complete_job(args.job, epsilon=args.epsilon), indent=2))
 
 
 if __name__ == '__main__':
