@@ -8,7 +8,7 @@ import pytest
 
 from scanforge_server.handheld.bundle import Bundle, R_CAM_FROM_DEVICE, _gaps
 from scanforge_server.handheld.synthetic import SceneSpec, make_scene
-from test_handheld import make_bundle
+from recording_fixtures import make_bundle
 
 
 @pytest.fixture(scope="module")

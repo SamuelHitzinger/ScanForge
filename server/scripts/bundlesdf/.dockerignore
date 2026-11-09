@@ -1,8 +1,0 @@
-*
-!Dockerfile
-!patch_occ.py
-!scanforge_occ.py
-!patch_build.py
-!patch_continual.py
-!patch_route.py
-!scanforge_route.py

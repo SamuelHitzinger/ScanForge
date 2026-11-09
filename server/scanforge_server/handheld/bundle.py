@@ -65,7 +65,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..pipeline.tools import ToolError
+from scanforge_server.tools import ToolError
 from .capture_calibration import CalibrationResolver
 from .capture_cadence import capture_cadence
 

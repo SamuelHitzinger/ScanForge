@@ -15,8 +15,8 @@ from scanforge_server.handheld.bundle import Bundle
 from scanforge_server.handheld.ingest import st_ingest
 from scanforge_server.handheld.provenance import StageProvenance
 from scanforge_server.handheld.synthetic import SceneSpec, make_scene
-from scanforge_server.pipeline.stages import Context
-from scanforge_server.pipeline.tools import ToolError
+from scanforge_server.runtime import Context
+from scanforge_server.tools import ToolError
 
 
 def test_lut_directions_and_round_trip():
@@ -57,20 +57,6 @@ def rows(n=120, fps=30):
                  sharpness=float(i % 5), roi=[.2, .2, .8, .8], transitions=[]) for i in range(n)]
 
 
-def test_track_whole_duration_mandatory_overflow_and_stop():
-    fs = rows()
-    fs[52]['transitions'] = ['roi_loss']
-    selected, report = a.select_frames(fs, 2, Settings(hh_max_track_frames=20, hh_track_hard_cap=50,
-                                                     hh_max_pose_frames=12, hh_max_track_gap_s=.2))
-    track = [f for f in selected if f['use']['track']]
-    assert {2, 3, 4, 5, 6, 51, 52, 53} <= {f['id'] for f in track}
-    assert track[0]['id'] == 0 and track[-1]['id'] == 119
-    assert max(np.diff([f['t'] for f in track])) <= .200001
-    assert 20 < len(track) <= 50 and report['overflow'] and report['warnings']
-    pose = [f for f in selected if f['use']['pose']]
-    assert len(pose) <= 12 and all(f['use']['track'] for f in pose)
-    with pytest.raises(ToolError, match='recording too long for the tracking budget'):
-        a.select_frames(fs, 2, Settings(hh_max_track_frames=10, hh_track_hard_cap=12))
 
 
 def test_depth_pairing_never_crosses_drop_or_gap():
@@ -392,22 +378,3 @@ def test_source_camera_schema_with_only_per_frame_intrinsics(scene, tmp_path):
     rgb = a.camera(tmp_path)['source']['rgb']
     assert len(rgb['intrinsics']) == 9
     assert rgb['reference'] == [160, 120]
-
-
-def test_mandatory_frames_count_towards_cadence_without_false_overflow():
-    fs = rows(12, 10)
-    for f in fs:
-        f['phase'] = 'upright' if 2 <= f['id'] <= 9 else 'scan'
-    chosen, budget = a.select_frames(fs, 0, Settings(hh_max_track_frames=10, hh_track_hard_cap=10))
-    assert {f['id'] for f in chosen if f['use']['track']} == {0, 2, 3, 4, 5, 6, 7, 8, 9, 11}
-    assert budget['observed_max_gap_s'] <= .200001
-
-
-def test_stride_satisfies_count_and_gap_before_using_overflow():
-    fs = rows(10, 10)
-    for f in fs:
-        f['phase'] = 'upright' if f['id'] in (1, 5, 6) else 'scan'
-    chosen, budget = a.select_frames(fs, 0, Settings(hh_max_track_frames=6, hh_track_hard_cap=6,
-                                                   hh_max_track_gap_s=.3))
-    assert {f['id'] for f in chosen if f['use']['track']} == {0, 1, 3, 5, 6, 9}
-    assert budget['overflow'] is False

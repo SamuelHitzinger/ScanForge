@@ -10,7 +10,7 @@ from scanforge_server.handheld import capture_benchmark as bench
 from scanforge_server.handheld import adapter as a
 from scanforge_server.handheld.bundle import Bundle
 from scanforge_server.handheld.synthetic import SceneSpec, make_scene
-from scanforge_server.pipeline.tools import ToolError
+from scanforge_server.tools import ToolError
 from test_hh_adapter import rewrite_metadata
 
 

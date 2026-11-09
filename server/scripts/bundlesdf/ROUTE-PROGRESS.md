@@ -1,3 +1,5 @@
+> Historical v1 engine guide. This engine is removed from v2. Use main to inspect the previous implementation; evidence files remain preserved.
+
 # BundleSDF route — implementation progress (contract: docs/BUNDLESDF-ROUTE.md)
 
 Resume from the last "Next" entry. Keep entries short: findings, decisions, done/next.

@@ -1,3 +1,5 @@
+> Historical v1 engine guide. This engine is removed from v2. Use main to inspect the previous implementation; evidence files remain preserved.
+
 # BundleSDF bring-up record — 2026-10-28
 
 Start approximately 21:12 Europe/Zurich (UTC+1), completed about 23:04: roughly

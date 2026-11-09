@@ -30,7 +30,7 @@ import cv2
 import numpy as np
 
 from ..config import settings
-from ..pipeline.tools import Cancelled, ToolError
+from scanforge_server.tools import Cancelled, ToolError
 from .bundle import Bundle, R_CAM_FROM_DEVICE
 from .capture_calibration import CalibrationResolver, DERIVATION_VERSION, RadialLUT, extrinsics_metres, lens_spec, lut_from_spec, pair_depth, rgb_K, scaled_K
 
@@ -463,167 +463,38 @@ def _roi_iou(a, b):
     return intersection/union if union > 0 else 0.
 
 
-def _pose_subset(fs, times, chosen, mandatory_pose, cfg):
-    """Pose frames (working images) and the dense hint, chosen among the tracking frames."""
-    if len(mandatory_pose) > cfg.hh_max_pose_frames:
-        raise ToolError(f'Seed and upright phase require {len(mandatory_pose)} pose frames, exceeding pose budget {cfg.hh_max_pose_frames}')
-    pose = set(mandatory_pose)
-    candidates = sorted(chosen-pose)
-    slots = min(cfg.hh_max_pose_frames-len(pose), len(candidates))
-    # Time bins (not ID bins); one quality/overlap-ranked choice in each bin.
-    edges = np.linspace(times[0], times[-1]+1e-9, slots+1) if slots else []
-    for lo, hi in zip(edges, edges[1:]):
-        pool = [i for i in candidates if lo <= times[i] < hi]
-        if pool:
-            best = max(pool, key=lambda i: (fs[i].get('sharpness', 0)*(0.5+0.5*_roi_iou(fs[i].get('roi'), fs[max(0, i-1)].get('roi'))), -abs(times[i]-(lo+hi)/2)))
-            pose.add(best)
-    # Empty bins are filled by farthest temporal support, with sharpness as tie-break.
-    while len(pose) < min(cfg.hh_max_pose_frames, len(chosen)):
-        remaining = chosen-pose
-        best = max(remaining, key=lambda i: (min(abs(times[i]-times[j]) for j in pose), fs[i].get('sharpness', 0)))
-        pose.add(best)
-    sorted_pose = sorted(pose)
-    dense = {sorted_pose[i] for i in np.linspace(0, len(sorted_pose)-1, min(len(pose), cfg.hh_max_dense_frames), dtype=int)}
-    return pose, dense
 
 
 def select_route_frames(frames, seed_id, cfg=settings):
-    """BundleSDF route (docs/BUNDLESDF-ROUTE.md R2): a dense RGB-D stream, not sparse coverage.
+    """Bounded v2 observations. Selection does not require depth or estimate poses.
 
-    Tracking frames are every RGB frame with paired depth, at most one per depth sample (the
-    nearest in time, so the stream never exceeds the recorded depth rate), thinned uniformly
-    to hh_track_hard_cap if longer. The seed frame is always kept (masks start there). Below
-    bundlesdf_min_fps of RGB-D the recording is refused: BundleSDF tracks frame to frame and
-    would otherwise silently bridge large motions. Pose/dense subsets are chosen as in the
-    classic route, among the tracking frames.
+    use.track names segmentation images; use.pose is the retained working-image
+    compatibility field, not pose validity. All source rows remain in frames.json.
     """
-    fs = [dict(f) for f in sorted(frames, key=lambda f: (f['t'], f['id']))]
+    fs = [dict(f) for f in sorted(frames, key=lambda f:(f['t'],f['id']))]
     ids = [f['id'] for f in fs]
     if not fs or seed_id not in ids:
         raise ToolError('The tapped frame could not be decoded')
-    cap = cfg.hh_track_hard_cap
-    if min(cap, cfg.hh_max_pose_frames, cfg.hh_max_dense_frames) < 1:
-        raise ToolError('Handheld frame budgets must be positive')
-    if any(b <= a for a, b in zip(ids, ids[1:])):
-        raise ToolError('Frame ids must increase with time for the BundleSDF video')
-    times = np.array([f['t'] for f in fs])
-    nearest = {}
-    for i, f in enumerate(fs):
-        d = f.get('depth')
-        if d is None:
-            continue
-        key = (d.get('chunk'), d.get('chunk_frame')) if 'chunk' in d else ('t', d.get('t'))
-        if key not in nearest or abs(d.get('dt_ms', 0)) < abs(fs[nearest[key]]['depth'].get('dt_ms', 0)):
-            nearest[key] = i
-    paired = sorted(nearest.values())
-    if len(paired) < 2:
-        raise ToolError('The BundleSDF route needs an RGB-D video, but fewer than two frames have paired depth.')
-    seed = ids.index(seed_id)
-    chosen, thinned = list(paired), len(paired) > cap
-    if thinned:
-        chosen = [paired[k] for k in np.unique(np.round(np.linspace(0, len(paired)-1, cap)).astype(int))]
-    if seed not in chosen:
-        if len(chosen) >= cap:
-            chosen.remove(min(chosen, key=lambda i: (abs(times[i]-times[seed]), i)))
-        chosen = sorted(chosen + [seed])
-    rgbd = [i for i in chosen if fs[i].get('depth') is not None]
-    span = float(times[rgbd[-1]]-times[rgbd[0]])
-    cadence = (len(rgbd)-1)/span if span > 0 else 0.
-    gaps = np.diff(times[rgbd])
-    longest = float(gaps.max()) if len(gaps) else 0.
-    if cadence < cfg.bundlesdf_min_fps:
-        raise ToolError(f'BundleSDF tracking needs at least {cfg.bundlesdf_min_fps:g} RGB-D frames per second, '
-                        f'but this recording gives {cadence:.1f} fps ({len(rgbd)} frames with depth over {span:.1f} s). '
-                        'Record again with depth enabled for the whole scan.')
-    chosen = set(chosen)
-    mandatory_pose = {seed} | {i for i in chosen if fs[i].get('phase') == 'upright'}
-    # Bound the mandatory working images by the pose budget, keeping the seed.
-    if len(mandatory_pose) > cfg.hh_max_pose_frames:
-        upright = sorted(mandatory_pose - {seed})
-        keep = ([upright[k] for k in np.linspace(0, len(upright)-1, cfg.hh_max_pose_frames-1, dtype=int)]
-                if cfg.hh_max_pose_frames > 1 else [])
-        mandatory_pose = {seed, *keep}
-    pose, dense = _pose_subset(fs, times, chosen, mandatory_pose, cfg)
-    for i, f in enumerate(fs):
-        f['use'] = dict(track=i in chosen, pose=i in pose, dense=i in dense)
-    warnings = []
-    if thinned:
-        warnings.append(f'Recording longer than the BundleSDF budget: {len(paired)} RGB-D frames thinned uniformly to '
-                        f'{len(chosen)} ({cadence:.1f} fps).')
-    actual = sorted(chosen)
-    return fs, dict(route='bundlesdf', track=len(chosen), pose=len(pose), dense_hint=len(dense), stride=None,
-                    overflow=False, rgbd_frames=len(paired), unpaired_rgb=len(fs)-len(paired), thinned=thinned,
-                    hard_cap=cap, cadence_fps=cadence, min_fps=cfg.bundlesdf_min_fps, longest_gap_s=longest,
-                    observed_max_gap_s=float(max(np.diff(times[actual]), default=0)),
-                    mandatory_ids=[fs[i]['id'] for i in sorted(mandatory_pose)], warnings=warnings)
-
-
-def select_frames(frames, seed_id, cfg=settings):
-    """Whole-duration stride, mandatory event neighbours; pose subset by time,
-    sharpness and ROI overlap. Capture gaps are reported separately from sampling
-    gaps: no selector can manufacture missing observations.
-    """
-    fs = [dict(f) for f in sorted(frames, key=lambda f: (f['t'], f['id']))]
-    if not fs or seed_id not in {f['id'] for f in fs}:
-        raise ToolError('The tapped frame could not be decoded')
-    if min(cfg.hh_max_track_frames, cfg.hh_track_hard_cap, cfg.hh_max_pose_frames, cfg.hh_max_dense_frames) < 1 or cfg.hh_max_track_gap_s <= 0:
-        raise ToolError('Handheld frame budgets and maximum gap must be positive')
-    n = len(fs)
-    times = np.array([f['t'] for f in fs])
-    gaps = np.flatnonzero(np.diff(times) > cfg.hh_max_track_gap_s+1e-6)
-    mandatory_pose = {i for i, f in enumerate(fs) if f['id'] == seed_id or f.get('phase') == 'upright'}
-    mandatory = mandatory_pose | {0, n-1}
-    for i, f in enumerate(fs):
-        if f.get('transitions'):
-            mandatory.update(range(max(0, i-1), min(n, i+2)))
-    for i in gaps:
-        mandatory.update([int(i), int(i+1)])
-    # Test each stride against actual timestamps, within uninterrupted runs.
-    # Mandatory frames can change the count non-monotonically with stride. Check
-    # BOTH constraints before falling back to the explicit overflow budget.
-    chosen, stride = None, 1
-    fallback, fallback_stride, smallest = None, 1, n
-    blocks = np.split(np.arange(n), gaps+1)
-    for s in range(n, 0, -1):
-        ids = set(mandatory)
-        good = True
-        for block in blocks:
-            uniform = list(block[::s])
-            if uniform[-1] != block[-1]:
-                uniform.append(int(block[-1]))
-            ids.update(int(i) for i in uniform)
-            covered = sorted(i for i in ids if block[0] <= i <= block[-1])
-            if any(times[b]-times[a] > cfg.hh_max_track_gap_s+1e-6 for a, b in zip(covered, covered[1:])):
-                good = False
-                break
-        if good:
-            smallest = min(smallest, len(ids))
-            if len(ids) <= min(cfg.hh_max_track_frames, cfg.hh_track_hard_cap):
-                chosen, stride = ids, s
-                break
-            if fallback is None and len(ids) <= cfg.hh_track_hard_cap:
-                fallback, fallback_stride = ids, s
-    if chosen is None:
-        chosen, stride = fallback, fallback_stride
-    if chosen is None:
-        raise ToolError(f'recording too long for the tracking budget: {smallest} required frames exceed hard cap {cfg.hh_track_hard_cap}')
-    # A short recording already fits both budgets. Subsampling it merely to
-    # satisfy the maximum gap throws away usable motion overlap (and can drop
-    # predeclared evaluation/calibration observations). Keep its temporal support;
-    # long recordings retain the time/sharpness/ROI policy below.
-    if n <= min(cfg.hh_max_track_frames, cfg.hh_track_hard_cap, cfg.hh_max_pose_frames):
-        chosen, stride = set(range(n)), 1
-    pose, dense = _pose_subset(fs, times, chosen, mandatory_pose, cfg)
-    for i, f in enumerate(fs):
-        f['use'] = dict(track=i in chosen, pose=i in pose, dense=i in dense)
-    warnings = []
-    overflow = len(chosen) > cfg.hh_max_track_frames
-    if overflow:
-        warnings.append(f'Tracking budget explicitly overflowed: {len(chosen)} > {cfg.hh_max_track_frames} (hard cap {cfg.hh_track_hard_cap}); cadence and mandatory frames preserved.')
-    if len(gaps):
-        warnings.append(f'{len(gaps)} source timestamp gap(s) exceed the tracking gap limit; endpoints kept, missing observations unavailable.')
-    actual = sorted(chosen)
-    return fs, dict(track=len(chosen), pose=len(pose), dense_hint=len(dense), stride=stride, overflow=overflow,
-                    max_track_gap_s=cfg.hh_max_track_gap_s, observed_max_gap_s=float(max(np.diff(times[actual]), default=0)),
-                    source_gaps=[dict(before=fs[i]['id'], after=fs[i+1]['id'], seconds=float(times[i+1]-times[i])) for i in gaps],
-                    mandatory_ids=[fs[i]['id'] for i in sorted(mandatory)], warnings=warnings)
+    if cfg.hh_track_hard_cap < 1 or cfg.hh_max_pose_frames < 1:
+        raise ToolError('Observation budgets must be positive')
+    if any(b <= a for a,b in zip(ids,ids[1:])):
+        raise ToolError('Frame ids must increase with time')
+    def subset(source, cap):
+        out = {source[i] for i in np.unique(np.round(np.linspace(0,len(source)-1,min(cap,len(source)))).astype(int))}
+        seed=ids.index(seed_id)
+        if seed not in out:
+            if len(out)>=cap: out.remove(min(out,key=lambda i:abs(i-seed)))
+            out.add(seed)
+        return out
+    chosen=subset(list(range(len(fs))),cfg.hh_track_hard_cap)
+    working=subset(sorted(chosen),cfg.hh_max_pose_frames)
+    for i,f in enumerate(fs): f['use']={'track':i in chosen,'pose':i in working,'dense':False}
+    ts=[fs[i]['t'] for i in sorted(chosen)]
+    warnings=[]
+    if len(chosen)<len(fs): warnings.append(f'Observation budget: selected {len(chosen)} of {len(fs)} RGB frames; original data retained.')
+    if any(b['t']-a['t']>getattr(cfg,'hh_max_track_gap_s',.2) for a,b in zip(fs,fs[1:])):
+        warnings.append('Recording has a source timestamp gap; no missing depth was invented.')
+    return fs, {'route':'v2','track':len(chosen),'pose':len(working),'dense_hint':0,'stride':None,
+        'overflow':False,'thinned':len(chosen)<len(fs),'mandatory_ids':[seed_id],
+        'observed_max_gap_s':float(max(np.diff(ts),default=0)),
+        'source_gaps':[{'from_id':a['id'],'to_id':b['id'],'dt_s':b['t']-a['t']} for a,b in zip(fs,fs[1:]) if b['t']-a['t']>getattr(cfg,'hh_max_track_gap_s',.2)], 'warnings':warnings}

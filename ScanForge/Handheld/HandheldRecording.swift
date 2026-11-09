@@ -264,7 +264,7 @@ enum HandheldFiles {
         return values?.volumeAvailableCapacityForImportantUsage ?? 0
     }
 
-    /// Zips a recording folder (one top-level folder in the archive, as LabStore.zip does). The
+    /// Zips a recording folder (one top-level folder in the archive). The
     /// system's temporary zip is moved into place, so packing needs one extra copy at most.
     static func zip(_ folder: URL, to archive: URL) throws {
         let fm = FileManager.default

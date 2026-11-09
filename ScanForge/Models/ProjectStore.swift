@@ -8,7 +8,6 @@ final class ProjectStore {
     var lastError: String?
     /// Never recover the recording the current foreground capture owns.
     var activeHandheldProjectID: UUID?
-    var activeReferenceProjectID: UUID?
 
     private let rootURL: URL
 
@@ -47,17 +46,10 @@ final class ProjectStore {
                 lastError = "Couldn't read project \(folder.lastPathComponent). Its files are retained in Files → ScanForge → Projects; repair or restore project.json. \(error.localizedDescription)"
                 continue
             }
-            // A reconstruction cannot survive an app restart; fall back to what's on disk.
-            if project.status == .reconstructing {
-                let usdz = ProjectPaths(root: folder).usdz
-                project.status = FileManager.default.fileExists(atPath: usdz.path) ? .ready : .captured
-            }
-            if project.reference?.state == .capturing && project.id != activeReferenceProjectID {
-                let p = ProjectPaths(root: folder)
-                let complete = (try? String(contentsOf: p.root.appendingPathComponent("reference-completed"), encoding: .utf8)) == project.id.uuidString
-                project.reference?.state = complete ? .queued : .interrupted
-                if complete { project.status = .captured; project.imageCount = p.capturedImages().count }
-                do { try save(project) } catch { lastError = error.localizedDescription }
+            // v1 projects are retained exactly as saved; v2 never recovers or rewrites them.
+            if project.captureMode != .handheld || project.reference != nil {
+                loaded.append(project)
+                continue
             }
             if project.captureMode == .handheld, project.id != activeHandheldProjectID {
                 let paths = ProjectPaths(root: folder)
@@ -83,12 +75,14 @@ final class ProjectStore {
         projects = loaded.sorted { $0.createdAt > $1.createdAt }
     }
 
-    /// Creates the folder structure. Images/ and Checkpoint/ must exist and be empty before
-    /// ObjectCaptureSession.start (a non-empty checkpoint dir makes the session fail).
+    /// Create only the directories needed by handheld recording and upload.
     func create(_ project: ScanProject) throws {
+        guard project.captureMode == .handheld && project.reference == nil else {
+            throw PCServerError.http(409, "v2 creates handheld scans only.")
+        }
         let p = paths(for: project)
         let fm = FileManager.default
-        for dir in [p.root, p.images, p.checkpoint, p.model, p.exports, p.handheld] {
+        for dir in [p.root, p.exports, p.handheld] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         try save(project)
@@ -117,31 +111,13 @@ final class ProjectStore {
     }
 
     func delete(_ project: ScanProject) {
-        if project.reference != nil {
-            lastError = "Reference captures are retained. Use Reference scans to manage verified local copies."
+        if project.captureMode != .handheld || project.reference != nil {
+            lastError = "Legacy captures are read-only in v2. Original files are retained."
             return
         }
         try? FileManager.default.removeItem(at: paths(for: project).root)
         projects.removeAll { $0.id == project.id }
     }
 
-    /// Wipes capture data so a scan can be redone with clean, empty directories.
-    func resetCapture(_ project: ScanProject) throws {
-        guard project.reference == nil else {
-            throw PCServerError.http(409, "Reference captures are immutable. Start a new object instead.")
-        }
-        let p = paths(for: project)
-        let fm = FileManager.default
-        for dir in [p.images, p.checkpoint, p.model] {
-            try? fm.removeItem(at: dir)
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        var updated = project
-        updated.status = .new
-        updated.imageCount = 0
-        updated.hasOBJ = false
-        updated.dimensions = nil
-        updated.errorMessage = nil
-        try save(updated)
-    }
+
 }

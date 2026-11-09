@@ -1,3 +1,5 @@
+> Historical v1 engine guide. This engine is removed from v2. Use main to inspect the previous implementation; evidence files remain preserved.
+
 # Phase 3 recovery and completion tools
 
 These tools are explicit CLI/Python APIs, not Phase 1 stages. They never select a

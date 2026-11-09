@@ -1,3 +1,5 @@
+> Historical v1 engine guide. This engine is removed from v2. Use main to inspect the previous implementation; evidence files remain preserved.
+
 # Phase 2 component joins and FoundationPose
 
 This implementation creates reviewable join associations. It never connects

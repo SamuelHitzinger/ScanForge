@@ -1,3 +1,5 @@
+> Historical v1 engine guide. This engine is removed from v2. Use main to inspect the previous implementation; evidence files remain preserved.
+
 # Phase 3 fixed-pose surface refinement
 
 This is an on-demand alternative, not a default handheld stage. The Python API is

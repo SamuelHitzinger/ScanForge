@@ -1,3 +1,5 @@
+> Historical v1 engine guide. This engine is removed from v2. Use main to inspect the previous implementation; evidence files remain preserved.
+
 # Phase 3 implementation handoff — 2026-10-28
 
 Historical implementation report. The nonworking TRELLIS completion option and

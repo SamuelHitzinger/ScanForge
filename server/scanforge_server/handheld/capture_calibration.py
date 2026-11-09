@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..pipeline.tools import ToolError
+from scanforge_server.tools import ToolError
 
 DERIVATION_VERSION = 'capture-calibration-v3-origin-aware'
 

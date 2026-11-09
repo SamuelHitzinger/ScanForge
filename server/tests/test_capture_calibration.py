@@ -13,7 +13,7 @@ from scanforge_server.handheld.capture_calibration import CalibrationResolver
 from scanforge_server.handheld.masks import native_to_tracking
 from scanforge_server.handheld.ingest import st_ingest
 from scanforge_server.handheld.synthetic import SceneSpec, make_scene
-from scanforge_server.pipeline.tools import ToolError
+from scanforge_server.tools import ToolError
 from test_hh_adapter import rewrite_metadata
 
 

@@ -93,7 +93,6 @@ struct HandheldCaptureView: View {
                 Text(model.modelStatus).font(.caption)
                 Button(model.installingModels ? "Installing…" : "Install EdgeTAM from paired PC") { model.installLiveModels() }
                     .disabled(model.installingModels)
-                NavigationLink("Sustained live benchmark (Sensor Lab)") { LiveBenchmarkView() }
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
             Button(model.starting ? "Starting…" : "Continue") { model.start() }

@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 from ..config import Settings
-from ..pipeline.tools import ToolError
+from scanforge_server.tools import ToolError
 from . import adapter as a
 from . import bundle as bundle_module
 from . import capture_calibration as calibration

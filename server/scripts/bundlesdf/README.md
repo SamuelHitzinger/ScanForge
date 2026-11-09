@@ -1,3 +1,5 @@
+> Historical v1 engine guide. This engine is removed from v2. Use main to inspect the previous implementation; evidence files remain preserved.
+
 # BundleSDF contender
 
 The geometry-only GPU smoke passed on RTX 5080: real tracking/refinement,

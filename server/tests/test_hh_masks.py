@@ -876,7 +876,7 @@ def synthetic_job(scene, root):
 
 def test_stage_publishes_revision_and_invalidates_after_review_edit(tmp_path):
     from scanforge_server.handheld.synthetic import make_scene, SceneSpec
-    from scanforge_server.pipeline.stages import Context
+    from scanforge_server.runtime import Context
     import threading
     scene = tmp_path / 'scene'
     make_scene(scene, SceneSpec(fps=5, settle_s=.2, upright_s=.2, scan_s=.2,

@@ -288,7 +288,8 @@ def test_new_handheld_jobs_get_the_segmenter_setting(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs.settings, 'handheld_segmenter', 'tracker')
     store = jobs.JobStore(tmp_path)
     assert store.create('hh', 'handheld')['segmenter'] == 'tracker'
-    assert 'segmenter' not in store.create('p', 'photos')
+    with pytest.raises(ValueError, match='handheld'):
+        store.create('p', 'photos')
 
 
 def test_uncertain_frames_never_become_memory_and_contested_pixels_are_uncertain(tmp_path):

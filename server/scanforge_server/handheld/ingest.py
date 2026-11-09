@@ -19,29 +19,22 @@ import cv2
 import numpy as np
 
 from ..config import settings
-from ..pipeline.tools import ToolError
+from scanforge_server.tools import ToolError
 from . import adapter as a
 from .bundle import Bundle, BundleError, extract_zip, find_root
 from .provenance import StageProvenance, atomic_json, declare, sha256, tracked
 
 
-def _route(ctx):
-    from .stages import route
-    return route(ctx.job)
-
-
 # The settings ingest (and adapter, its frame selection) reads. Only these enter its
 # fingerprint, so a new hh_ setting of a later stage does not rerun ingest; a test audits it.
 SETTINGS = ('hh_max_track_frames', 'hh_track_hard_cap', 'hh_max_track_gap_s', 'hh_track_side',
-            'hh_max_pose_frames', 'hh_max_side', 'hh_max_dense_frames', 'hh_max_decoded_bytes',
+            'hh_max_pose_frames', 'hh_max_side', 'hh_max_decoded_bytes',
             'hh_clock_bound_ms')
 
 
 def _config(ctx):
     config = {k: getattr(settings, k) for k in SETTINGS}
-    if _route(ctx) == 'bundlesdf':
-        # Classic jobs keep their stored fingerprint: route keys appear only for the route.
-        config.update(hh_route='bundlesdf', bundlesdf_min_fps=settings.bundlesdf_min_fps)
+    config.update(hh_route='v2')
     return config
 
 
@@ -221,7 +214,7 @@ def st_ingest(ctx):
         if not cam['rectified']:
             warnings.append('Lens rectification unavailable (no LUT, e.g. ARKit); PINHOLE resampling uses reported intrinsics, residual distortion is uncorrected.')
         frames, interval = _analyse(bundle, cam, sp, ctx, warnings)
-        select = a.select_route_frames if _route(ctx) == 'bundlesdf' else a.select_frames
+        select = a.select_route_frames
         frames, budget = select(frames, bundle.seed['frame_id'])
         warnings.extend(budget['warnings'])
         selected = {f['id']: f for f in frames if f['use']['track']}

@@ -447,23 +447,6 @@ def test_reprojection_check(tmp_path):
         pc.reprojection_check(r, P, 1, colmap_dir=out)
 
 
-@slow
-def test_colmap_binary_accepts_export(tmp_path):
-    """COLMAP itself reads our TXT model, converts it to BIN and back without changing it."""
-    from scanforge_server.pipeline.tools import colmap_cmd
-    r = make_result()
-    txt = r.to_colmap(0, tmp_path / "txt", make_points(r))
-    for src, dst, kind in [(txt, tmp_path / "bin", "BIN"), (tmp_path / "bin", tmp_path / "txt2", "TXT")]:
-        dst.mkdir()
-        cmd, env = colmap_cmd("model_converter", "--input_path", str(src), "--output_path", str(dst),
-                              "--output_type", kind)
-        subprocess.run(cmd, env=env, check=True, capture_output=True)
-    P = np.random.default_rng(4).uniform(-0.05, 0.05, (100, 3))
-    assert pc.reprojection_check(r, P, 0, colmap_dir=tmp_path / "txt2")["max_px"] <= 1e-6
-    back = pc.from_colmap([tmp_path / "txt2"], None, {"name": "colmap_masked", "version": "", "config": {}})
-    for f in r.component_frames(0):
-        np.testing.assert_allclose(back.frame(f.id).T_CO, f.T_CO, atol=1e-12)
-    assert len(pc.colmap_points(tmp_path / "txt2").xyz) == len(make_points(r).xyz)
 
 
 # ----------------------------------------------------------------------------- metrics

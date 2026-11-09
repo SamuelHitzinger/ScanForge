@@ -41,7 +41,7 @@ struct ScanProject: Codable, Identifiable, Hashable {
     /// Temporary reference collection: original static Object Capture, reconstructed on PC.
     var reference: ReferenceInfo?
 
-    init(name: String, prompt: String?, lowTexture: Bool, captureForPC: Bool, captureMode: CaptureMode = .objectCapture) {
+    init(name: String, prompt: String?, lowTexture: Bool, captureForPC: Bool, captureMode: CaptureMode = .handheld) {
         self.id = UUID()
         self.name = name
         self.createdAt = Date()

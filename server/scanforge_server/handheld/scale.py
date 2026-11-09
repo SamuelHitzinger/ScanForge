@@ -15,7 +15,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from ..pipeline.tools import Cancelled
+from scanforge_server.tools import Cancelled
 from . import adapter, calibration, labels
 from .poses.contract import colmap_points, read_selected, resolve_selected
 from .provenance import atomic_json, mask_directory, tracked

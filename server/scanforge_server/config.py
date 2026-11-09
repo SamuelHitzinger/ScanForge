@@ -35,22 +35,14 @@ class Settings:
     hh_track_side: int = 1024
     hh_max_pose_frames: int = 300
     hh_max_side: int = 1920
-    hh_max_dense_frames: int = 120
     hh_max_decoded_bytes: int = 8 * 1024**3
     hh_clock_bound_ms: float = 2.0
-    # Reconstruction route of NEW handheld jobs: "bundlesdf" (docs/BUNDLESDF-ROUTE.md) or
-    # "classic". Stored jobs keep theirs; a job without hh_route is classic. Route settings
-    # are not hh_-prefixed (historically ingest hashed every hh_* setting; it now hashes only
-    # ingest.SETTINGS, the ones it reads).
-    handheld_route: str = os.environ.get("SCANFORGE_HH_ROUTE", "bundlesdf")
     # Mask segmenter of NEW handheld jobs: "tracker" (docs/SEGMENTATION-TRACKER.md) or
     # "identity". Stored jobs keep theirs; a job without the field uses "identity".
     handheld_segmenter: str = os.environ.get("SCANFORGE_HH_SEGMENTER", "tracker")
     # A handheld scan whose segmentation is clean ("ok") continues past the object review by
     # itself (jobs.auto_review_revision); a doubtful one still waits for the user.
     handheld_auto_review: bool = os.environ.get("SCANFORGE_HH_AUTO_REVIEW", "1") != "0"
-    # BundleSDF tracks frame to frame; below this RGB-D cadence it is refused, not run.
-    bundlesdf_min_fps: float = 10.0
 
     @property
     def data(self) -> Path:
@@ -63,14 +55,6 @@ class Settings:
     @property
     def models_cache(self) -> Path:
         return self.data / "hf-cache"
-
-    @property
-    def colmap(self) -> Path:
-        return _env_path("SCANFORGE_COLMAP", self.home / "tools" / "colmap" / "COLMAP.bat")
-
-    @property
-    def openmvs_dir(self) -> Path:
-        return _env_path("SCANFORGE_OPENMVS", self.home / "tools" / "openmvs" / "cuda")
 
     @property
     def ffmpeg(self) -> str:

@@ -156,7 +156,12 @@ def label_path(ctx, fid):
 def stage_list(ctx):
     from .jobs import stages_for
     job = read(ctx['root'] / 'job.json', {})
-    return [(name, label) for name, _, label in stages_for({'input_type': 'handheld', **job})]
+    active = [(name, label) for name, _, label in stages_for({'input_type':'handheld', **job})]
+    if active: return active
+    names = {p.stem for p in (ctx['root']/'stages').glob('*.json')}
+    names.update(p.stem for p in (ctx['root']/'stages').glob('*.done'))
+    if job.get('stage'): names.add(job['stage'])
+    return [(name, 'Saved '+name) for name in sorted(names)]
 
 
 def artifacts(ctx):

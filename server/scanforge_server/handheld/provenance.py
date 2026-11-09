@@ -1,41 +1,9 @@
-"""Handheld r2 provenance and immutable mask publications.
+"""v2 stage fingerprints and immutable segmentation revisions.
 
-Stage builders normally need only a decorator::
-
-    @tracked(inputs=["hh/frames.json", "hh/review_clicks.json"],
-             config=lambda ctx: {"threshold": ctx.job.get("threshold", .8)},
-             model_revisions={"sam2": "<pinned commit>"})
-    def st_masks(ctx):
-        # First compute a complete report.json/events.jsonl/labels tree in hh/mask_work.
-        ctx.provenance.publish_masks(ctx.job_dir / "hh/mask_work")
-
-Paths are job-relative files, directories (recursive), or globs. Missing inputs are
-allowed (e.g. clicks before the first review); their later appearance invalidates the
-stage. Literal outputs must exist. Each decorator value may be a callable taking ctx;
-these are evaluated BEFORE deciding whether to resume. Runtime-discovered paths may be
-added with declare(ctx, inputs=[...], outputs=[...]) BEFORE reading/writing them. Their
-declarations are persisted and rechecked on resume. Declare all external dependencies;
-runtime declarations cannot discover a changed branch without a declared branch input.
-
-The runner owns StageProvenance and publishes JSON before atomically publishing .done.
-Builders must publish files atomically themselves (atomic_json is available), and must not
-declare mutable selection pointers as outputs of an immutable revision. Inside a stage use
-ctx.provenance.publish_masks(staging_dir): it copies a completed labels/report/events tree
-into a revision, replaces current.json atomically and declares the immutable outputs.
-Consumers use mask_directory/current_mask_revision. The standalone publish_masks(job_dir,
-staging_dir, fingerprint) helper is available to non-runner callers.
-The runner also publishes the legacy hh/seg + hh/labels layout for existing builders.
-
-Code fingerprints are per stage (docs/PIPELINE-ROBUSTNESS-PLAN.md §3.1, revision 5): the digest
-of the static import closure (code_closure) of the stage function's module plus the modules and
-files it declares with ``tracked(code={"modules": [...], "files": [...]})``. Declare what static
-imports cannot see: ``python -m`` / ``ctx.python_stage`` / ``importlib.import_module`` targets and
-files outside the package (container scripts). An import marked ``# provenance: not stage code``
-is runner bookkeeping and is not followed. A BundleSDF fix therefore no longer reruns ingest or
-masks. Stage records written before this switch carry the old whole-package digest, so every
-stored job reruns each stage once on its next start.
-``python -m scanforge_server.handheld.provenance stale <job_dir>`` lists the stage records whose
-code changed, i.e. what a restart would rerun for that reason.
+Stage decorators declare inputs, outputs, configuration and code dependencies.
+The worker writes provenance first and its .done commit marker last. Legacy jobs
+never enter this machinery. Mask revisions are retained because reviewed datasets
+can reference them; publication only replaces an explicit selection pointer.
 """
 from __future__ import annotations
 
@@ -268,47 +236,12 @@ def _paths(root: Path, specs, *, required=False) -> dict[str, str]:
 
 # Conservative defaults while stage builders adopt tracked(). Globs allow stages that
 # legitimately omit optional products. Explicit declarations enforce required outputs.
-DEFAULT_INPUTS = {
-    "ingest": ["bundle"],
-    "masks": ["hh/frames.json", "hh/camera.json", "hh/spaces.json", "hh/track", "hh/review_clicks.json"],
-    "review": ["stages/masks.json"],
-    "poses": ["hh/frames.json", "hh/camera.json", "images", "stages/masks.json"],
-    "identity": ["hh/frames.json", "hh/depth", "stages/poses.json"],
-    "review2": ["hh/geomcheck/report.json", "stages/identity.json"],
-    "scale": ["hh/depth", "hh/camera.json"],
-    "orient": ["hh/frames.json"],
-    "dense": ["images", "scale.json", "stages/identity.json"], "mesh": ["dense"],
-    "evidence": ["mesh.json", "scale.json", "stages/mesh.json"],
-    "export": ["evidence", "orient.json", "scale.json", "mesh.json"],
-}
-DEFAULT_OUTPUTS = {
-    "ingest": ["hh/ingest.json", "hh/frames.json", "hh/camera.json", "hh/spaces.json", "hh/track", "hh/depth", "images"],
-    "identity": ["hh/geomcheck"], "scale": ["scale.json"], "orient": ["orient.json"],
-    "dense": ["dense"], "mesh": ["mesh.json"], "evidence": ["evidence"], "export": ["output"],
-}
-
+DEFAULT_INPUTS = {'ingest':['bundle'], 'segmentation':['hh/frames.json','hh/track'],
+                  'review':['hh/masks/current.json']}
+DEFAULT_OUTPUTS = {'ingest':['hh/ingest.json','hh/frames.json','hh/camera.json','hh/spaces.json','hh/track','hh/depth','images']}
 
 def _config(job, name):
-    result = {k: v for k, v in job.items() if k.startswith("hh_") or k in ("quality", "prompt")}
-    result["stage_config"] = job.get("stage_config", {}).get(name, {})
-    if name in ("evidence", "export"):
-        result["manual_scale"] = job.get("manual_scale")
-    if name == "export":
-        result["orient_override"] = job.get("orient_override")
-    return result
-
-
-def pass1_mask_revision(job_dir: Path) -> str | None:
-    """The masks stage's immutable publication, independent of pass-2 selection.
-
-    A new masks-stage record (including one produced by review edits) changes this
-    dependency. Identity may select a candidate without changing the pass-1 input.
-    """
-    record = _read(Path(job_dir) / "stages/masks.json")
-    outputs = record.get("outputs", {}) if isinstance(record, dict) else {}
-    revisions = {p.split("/")[2] for p in outputs
-                 if re.match(r"^hh/masks/[0-9a-f]{16}/", p)}
-    return next(iter(revisions)) if len(revisions) == 1 else None
+    return {'prompt':job.get('prompt'), 'stage_config':job.get('stage_config',{}).get(name,{})}
 
 
 class StageProvenance:
@@ -323,17 +256,6 @@ class StageProvenance:
             v = default if v is None else v
             return v(ctx) if callable(v) else v
         self.inputs = list(value("inputs", DEFAULT_INPUTS.get(name, [])))
-        if name == "poses":
-            revision = pass1_mask_revision(self.root)
-            if revision:
-                # The runner's input callback uses the current pointer. Pin its
-                # mask paths to the actual pass-1 producer instead; the worker
-                # selects that same publication before recomputing this stage.
-                self.inputs = [re.sub(r"^hh/masks/[0-9a-f]{16}(?=/|$)", f"hh/masks/{revision}",
-                                      str(p).replace("\\", "/"))
-                               for p in self.inputs if str(p).replace("\\", "/") != "hh/masks/current.json"]
-                if "stages/masks.json" not in self.inputs:
-                    self.inputs.append("stages/masks.json")
         self.outputs = list(value("outputs", []))
         self.optional_outputs = DEFAULT_OUTPUTS.get(name, []) if not spec else []
         self.dynamic_inputs, self.dynamic_outputs = [], []
@@ -358,24 +280,12 @@ class StageProvenance:
                 self.root, self.inputs + declarations["dynamic_inputs"]))
             if any(now[k] != old[k] for k in now):
                 return False
-            if self.name == "masks" and any(p.startswith("hh/masks/") for p in old["outputs"]):
+            if self.name == "segmentation" and any(p.startswith("hh/masks/") for p in old["outputs"]):
                 directory = mask_directory(self.root)
                 if directory is None or not directory.is_dir():
                     return False
-            if self.name == "poses" and any(p.startswith("poses/") for p in old["outputs"]):
-                from .poses import contract  # provenance: not stage code
-                try:
-                    pending = contract.read_selection_required(self.root / "poses")
-                    if pending:
-                        path = contract.revision_path(self.root / "poses", pending["backend"], pending["revision"])
-                        if path.relative_to(self.root).as_posix() not in old["outputs"]:
-                            return False
-                    else:
-                        selection = contract.read_selected(self.root / "poses")
-                        contract.resolve_selected(self.root / "poses")
-                        if not selection["revision"]:
-                            return False
-                except contract.PoseContractError:
+                selected_prefix = directory.relative_to(self.root).as_posix() + '/'
+                if not any(path.startswith(selected_prefix) for path in old['outputs']):
                     return False
             outputs = _paths(self.root, self.outputs + declarations["dynamic_outputs"], required=True)
             outputs.update(_paths(self.root, self.optional_outputs))
@@ -462,45 +372,22 @@ def publish_masks(job_dir: Path, source: Path, provenance: dict, *, labels: Path
         else:
             os.replace(staging, target)
         atomic_json(root / "current.json", {"revision": revision})
-        # Publication order, with the selected revision always retained (also on reuse).
-        target.touch()
-        revisions = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"[0-9a-f]{16}", p.name)),
-                           key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
-        for old in revisions[3:]:
-            if old != target:
-                if old.is_symlink() or old.resolve().parent != root.resolve():
-                    raise ValueError("Refusing to prune an external mask revision directory")
-                shutil.rmtree(old)
+        # Retain revisions referenced by prepared datasets.
         return revision
     finally:
         if staging.exists():
             shutil.rmtree(staging)
 
 
-def stale(job_dir: Path) -> list[tuple[str, bool | None]]:
-    """(stage, code current?) per stage record; None when the stage has no function here.
-
-    Only the code fingerprint is compared: inputs, config and model revisions are checked by
-    the worker as usual. No job store is needed; the route comes from job.json when present.
-    """
+def stale(job_dir):
     from . import stages
     job_dir = Path(job_dir)
-    job = _read(job_dir / "job.json")
-    funcs = stages.stage_funcs(job if isinstance(job, dict) else None)
-    result = []
-    for path in sorted((job_dir / "stages").glob("*.json")):
-        record, name = _read(path), path.stem
-        if name in stages.REVIEW_GATES:
-            current = stage_fingerprint(None)
-        elif name in funcs or name in stages.BUNDLESDF_FUNCS:
-            fn = stages.resolve(name, job if name in funcs else {"hh_route": stages.BUNDLESDF})
-            spec = getattr(fn, "__provenance__", {})
-            current = None if spec.get("code_version") is not None else stage_fingerprint(fn)
-        else:
-            current = None
-        stored = record.get("code_version") if isinstance(record, dict) else None
-        result.append((name, None if current is None else stored == current))
-    return result
+    job = _read(job_dir/'job.json') or {}
+    if not stages.is_active(job):
+        return [(p.stem, None) for p in sorted((job_dir/'stages').glob('*.json'))]
+    funcs = stages.stage_funcs(job)
+    return [(p.stem, (_read(p) or {}).get('code_version') == stage_fingerprint(stages.resolve(p.stem,job)) if p.stem in funcs else None)
+            for p in sorted((job_dir/'stages').glob('*.json'))]
 
 
 def main(argv=None) -> int:

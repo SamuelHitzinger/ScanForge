@@ -1,3 +1,5 @@
+> Historical v1 engine guide. This engine is removed from v2. Use main to inspect the previous implementation; evidence files remain preserved.
+
 # Bring-up and measurements — 2026-10-28
 
 ## Environment outcome
