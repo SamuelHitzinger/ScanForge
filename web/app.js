@@ -144,7 +144,7 @@ async function edit(job,body){
 async function renderJob(id){
  const job=await api(`/api/jobs/${encodeURIComponent(id)}`);
  $view.innerHTML=`<a href="#/">All scans</a><h1>${esc(job.name)}</h1><p>${esc(job.stage_text||job.status)}</p>${job.error?`<p class="err">${esc(job.error)}</p>`:''}
- <p>${job.stages.map(s=>esc(s.label)).join(' → ')}</p><p><a href="/pipeline.html">Inspect RGB, depth and point clouds</a></p><section id="review"></section>
+ <p>${job.stages.map(s=>esc(s.label)).join(' → ')}</p><p>Approval: ${job.review_approval ? job.review_approval.auto ? "automatic (explicit automation)" : "manual" : "pending"}</p><p><a href="/pipeline.html">Inspect RGB, depth and point clouds</a></p><section id="review"></section>
  ${job.read_only?'<p>Saved legacy scan — read-only in v2. No stages will be rerun.</p>':`<p>Object poses: unresolved. Each frame has its own camera coordinate system.</p>`}
  ${job.saved_outputs.map(n=>`<p><a href="/api/jobs/${encodeURIComponent(id)}/output/${encodeURIComponent(n)}">Saved ${esc(n)}</a></p>`).join('')}
  ${!job.read_only&&job.status==='done'?`<p><a href="/api/jobs/${encodeURIComponent(id)}/dataset">Reviewed observation manifest</a></p><button id="reopen">Reopen review</button>`:''}

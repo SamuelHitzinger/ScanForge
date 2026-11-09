@@ -28,10 +28,24 @@ struct HandheldProjectActions: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(uploader.busy || !info.hasRecording || info.pcJobID != nil)
+                if info.pcJobID != nil || info.upload?.jobID != nil {
+                    Button("Prepare as a new v2 job") {
+                        if let config { uploader.sendAsNewV2Job(projectID: projectID, store: store, config: config) }
+                        else { showSetup = true }
+                    }
+                    .disabled(uploader.busy || !info.hasRecording)
+                }
                 if uploader.busy { Button("Pause upload") { uploader.pause() } }
                 if let result = info.resultURL {
                     Button("Open PC result") {
                         openURL(config.map { PCServerClient(config: $0).pairedResultURL(result) } ?? result)
+                    }
+                }
+                ForEach(info.previousPCJobs.indices, id: \.self) { index in
+                    if let previous = info.previousPCJobs[index].resultURL {
+                        Button("Open previous PC result \(index + 1)") {
+                            openURL(config.map { PCServerClient(config: $0).pairedResultURL(previous) } ?? previous)
+                        }
                     }
                 }
                 Button(config == nil ? "Connect PC" : "Change PC connection") { showSetup = true }

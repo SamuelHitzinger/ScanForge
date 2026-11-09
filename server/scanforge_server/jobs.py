@@ -35,8 +35,12 @@ def new_id():
 
 def review_passes(job, job_dir, gate="review"):
     revision = hp.current_mask_revision(job_dir)
+    approval = job.get("review_approval") or {}
     return bool(
-        revision and (job.get("review_approval") or {}).get("mask_revision") == revision
+        gate == "review"
+        and revision
+        and approval.get("gate") == gate
+        and approval.get("mask_revision") == revision
     )
 
 
@@ -214,12 +218,16 @@ class Worker:
             return True
 
     def cancel(self, job_id):
-        if not hh_stages.is_active(self.store.get(job_id)):
+        job = self.store.get(job_id)
+        if not hh_stages.is_active(job):
             raise ValueError("Legacy scan is read-only in v2")
+        if job["status"] not in ("queued", "running"):
+            return False
         event = self.cancel_events.get(job_id)
         if event:
             event.set()
         self.store.update(job_id, {"status": "cancelled"})
+        return True
 
     def resume_pending(self):
         for job in self.store.list():

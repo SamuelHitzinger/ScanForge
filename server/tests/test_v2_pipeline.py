@@ -375,18 +375,138 @@ def test_ingest_and_segmentation_code_do_not_import_retired_estimators():
 
 def test_handheld_upload_is_resumable_checked_and_direct_job_link_works(api):
     client, module = api
-    job = client.post('/api/jobs', json={'input_type':'handheld'}).json()
-    data = b'handheld-recording-placeholder'
-    fingerprint = hashlib.sha256(data + data + f'|{len(data)}'.encode()).hexdigest()
-    url = '/api/jobs/'+job['id']
-    registration = {'name':'recording.zip','size':len(data),'fingerprint':fingerprint}
-    file = client.post(url+'/files', json=registration).json()
-    path = url+'/files/'+file['file_id']
-    headers = {'Content-Type':'application/octet-stream','X-Chunk-SHA256':hashlib.sha256(data).hexdigest()}
-    assert client.put(path+'?offset=0',content=data,headers={**headers,'X-Chunk-SHA256':'0'*64}).status_code == 400
-    assert client.put(path+'?offset=0',content=data,headers=headers).json()['received'] == len(data)
-    assert client.post(url+'/files',json=registration).json()['received'] == len(data)
-    assert client.put(path+'?offset=0',content=data,headers=headers).json()['received'] == len(data)
-    assert client.post(path+'/complete').status_code == 200
-    assert module.store.get(job['id'])['files'][file['file_id']]['sha256'] == hashlib.sha256(data).hexdigest()
-    assert client.get('/job/'+job['id']).status_code == 200
+    job = client.post("/api/jobs", json={"input_type": "handheld"}).json()
+    data = b"handheld-recording-placeholder"
+    fingerprint = hashlib.sha256(data + data + f"|{len(data)}".encode()).hexdigest()
+    url = "/api/jobs/" + job["id"]
+    registration = {
+        "name": "recording.zip",
+        "size": len(data),
+        "fingerprint": fingerprint,
+    }
+    file = client.post(url + "/files", json=registration).json()
+    path = url + "/files/" + file["file_id"]
+    headers = {
+        "Content-Type": "application/octet-stream",
+        "X-Chunk-SHA256": hashlib.sha256(data).hexdigest(),
+    }
+    assert (
+        client.put(
+            path + "?offset=0",
+            content=data,
+            headers={**headers, "X-Chunk-SHA256": "0" * 64},
+        ).status_code
+        == 400
+    )
+    assert client.put(path + "?offset=0", content=data, headers=headers).json()[
+        "received"
+    ] == len(data)
+    assert client.post(url + "/files", json=registration).json()["received"] == len(
+        data
+    )
+    assert client.put(path + "?offset=0", content=data, headers=headers).json()[
+        "received"
+    ] == len(data)
+    assert client.post(path + "/complete").status_code == 200
+    assert (
+        module.store.get(job["id"])["files"][file["file_id"]]["sha256"]
+        == hashlib.sha256(data).hexdigest()
+    )
+    assert client.get("/job/" + job["id"]).status_code == 200
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_review_is_manual_by_default_and_explicit_automation_is_labelled(
+    prepared, monkeypatch, automatic
+):
+    from scanforge_server import jobs
+
+    store, root, ctx = prepared
+    store.update(ctx.job["id"], {"review_approval": None})
+    monkeypatch.setattr(
+        Worker._process.__globals__["settings"], "handheld_auto_review", automatic
+    )
+    resolve = stages.resolve
+
+    def only_review(name, job):
+        if name == "review":
+            return resolve(name, job)
+        return lambda context: None
+
+    monkeypatch.setattr(stages, "resolve", only_review)
+    worker = object.__new__(Worker)
+    worker.store = store
+    worker.cancel_events = {}
+    worker._process(ctx.job["id"])
+    job = store.get(ctx.job["id"])
+    if automatic:
+        assert job["status"] == "done" and job["review_approval"]["auto"] is True
+        selected = json.loads((root / "prepared/current.json").read_text())
+        manifest = json.loads(
+            (root / "prepared" / selected["revision"] / "manifest.json").read_text()
+        )
+        assert manifest["approval"]["auto"] is True
+    else:
+        assert job["status"] == "review" and job["review_approval"] is None
+        assert not (root / "prepared/current.json").exists()
+
+
+def test_default_config_requires_manual_review(tmp_path):
+    import os, subprocess, sys
+
+    env = {k: v for k, v in os.environ.items() if k != "SCANFORGE_HH_AUTO_REVIEW"}
+    env["SCANFORGE_HOME"] = str(tmp_path)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "from scanforge_server.config import settings;print(settings.handheld_auto_review)",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "False"
+
+
+def test_review_gate_name_is_part_of_approval(prepared):
+    from scanforge_server.jobs import review_passes
+
+    _, root, ctx = prepared
+    assert review_passes(ctx.job, root)
+    assert not review_passes(ctx.job, root, "review2")
+    ctx.job["review_approval"]["gate"] = "other"
+    assert not review_passes(ctx.job, root)
+
+
+def test_cancelling_done_scan_does_not_hide_dataset(prepared, api, monkeypatch):
+    store, root, ctx = prepared
+    client, module = api
+    monkeypatch.setattr(module, "store", store)
+    review.st_review(ctx)
+    store.update(ctx.job["id"], {"status": "done"})
+    worker = object.__new__(Worker)
+    worker.store = store
+    worker.cancel_events = {}
+    assert worker.cancel(ctx.job["id"]) is False
+    assert store.get(ctx.job["id"])["status"] == "done"
+    assert client.get("/api/jobs/" + ctx.job["id"] + "/dataset").status_code == 200
+
+
+def test_dataset_files_reject_tampering_and_missing_spaces(prepared, api, monkeypatch):
+    store, root, ctx = prepared
+    client, module = api
+    monkeypatch.setattr(module, "store", store)
+    review.st_review(ctx)
+    store.update(ctx.job["id"], {"status": "done"})
+    url = "/api/jobs/" + ctx.job["id"] + "/dataset"
+    manifest = client.get(url).json()
+    path = manifest["frames"][0]["points"]["path"]
+    (root / path).write_bytes(b"changed")
+    assert client.get(url + "/files/" + path).status_code == 409
+    selected = json.loads((root / "prepared/current.json").read_text())
+    manifest["spaces"] = None
+    p.atomic_json(root / "prepared" / selected["revision"] / "manifest.json", manifest)
+    assert client.get(url + "/files/" + path).status_code == 409

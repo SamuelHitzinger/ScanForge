@@ -70,7 +70,11 @@ All finite positive depth is retained; the explicit mask separates object suppor
 
 ## Review, invalidation and integrity
 
-Approval names the exact current mask revision. A stale approval cannot publish or
+Manual review is the default. Explicit `SCANFORGE_HH_AUTO_REVIEW=1` or a job created
+with `auto_confirm=true` can approve a clean (`ok`) segmentation revision automatically;
+uncertain segmentation still pauses. The manifest records `approval.auto=true` for that
+path and the browser labels the approval as automatic. Reopening always requires a new
+manual decision. Approval names the exact current mask revision. A stale approval cannot publish or
 serve a reviewed dataset. Reopen/edit clears the selected dataset and result; previous
 immutable outputs remain. Old mask revisions are retained because datasets can pin them.
 Publication uses a new staging directory and an atomic final pointer. Stage fingerprints
@@ -82,7 +86,7 @@ bind inputs/config/code and dynamic output hashes; the completion marker is writ
 - Existing resumable file/chunk registration, SHA-256 checking and `/start` remain.
 - `POST /api/jobs/{id}/review`: revision-bound confirm/reopen/correction actions.
 - `GET /api/jobs/{id}/dataset`: selected reviewed manifest, only while current and done.
-- `GET /api/jobs/{id}/dataset/files/{job-relative-path}`: only artifacts listed in that manifest.
+- `GET /api/jobs/{id}/dataset/files/{job-relative-path}`: only artifacts listed in that manifest, verified against their stored hashes.
 - `GET /api/inspect/...`: read-only observations and historical result inspection.
 
 Component, scale, orientation and reference creation endpoints are removed. There is
@@ -96,3 +100,10 @@ This is a preparation contract, not a reconstruction-quality fix. Physical RGB/d
 registration and dimensional accuracy remain unvalidated. Device guidance and ARKit
 camera poses are not substitutes for object-pose estimation. No GPU reconstruction or
 production-job rerun is needed to validate these module boundaries.
+
+## Reprocessing an older phone recording
+
+The phone can explicitly **Prepare as a new v2 job** using the same retained recording
+archive. Previous PC job IDs, upload identities and result links are saved in
+`previousPCJobs`; source files are not replaced. Resuming a read-only legacy job is
+rejected with instructions to use this action. Saved results remain accessible.

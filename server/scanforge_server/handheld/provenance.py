@@ -344,7 +344,7 @@ def mask_directory(job_dir: Path) -> Path | None:
 
 
 def publish_masks(job_dir: Path, source: Path, provenance: dict, *, labels: Path | None = None) -> str:
-    """Publish a completed tree (report.json, events.jsonl, labels/); keep last 3 revisions.
+    """Publish a completed tree (report.json, events.jsonl, labels/); retain immutable revisions.
 
     source is a staging directory, never an existing revision. Optional labels supports the
     legacy hh/labels directory. Publication is atomic on one filesystem. Same content reuses

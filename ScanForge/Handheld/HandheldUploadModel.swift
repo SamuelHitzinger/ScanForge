@@ -9,6 +9,15 @@ final class HandheldUploadModel {
     var error: String?
     private var task: Task<Void, Never>?
 
+    /// Explicitly start new processing without deleting the recording or old PC identity.
+    func sendAsNewV2Job(projectID: UUID, store: ProjectStore, config: PCServerConfig) {
+        guard !busy, var project = store.project(id: projectID), project.handheld?.hasRecording == true else { return }
+        project.handheld?.prepareNewPCJob()
+        do { try store.save(project) }
+        catch { self.error = error.localizedDescription; return }
+        send(projectID: projectID, store: store, config: config)
+    }
+
     func send(projectID: UUID, store: ProjectStore, config: PCServerConfig) {
         guard !busy, let project = store.project(id: projectID), let info = project.handheld,
               info.hasRecording else { return }

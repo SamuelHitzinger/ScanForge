@@ -752,7 +752,10 @@ def dataset(job_id: str):
 @app.get("/api/jobs/{job_id}/dataset/files/{name:path}")
 def dataset_file(job_id: str, name: str):
     root, manifest = _prepared(job_id)
-    allowed = {manifest["spaces"]["path"]}
+    spaces = manifest.get("spaces")
+    if not isinstance(spaces, dict) or not spaces.get("path"):
+        raise HTTPException(409, "Dataset coordinate-spaces metadata is unavailable")
+    allowed = {spaces["path"]: spaces.get("sha256")}
     for row in manifest["frames"]:
         for key in (
             "rgb_working",
@@ -762,11 +765,24 @@ def dataset_file(job_id: str, name: str):
             "depth",
             "points",
         ):
-            if row.get(key):
-                allowed.add(row[key]["path"])
+            record = row.get(key)
+            if isinstance(record, dict) and record.get("path"):
+                allowed[record["path"]] = record.get("sha256")
     if name not in allowed:
         raise HTTPException(404, "Not a dataset artifact")
-    return FileResponse(_safe_file(root, name), headers={"Cache-Control": "no-store"})
+    path = _safe_file(root, name)
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != allowed[name]:
+        raise HTTPException(
+            409, "Dataset artifact changed; review its source before preparing again"
+        )
+    media = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".json": "application/json",
+    }.get(path.suffix.lower(), "application/octet-stream")
+    return Response(payload, media_type=media, headers={"Cache-Control": "no-store"})
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

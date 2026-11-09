@@ -98,6 +98,9 @@ final class PCServerClient {
         // /start may have succeeded before the app lost its response. The server no longer
         // accepts registration after that; recover the existing job instead of duplicating it.
         let job = try await json("GET", "/api/jobs/\(jobID)")
+        if job["read_only"] as? Bool == true {
+            throw PCServerError.http(409, "This saved job is read-only. Use Prepare as a new v2 job; the old result is retained.")
+        }
         if let status = job["status"] as? String, status != "uploading" {
             if state.fileID != nil && state.bytesSent == state.size {
                 return (jobID, resultURL)

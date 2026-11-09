@@ -127,6 +127,19 @@ struct HandheldInfo: Codable, Hashable {
     /// The PC job page without the pairing code (opened paired when the PC is connected).
     var resultURL: URL?
     var sentAt: Date?
+    /// Explicit new processing jobs retain every previous PC identity and result link.
+    var previousPCJobs: [PreviousPCJob] = []
+
+    mutating func prepareNewPCJob() {
+        if pcJobID != nil || resultURL != nil || upload?.jobID != nil {
+            previousPCJobs.append(PreviousPCJob(jobID: pcJobID ?? upload?.jobID,
+                resultURL: resultURL, sentAt: sentAt, upload: upload))
+        }
+        upload = nil
+        pcJobID = nil
+        resultURL = nil
+        sentAt = nil
+    }
 
     init(bundleFolder: String, bundleState: BundleState, sensor: String? = nil) {
         self.bundleFolder = bundleFolder
@@ -135,7 +148,7 @@ struct HandheldInfo: Codable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case bundleFolder, bundleState, stopReason, durationS, frames, sizeBytes, sensor, upload, pcJobID, resultURL, sentAt
+        case bundleFolder, bundleState, stopReason, durationS, frames, sizeBytes, sensor, upload, pcJobID, resultURL, sentAt, previousPCJobs
     }
 
     init(from decoder: Decoder) throws {
@@ -151,6 +164,7 @@ struct HandheldInfo: Codable, Hashable {
         pcJobID = try? c.decodeIfPresent(String.self, forKey: .pcJobID)
         resultURL = try? c.decodeIfPresent(URL.self, forKey: .resultURL)
         sentAt = try? c.decodeIfPresent(Date.self, forKey: .sentAt)
+        previousPCJobs = try c.decodeIfPresent([PreviousPCJob].self, forKey: .previousPCJobs) ?? []
     }
 
     var isPartial: Bool { bundleState == .interrupted }
@@ -226,4 +240,12 @@ struct ProjectPaths {
             .filter { ["heic", "jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
+}
+
+/// Historical upload metadata only. Source recordings and server jobs stay untouched.
+struct PreviousPCJob: Codable, Hashable {
+    var jobID: String?
+    var resultURL: URL?
+    var sentAt: Date?
+    var upload: HandheldUploadState?
 }

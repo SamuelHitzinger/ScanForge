@@ -98,6 +98,9 @@ def st_review(ctx):
     table, camera, ingest = (
         _read(root / p) for p in ("hh/frames.json", "hh/camera.json", "hh/ingest.json")
     )
+    spaces_reference = root / "hh/spaces.json"
+    if not spaces_reference.is_file():
+        raise ToolError("Coordinate-spaces record is unavailable")
     report = _read(directory / "report.json")
     statuses = {r["id"]: r for r in report.get("frames", [])}
     binding = {
