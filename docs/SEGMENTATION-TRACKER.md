@@ -187,7 +187,8 @@ waited for a tap even when nothing needed one.
 - The report is `needs_review` only when the result needs the user (`review_needs`): fewer than
   90 % of the frames showing the object usable, an uncertain stretch longer than 2 s, or no
   usable frame. Scattered uncertain frames are left out of reconstruction as before.
-- `settings.handheld_auto_review` (default on, env `SCANFORGE_HH_AUTO_REVIEW=0` to disable): a
+- Historical v1 behavior, removed from the active two-stage v2 pipeline:
+  `settings.handheld_auto_review` (then default on, env `SCANFORGE_HH_AUTO_REVIEW=0` to disable): a
   clean ("ok") mask revision passes the object review by itself the first time it reaches the
   gate, also the rerun after the user's corrections, and is recorded as
   `review_approval.auto`. A revision already approved once waits for the user (reopening the

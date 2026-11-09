@@ -147,7 +147,8 @@ async function renderJob(id){
  <p>${job.stages.map(s=>esc(s.label)).join(' → ')}</p><p>Data publishes automatically; segmentation flags remain attached.</p><p><a href="/pipeline.html">Inspect RGB, depth and point clouds</a></p><section id="segmentation"></section>
  ${job.read_only?'<p>Saved legacy scan — read-only in v2. No stages will be rerun.</p>':`<p>Object poses: unresolved. Each frame has its own camera coordinate system.</p>`}
  ${job.saved_outputs.map(n=>`<p><a href="/api/jobs/${encodeURIComponent(id)}/output/${encodeURIComponent(n)}">Saved ${esc(n)}</a></p>`).join('')}
- ${!job.read_only&&job.status==='done'?`<p><a href="/api/jobs/${encodeURIComponent(id)}/dataset">Segmented scan data manifest</a></p>`:''}
+ ${job.status==='done'&&job.result?.kind?.startsWith('scanforge-segmented-observations-')?`<p><a href="/api/jobs/${encodeURIComponent(id)}/dataset">Segmented scan data manifest</a></p>`:''}
+ <p><a href="/api/jobs/${encodeURIComponent(id)}/datasets">Saved observation dataset revisions</a></p>
  <p>${(job.warnings||[]).map(esc).join('<br>')}</p>`;
  if(!job.read_only&&job.status==='done'&&job.handheld.mask_revision)renderSegmentation(document.getElementById('segmentation'),job);
  if(!job.read_only&&['queued','running','uploading'].includes(job.status))pollTimer=setTimeout(()=>renderJob(id).catch(e=>{$conn.textContent=e.message;}),2000);

@@ -14,8 +14,9 @@ BundleSDF, orientation or model export. New jobs use `pipeline_version: 3` and
 
 `jobs.py` orchestrates both stages. `runtime.py` and `tools.py` provide context,
 logging and cancellation. CPU publication has a separate internal `stages/observations.*`
-provenance record, under segmentation progress. A data-format change can rebuild its
-output without rerunning GPU segmentation.
+provenance record, under segmentation progress. A change confined to `observations.py`
+can rebuild its output without rerunning GPU segmentation. Source-catalog/calibration
+changes belong to ingest and invalidate downstream work; contract changes require a new job.
 
 ## Ingest and retained data
 
@@ -118,6 +119,8 @@ Old revisions remain immutable. Reruns/errors/cancellation clear the current sel
 - `GET /api/jobs/{id}/dataset/files/{path}`: manifest-listed files, hash/size checked;
   checkpoint streams return exactly their committed bytes.
 - `GET /api/jobs/{id}/datasets` and `/datasets/{revision}`: historical manifests.
+  `/datasets/{revision}/files/{path}` downloads their hash-checked artifacts even with
+  no current selection. Changed shared artifacts are refused rather than reinterpreted.
 - `POST /api/jobs/{id}/segmentation/corrections`: optional revision-bound points,
   reject-candidate, exclude or seed edits. These rerun GPU segmentation and create new
   masks/data. Confirmation and reopen actions no longer exist.
@@ -126,3 +129,6 @@ Old version-1/2 jobs remain read-only: no mutation, resumption or in-place reint
 Existing approved v2 datasets retain their approval-binding checks. A new-contract
 preparation of an old recording needs a new job. Recordings, models, exports and
 benchmark evidence are preserved.
+
+Native stream downloads currently verify the full descriptor before streaming and do
+not support HTTP Range/seek. This costs an extra sequential read for large video files.

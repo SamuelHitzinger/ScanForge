@@ -230,6 +230,14 @@ def st_observations(ctx):
     report = _read(directory / "report.json")
     statuses = {r["id"]: r for r in report.get("frames", [])}
     processed = {r["id"]: r for r in table["frames"]}
+    depth_consumers = {}
+    for frame in table["frames"]:
+        pair = frame.get("depth") or {}
+        if (
+            pair.get("frame_id") is not None
+            and (root / "hh/depth" / f"f_{frame['id']:06d}.npz").is_file()
+        ):
+            depth_consumers.setdefault(pair["frame_id"], []).append(frame["id"])
     counts = dict(
         Counter(
             r.get("identity_status", "unavailable") for r in report.get("frames", [])
@@ -278,6 +286,7 @@ def st_observations(ctx):
     for name, source_path in [
         ("spaces.json", root / "hh/spaces.json"),
         ("source.json", root / "hh/source.json"),
+        ("ingest.json", root / "hh/ingest.json"),
     ]:
         payload = source_path.read_bytes()
         (staging / name).write_bytes(payload)
@@ -288,7 +297,11 @@ def st_observations(ctx):
             "role": (
                 "immutable_coordinate_spaces"
                 if name == "spaces.json"
-                else "immutable_committed_source_catalog"
+                else (
+                    "immutable_committed_source_catalog"
+                    if name == "source.json"
+                    else "immutable_ingest_diagnostics"
+                )
             ),
         }
     frames = []
@@ -325,6 +338,7 @@ def st_observations(ctx):
                 "source_rgb": source.get("source_rgb"),
                 "source_depth_callback": source.get("source_depth_callback"),
                 "depth_association": frame.get("depth"),
+                "depth_consumed_by_rgb_frame_ids": depth_consumers.get(fid, []),
                 "rgb_working": rgb,
                 "rgb_tracking": tracking_rgb,
                 "labels_working": working_label,
@@ -348,18 +362,30 @@ def st_observations(ctx):
                         "processed"
                         if rgb or tracking_rgb
                         else (
-                            "not_selected"
-                            if source.get("source_rgb")
-                            else "unavailable"
+                            "selected_product_unavailable"
+                            if frame.get("use", {}).get("track")
+                            else (
+                                "decoded_not_selected"
+                                if fid in processed
+                                else (
+                                    "decode_unavailable"
+                                    if source.get("source_rgb")
+                                    else "unavailable"
+                                )
+                            )
                         )
                     ),
                     "depth": (
                         "processed"
                         if depth_file
                         else (
-                            "not_selected"
-                            if source.get("source_depth_callback")
-                            else "unavailable"
+                            "processed_for_other_rgb"
+                            if fid in depth_consumers
+                            else (
+                                "source_only"
+                                if source.get("source_depth_callback")
+                                else "unavailable"
+                            )
                         )
                     ),
                     "segmentation": (
@@ -536,6 +562,8 @@ def st_observations(ctx):
             "bad_json_lines": catalog.get("bad_json_lines", 0),
             "selection_policy": ingest.get("budget", {}),
             "source_catalog": frozen["source.json"],
+            "ingest_diagnostics": frozen["ingest.json"],
+            "ingest_warnings": ingest.get("warnings", []),
             "original_recording": {
                 "root": ingest["recording_root"],
                 "immutable_physical_file_hashes": ingest["recording_sha256"],

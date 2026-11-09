@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 from ..config import settings
 from ..tools import ToolError
+from .bundle import _read_jsonl, _well_typed
 
 INGEST_CONTRACT = 3
 
@@ -151,8 +152,15 @@ def build_catalog(bundle, job_root, *, probe=True):
             record = add(chunk["conf_file"], "native_confidence_chunk")
             if record:
                 confidence[int(chunk["index"])] = record["path"]
+    # The processing reader intentionally strips unpublished halves and may
+    # omit metadata-only rows in partial captures. Inventory the checkpoint
+    # itself; stream references below still require manifest-declared payloads.
+    source_rows, bad_lines = _read_jsonl(
+        source / "frames.jsonl", bundle._metadata_limit("frames.jsonl")
+    )
+    valid_rows = [row for row in source_rows if _well_typed(row)]
     frames = []
-    for row in bundle.frames:
+    for row in valid_rows:
         frames.append(
             {
                 "id": row["id"],
@@ -216,8 +224,8 @@ def build_catalog(bundle, job_root, *, probe=True):
         "motion": motion,
         "frames": frames,
         "committed_prefix_only": bundle._partial,
-        "invalid_source_rows": bundle.invalid_frame_lines,
-        "bad_json_lines": bundle.bad_frame_lines,
+        "invalid_source_rows": len(source_rows) - len(valid_rows),
+        "bad_json_lines": bad_lines,
         "source_row_count": len(frames),
         "original_root": source.relative_to(root).as_posix(),
         "motion_role": "CoreMotion device/reference measurements as recorded; not object poses",

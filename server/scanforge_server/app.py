@@ -721,12 +721,15 @@ def dataset(job_id: str):
 
 @app.get("/api/jobs/{job_id}/dataset/files/{name:path}")
 def dataset_file(job_id: str, name: str):
-    root, manifest = _prepared(job_id)
+    return _dataset_artifact(*_prepared(job_id), name)
+
+
+def _dataset_artifact(root, manifest, name):
     spaces = manifest.get("spaces")
     if not isinstance(spaces, dict) or not spaces.get("path"):
         raise HTTPException(409, "Dataset coordinate-spaces metadata is unavailable")
     allowed = {spaces["path"]: spaces}
-    for key in ("source_catalog",):
+    for key in ("source_catalog", "ingest_diagnostics"):
         if isinstance(manifest.get(key), dict):
             allowed[manifest[key]["path"]] = manifest[key]
     for record in manifest.get("source_streams", []):
@@ -826,12 +829,28 @@ def datasets(job_id: str):
 
 @app.get("/api/jobs/{job_id}/datasets/{revision}")
 def dataset_revision(job_id: str, revision: str):
+    return _historical_dataset(job_id, revision)[1]
+
+
+def _historical_dataset(job_id, revision):
     _job_or_404(job_id)
     if not re.fullmatch("[0-9a-f]{16}", revision):
         raise HTTPException(404, "No such dataset")
-    return FileResponse(
-        _safe_file(store.dir(job_id) / "prepared", revision + "/manifest.json")
+    root = store.dir(job_id)
+    manifest = hh_stages.read_json(
+        _safe_file(root / "prepared", revision + "/manifest.json")
     )
+    if not manifest or manifest.get("schema") not in (
+        "scanforge-segmented-observations-v2",
+        "scanforge-segmented-observations-v3",
+    ):
+        raise HTTPException(409, "Unknown historical dataset schema")
+    return root, manifest
+
+
+@app.get("/api/jobs/{job_id}/datasets/{revision}/files/{name:path}")
+def historical_dataset_file(job_id: str, revision: str, name: str):
+    return _dataset_artifact(*_historical_dataset(job_id, revision), name)
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

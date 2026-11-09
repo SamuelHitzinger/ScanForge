@@ -88,7 +88,7 @@ final class PCServerClient {
         state.size = Int64(size)
         if state.jobID == nil {
             let job = try await json("POST", "/api/jobs", body: ["name": name, "input_type": "handheld",
-                                                                 "prompt": prompt ?? "", "auto_confirm": false])
+                                                                 "prompt": prompt ?? ""])
             guard let id = job["id"] as? String else { throw PCServerError.badResponse }
             state.jobID = id
             try await persist(state)

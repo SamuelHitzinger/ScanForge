@@ -58,12 +58,17 @@ def recording(tmp_path):
             "t_depth": 0.97,
             "depth_cal": {"own_sample": "calibration"},
         },
-        {"id": 2, "callback_id": 2, "thermal": "nominal"},
+        {"id": 2, "thermal": "nominal"},
     ]
+    # Metadata-only without callback_id: omitted by the partial processing reader.
+    frame_prefix = b"".join((json.dumps(row) + "\n").encode() for row in rows)
+    (source / "frames.jsonl").write_bytes(frame_prefix + b"UNCOMMITTED")
+    manifest["metadata"]["frames.jsonl"]["bytes"] = len(frame_prefix)
+    (source / "manifest.json").write_text(json.dumps(manifest))
     bundle = SimpleNamespace(
         root=source,
         manifest=manifest,
-        frames=rows,
+        frames=rows[:2],
         _partial=True,
         calibration=None,
         mode="avf-lidar",

@@ -58,6 +58,7 @@ def prepared(tmp_path):
             "recording_root": "bundle",
             "recording_sha256": {},
             "budget": {"policy": "bounded", "track": 1, "pose": 0},
+            "warnings": ["Physical lens registration remains unvalidated"],
         },
     )
     mask = root / "hh/masks/0123456789abcdef"
@@ -220,6 +221,12 @@ def test_automatic_output_preserves_raw_callbacks_color_depth_and_metadata(prepa
         assert set(cloud["labels"]) == {1, 2}
     assert manifest["frames"][2]["source_rgb"] is None
     assert manifest["frames"][2]["source_depth_callback"]["chunk"] == 0
+    assert manifest["frames"][2]["availability"]["depth"] == "processed_for_other_rgb"
+    assert manifest["frames"][2]["depth_consumed_by_rgb_frame_ids"] == [0]
+    assert manifest["frames"][1]["availability"]["rgb"] == "decoded_not_selected"
+    assert manifest["ingest_warnings"] == [
+        "Physical lens registration remains unvalidated"
+    ]
     assert manifest["frames"][3]["capture_metadata"]["thermal"] == "nominal"
     assert manifest["frames"][1]["availability"]["segmentation"] == "not_segmented"
     assert manifest["segmentation_scope"]["other_object_discovery"] == "not_estimated"
@@ -250,6 +257,16 @@ def test_flagged_segmentation_is_published_without_approval(prepared):
     with np.load(root / manifest["frames"][0]["points"]["path"]) as cloud:
         assert not cloud["focus_confident_machine"].any()
         assert set(cloud["labels"]) == {3}
+
+
+def test_undecoded_source_rgb_is_not_reported_as_unselected(prepared):
+    _, root, _ = prepared
+    table = p._read(root / "hh/frames.json")
+    table["frames"] = [row for row in table["frames"] if row["id"] != 1]
+    p.atomic_json(root / "hh/frames.json", table)
+    manifest = publish(prepared)
+    assert manifest["frames"][1]["source_rgb"] is not None
+    assert manifest["frames"][1]["availability"]["rgb"] == "decode_unavailable"
 
 
 def test_frozen_coordinates_and_source_catalog_survive_later_mutation(prepared):
@@ -331,6 +348,19 @@ def test_dataset_api_prefixes_integrity_and_no_review_endpoint(
     assert client.get(url + "/dataset/files/job.json").status_code == 404
     assert len(client.get(url + "/datasets").json()) == 1
     assert client.get(url + "/datasets/" + manifest["revision"]).status_code == 200
+    ingest_ref = manifest["ingest_diagnostics"]
+    assert (
+        client.get(url + "/dataset/files/" + ingest_ref["path"]).json()["warnings"]
+        == manifest["ingest_warnings"]
+    )
+    (root / "prepared/current.json").unlink()
+    assert (
+        client.get(
+            url + "/datasets/" + manifest["revision"] + "/files/" + motion["path"]
+        ).content
+        == response.content
+    )
+    p.atomic_json(root / "prepared/current.json", {"revision": manifest["revision"]})
     artifact = root / manifest["frames"][0]["points"]["path"]
     artifact.write_bytes(b"changed")
     assert (
