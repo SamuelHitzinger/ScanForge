@@ -1,13 +1,13 @@
 # ScanForge v2 server
 
 Only handheld RGB-D recordings are accepted for new jobs. New jobs carry
-`pipeline_version: 2` and `hh_route: "v2"`.
+`pipeline_version: 3` and `hh_route: "v2"` (the product branch remains v2).
 
 The stage registry is `scanforge_server/handheld/stages.py`:
 
 1. `ingest`: verify the immutable recording; timestamp-pair and calibrate observations.
-2. `segmentation`: publish immutable object/occluder/background/uncertain label maps.
-3. `review`: approve the current mask revision and prepare its camera-frame point dataset.
+2. `segmentation`: publish immutable focus/occluder/context/uncertain labels and
+   automatically prepare the categorized observation dataset. No review gate.
 
 [Exact contracts, examples and API](../docs/V2-PIPELINE.md).
 
@@ -24,7 +24,7 @@ of old jobs. The worker skips old jobs even if their stored status is queued/run
 Reading an old job never migrates or rewrites it. Do not start a production server to
 validate a code change; tests use isolated temporary homes.
 
-Segmentation is the GPU stage; preparing points and the review manifest uses CPU only.
+Segmentation is the GPU stage; automatic data publication uses CPU with separate provenance.
 There is no mesh estimator, orientation stage, model export, static-photo route,
 reference-capture route or Sensor Lab upload route in v2. Shared capture-diagnostic
 readers and the old saved-result inspector remain.

@@ -127,9 +127,9 @@ async function route(){
 }
 async function renderHome(){
  const jobs=await api('/api/jobs');
- $view.innerHTML=`<h1>Handheld scans</h1><p>Ingest → segmentation → review. Calibrated camera-frame observations; shared object poses unresolved.</p>
+ $view.innerHTML=`<h1>Handheld scans</h1><p>Ingest → segmentation. Calibrated camera-frame observations; shared object poses unresolved.</p>
  <form id="upload"><label>Upload a handheld recording archive <input id="recording" type="file" accept=".zip" required></label><button>Upload recording</button><p id="uploadStatus"></p></form>
- ${jobs.map(j=>`<div class="card"><a href="#/job/${encodeURIComponent(j.id)}">${esc(j.name)}</a><p>${esc(j.status)} · ${j.pipeline_version===2?'v2':'saved legacy scan'}</p></div>`).join('')}`;
+ ${jobs.map(j=>`<div class="card"><a href="#/job/${encodeURIComponent(j.id)}">${esc(j.name)}</a><p>${esc(j.status)} · ${j.pipeline_version===3?'v2':'saved legacy scan'}</p></div>`).join('')}`;
  document.getElementById('upload').onsubmit=async e=>{e.preventDefault();const f=document.getElementById('recording').files[0];if(!f)return;
  const button=e.currentTarget.querySelector('button');button.disabled=true;const text=document.getElementById('uploadStatus');
  try{const fp=await fingerprint(f);let pending;try{pending=JSON.parse(localStorage.getItem('sf_v2_upload'));}catch{}
@@ -138,36 +138,32 @@ async function renderHome(){
  }catch(err){text.textContent=err.message;button.disabled=false;}};
 }
 async function edit(job,body){
- try{await api(`/api/jobs/${job.id}/review`,{method:'POST',body:JSON.stringify({...body,expected_revision:job.handheld.mask_revision})});await renderJob(job.id);}
+ try{await api(`/api/jobs/${job.id}/segmentation/corrections`,{method:'POST',body:JSON.stringify({...body,expected_revision:job.handheld.mask_revision})});await renderJob(job.id);}
  catch(e){document.getElementById('reviewError').textContent=e.message;}
 }
 async function renderJob(id){
  const job=await api(`/api/jobs/${encodeURIComponent(id)}`);
  $view.innerHTML=`<a href="#/">All scans</a><h1>${esc(job.name)}</h1><p>${esc(job.stage_text||job.status)}</p>${job.error?`<p class="err">${esc(job.error)}</p>`:''}
- <p>${job.stages.map(s=>esc(s.label)).join(' → ')}</p><p>Approval: ${job.review_approval ? job.review_approval.auto ? "automatic (explicit automation)" : "manual" : "pending"}</p><p><a href="/pipeline.html">Inspect RGB, depth and point clouds</a></p><section id="review"></section>
+ <p>${job.stages.map(s=>esc(s.label)).join(' → ')}</p><p>Data publishes automatically; segmentation flags remain attached.</p><p><a href="/pipeline.html">Inspect RGB, depth and point clouds</a></p><section id="segmentation"></section>
  ${job.read_only?'<p>Saved legacy scan — read-only in v2. No stages will be rerun.</p>':`<p>Object poses: unresolved. Each frame has its own camera coordinate system.</p>`}
  ${job.saved_outputs.map(n=>`<p><a href="/api/jobs/${encodeURIComponent(id)}/output/${encodeURIComponent(n)}">Saved ${esc(n)}</a></p>`).join('')}
- ${!job.read_only&&job.status==='done'?`<p><a href="/api/jobs/${encodeURIComponent(id)}/dataset">Reviewed observation manifest</a></p><button id="reopen">Reopen review</button>`:''}
+ ${!job.read_only&&job.status==='done'?`<p><a href="/api/jobs/${encodeURIComponent(id)}/dataset">Segmented scan data manifest</a></p>`:''}
  <p>${(job.warnings||[]).map(esc).join('<br>')}</p>`;
- if(!job.read_only&&job.status==='review')renderReview(document.getElementById('review'),job);
- if(document.getElementById('reopen'))document.getElementById('reopen').onclick=()=>edit(job,{action:'reopen'});
+ if(!job.read_only&&job.status==='done'&&job.handheld.mask_revision)renderSegmentation(document.getElementById('segmentation'),job);
  if(!job.read_only&&['queued','running','uploading'].includes(job.status))pollTimer=setTimeout(()=>renderJob(id).catch(e=>{$conn.textContent=e.message;}),2000);
 }
-function renderReview(main,job){
- const hh=job.handheld, frames=hh.review||[];let mode='object',points={};
- main.innerHTML=`<h2>Review segmentation</h2><p>Tap an image to correct the target, hand/occluder or background. Applying edits reruns segmentation.</p>
- <label>Tap label <select id="label"><option value="object">Object</option><option value="occluder">Hand / occluder</option><option value="background">Background</option></select></label>
- <div class="kfgrid">${frames.map((f,i)=>`<div><img data-frame="${i}" alt="Frame ${esc(f.id)}" style="max-width:100%" src="/api/jobs/${job.id}/review/${encodeURIComponent(f.name)}?r=${hh.mask_revision}"><p>Frame ${esc(f.id)} · ${esc(f.kind||'')}</p></div>`).join('')}</div>
- <p id="tapCount">No new taps.</p><button id="apply" disabled>Apply corrections</button><button id="confirm" disabled>Approve this segmentation revision</button><p id="reviewError" role="alert"></p>`;
- const loaded=new Set();const confirm=document.getElementById('confirm');
- const ready=()=>{confirm.disabled=!frames.length||loaded.size!==frames.length||Object.keys(points).length>0;};
+function renderSegmentation(main,job){
+ const hh=job.handheld, frames=hh.previews||[];let mode='object',points={};
+ main.innerHTML=`<h2>Optional segmentation corrections</h2><p>The data is already available. Corrections rerun segmentation; they are not required. Occluders may be any object blocking the target.</p>
+ <label>Tap label <select id="label"><option value="object">Object</option><option value="occluder">Occluder (any object)</option><option value="background">Background</option></select></label>
+ <div class="kfgrid">${frames.map((f,i)=>`<div><img data-frame="${i}" alt="Frame ${esc(f.id)}" style="max-width:100%" src="/api/jobs/${job.id}/segmentation/preview/${encodeURIComponent(f.name)}?r=${hh.mask_revision}"><p>Frame ${esc(f.id)} · ${esc(f.kind||'')}</p></div>`).join('')}</div>
+ <p id="tapCount">No new taps.</p><button id="apply" disabled>Apply corrections</button><p id="reviewError" role="alert"></p>`;
+
  document.getElementById('label').onchange=e=>mode=e.target.value;
  main.querySelectorAll('img[data-frame]').forEach(img=>{const f=frames[Number(img.dataset.frame)];
- img.onload=()=>{loaded.add(f.id);ready();};if(img.complete&&img.naturalWidth){loaded.add(f.id);ready();}
  img.onclick=e=>{const r=img.getBoundingClientRect();const q=reviewPointerToNativeNorm(e.clientX,e.clientY,r,img.naturalWidth,img.naturalHeight,0);if(!q)return;const [x,y]=q;
- (points[f.id]??=JSON.parse(JSON.stringify(hh.clicks[f.id]||[]))).push([x,y,mode]);document.getElementById('tapCount').textContent=`${Object.values(points).reduce((n,p)=>n+p.length,0)} taps pending`;document.getElementById('apply').disabled=false;ready();};});
+ (points[f.id]??=JSON.parse(JSON.stringify(hh.clicks[f.id]||[]))).push([x,y,mode]);document.getElementById('tapCount').textContent=`${Object.values(points).reduce((n,p)=>n+p.length,0)} taps pending`;document.getElementById('apply').disabled=false;};});
  document.getElementById('apply').onclick=()=>edit(job,{action:'points',space:'native_norm',points});
- confirm.onclick=()=>edit(job,{action:'confirm'});
 }
 window.addEventListener('hashchange',route);
 route();

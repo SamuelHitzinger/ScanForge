@@ -33,32 +33,6 @@ def new_id():
     return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
 
 
-def review_passes(job, job_dir, gate="review"):
-    revision = hp.current_mask_revision(job_dir)
-    approval = job.get("review_approval") or {}
-    return bool(
-        gate == "review"
-        and revision
-        and approval.get("gate") == gate
-        and approval.get("mask_revision") == revision
-    )
-
-
-def auto_review_revision(job, job_dir):
-    revision = hp.current_mask_revision(job_dir)
-    report = hh_stages.read_json(hh_stages.review_report(job_dir)) or {}
-    approval = job.get("review_approval") or {}
-    if (
-        revision
-        and report.get("status") == "ok"
-        and not job.get("review_reopened")
-        and (settings.handheld_auto_review or job.get("auto_confirm"))
-        and approval.get("mask_revision") != revision
-    ):
-        return revision
-    return None
-
-
 class JobStore:
     def __init__(self, root: Path | None = None):
         self.root = root or settings.jobs_dir
@@ -130,7 +104,6 @@ class JobStore:
         input_type: str,
         prompt: str = "",
         quality: str = "high",
-        auto_confirm: bool = False,
         hh_route: str | None = None,
         job_id: str | None = None,
     ) -> dict:
@@ -149,7 +122,6 @@ class JobStore:
             "input_type": input_type,
             "prompt": prompt[:200],
             "quality": quality if quality in ("high", "max") else "high",
-            "auto_confirm": bool(auto_confirm),
             "status": "uploading",
             "stage": None,
             "progress": 0.0,
@@ -186,7 +158,7 @@ class JobStore:
         d = self.dir(job_id) / "stages"
         names = stage_names_for(self.get(job_id))
         idx = names.index(stage)
-        for name in names[idx:]:
+        for name in [*names[idx:], "observations"]:
             (d / f"{name}.done").unlink(missing_ok=True)
 
 
@@ -252,69 +224,63 @@ class Worker:
         job = self.store.get(job_id)
         if not hh_stages.is_active(job) or job["status"] == "cancelled":
             return
+        from .handheld import (
+            observations,
+        )  # provenance: not stage code (CPU orchestration)
+
         cancel = self.cancel_events[job_id] = threading.Event()
         root = self.store.dir(job_id)
         (root / "stages").mkdir(exist_ok=True)
-        before = 0.0
         try:
-            for name, weight, label in stages_for(job):
+            operations = [
+                ("ingest", "ingest", stage_func(job, "ingest"), 0.0, 0.30),
+                (
+                    "segmentation",
+                    "segmentation",
+                    stage_func(job, "segmentation"),
+                    0.30,
+                    0.60,
+                ),
+                (
+                    "observations",
+                    "segmentation",
+                    observations.st_observations,
+                    0.90,
+                    0.10,
+                ),
+            ]
+            for operation, public_stage, fn, base, weight in operations:
                 if cancel.is_set():
                     raise Cancelled()
-                job = self.store.get(job_id)
-                fn = stage_func(job, name)
                 ctx = Context(
                     root,
-                    job,
+                    self.store.get(job_id),
                     cancel,
-                    lambda fraction, text, b=before, w=weight, l=label: self.store.update(
+                    lambda fraction, text, b=base, w=weight: self.store.update(
                         job_id,
-                        {
-                            "progress": round(b + w * fraction, 4),
-                            "stage_text": text or l,
-                        },
+                        {"progress": round(b + w * fraction, 4), "stage_text": text},
                     ),
                     lambda changes: self.store.update(job_id, changes),
                 )
-                if name == "review":
-                    if not review_passes(job, root):
-                        revision = auto_review_revision(job, root)
-                        if revision:
-                            job = self.store.update(
-                                job_id,
-                                {
-                                    "review_approval": {
-                                        "gate": "review",
-                                        "mask_revision": revision,
-                                        "auto": True,
-                                    }
-                                },
-                            )
-                            ctx.job = job
-                        else:
-                            self.store.update(
-                                job_id,
-                                {
-                                    "status": "review",
-                                    "stage": "review",
-                                    "progress": before,
-                                    "stage_text": label,
-                                },
-                            )
-                            return
-                p = hp.StageProvenance(ctx, name, fn)
-                if p.marker.exists() and p.valid():
-                    before += weight
+                record = hp.StageProvenance(ctx, operation, fn)
+                if record.marker.exists() and record.valid():
+                    if operation == "observations":
+                        self.store.update(
+                            job_id, {"result": observations.result_from_current(root)}
+                        )
                     continue
-                self.store.reset_from(job_id, name)
-                from .handheld.review import clear_selection
-
-                clear_selection(root)
+                if operation in ("ingest", "segmentation"):
+                    self.store.reset_from(job_id, operation)
+                else:
+                    record.marker.unlink(missing_ok=True)
+                observations.clear_selection(root)
                 self.store.update(
                     job_id,
                     {
                         "status": "running",
-                        "stage": name,
-                        "stage_text": label,
+                        "stage": public_stage,
+                        "operation": operation,
+                        "stage_text": "Preparing scan data",
                         "result": None,
                     },
                 )
@@ -323,7 +289,7 @@ class Worker:
                     fn(ctx)
                     if cancel.is_set():
                         raise Cancelled()
-                    p.publish()
+                    record.publish()
                 finally:
                     current = self.store.get(job_id)
                     self.store.update(
@@ -331,7 +297,7 @@ class Worker:
                         {
                             "timings": {
                                 **current.get("timings", {}),
-                                name: round(time.monotonic() - started, 2),
+                                operation: round(time.monotonic() - started, 2),
                             },
                             "warnings": list(
                                 dict.fromkeys(
@@ -340,22 +306,24 @@ class Worker:
                             ),
                         },
                     )
-                before += weight
             self.store.update(
                 job_id,
                 {
                     "status": "done",
                     "stage": None,
+                    "operation": None,
                     "progress": 1.0,
-                    "stage_text": "Reviewed observations ready",
+                    "stage_text": "Segmented scan data ready",
                 },
             )
         except Cancelled:
+            observations.clear_selection(root)
             self.store.update(
                 job_id,
                 {"status": "cancelled", "stage_text": "Cancelled", "result": None},
             )
         except Exception as exc:
+            observations.clear_selection(root)
             self.store.update(
                 job_id, {"status": "failed", "error": str(exc), "result": None}
             )

@@ -11,7 +11,7 @@ struct NewScanSheet: View {
             Form {
                 Section("Name") { TextField("Name", text: $name) }
                 Section("Handheld RGB-D") {
-                    Text("Record colour, depth and calibration. Move the phone, the rigid object, or both slowly. Your PC prepares segmented observations for review.")
+                    Text("Record colour, depth and calibration. Move the phone, the rigid object, or both slowly. Your PC prepares reusable segmented observations automatically.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }

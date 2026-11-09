@@ -1,109 +1,128 @@
-# v2 pipeline and observation contract
+# v2: captured data and segmentation
 
-## Scope
+The product has two public stages: **ingest → segmentation**. Segmentation automatically
+publishes a versioned observation dataset. There is no review gate, pose estimator,
+BundleSDF, orientation or model export. New jobs use `pipeline_version: 3` and
+`hh_route: "v2"`; the branch/product name remains v2.
 
-Handheld RGB-D is the only capture/upload method. The active registry contains exactly
-`ingest`, `segmentation`, `review`. BundleSDF, orientation and export are removed.
-There is no replacement pose estimator in this change.
+## Modules
 
-## Modules and stage boundaries
-
-| Stage | Input | Output | Owner |
+| Stage | Inputs | Outputs | Implementation |
 |---|---|---|---|
-| ingest | Immutable `scanforge-rgbd` recording: RGB, depth, timing, per-sample calibration, motion and seed | `hh/frames.json`, `hh/camera.json`, `hh/spaces.json`, `hh/ingest.json`; selected `images/`, `hh/track/`, `hh/depth/` | `handheld/ingest.py`, `adapter.py`, `bundle.py`, `capture_calibration.py` |
-| segmentation | Ingest observations, seed, prompt and revision-bound review corrections | Immutable `hh/masks/<revision>/` with labels, tracking labels, report/events; review images and `current.json` pointer | `handheld/masks.py`, `segment_video.py`, `track_video.py`, `identity.py` |
-| review | Current immutable mask revision, observations and matching approval | Immutable `prepared/<revision>/manifest.json` and per-frame point NPZs; `prepared/current.json` selects the reviewed result | `handheld/review.py`; worker owns the review gate |
+| ingest | Immutable handheld RGB-D recording, committed metadata, calibration, motion and tapped seed | Calibrated observations, coordinate maps, full committed source catalog, selection/budget diagnostics | `handheld/ingest.py`, `source_catalog.py`, `adapter.py`, `bundle.py`, `capture_calibration.py` |
+| segmentation | Ingest products, seed/prompt and optional revision-bound corrections | Immutable focus/occluder/uncertain/context labels and automatic camera-frame observation dataset | `handheld/masks.py`, `track_video.py`, `segment_video.py`, `identity.py`; CPU publication in `observations.py` |
 
-`jobs.py` is orchestration, `runtime.py` is the stage Context, and `tools.py` is process
-logging/cancellation. API and CLI share this registry. Future reconstruction stages
-should consume the reviewed manifest; they must not infer inputs from legacy directories.
+`jobs.py` orchestrates both stages. `runtime.py` and `tools.py` provide context,
+logging and cancellation. CPU publication has a separate internal `stages/observations.*`
+provenance record, under segmentation progress. A data-format change can rebuild its
+output without rerunning GPU segmentation.
 
-## Ingest semantics
+## Ingest and retained data
 
-Original source rows and raw bundle files remain available. Own-sample depth calibration
-and timestamp association are unchanged. Resampling uses the existing rectified common
-camera and pixel-centre conventions; no calibration, lens LUT or extrinsic is reapplied
-when creating point clouds.
+`hh/source.json` catalogs every valid committed callback, including depth-only and
+metadata-only rows. `hh/frames.json` describes decoded RGB, not every source callback.
+Raw committed JSONL remains accessible even when a line cannot be parsed. Invalid-row
+and bad-JSON counts are explicit.
 
-Frame selection is bounded by the observation/image budgets. It includes RGB observations
-without depth and has no minimum tracking-rate gate. All source rows remain listed with
-selection flags. The retained `use.track` flag means segmentation-image selection;
-`use.pose` is a compatibility name for working-image selection, not pose validity.
-`use.dense` is false. Selection/gap diagnostics and original data are retained.
+Source descriptors expose native encoded video, raw depth/confidence chunks, full-rate
+motion, calibration, manifest and declared runtime capabilities when present. Each has
+a job-relative path, byte count and SHA-256. Partial JSONL is limited to checkpoint
+prefixes; uncommitted tails are never served as data. Decode native video only at the
+indexes referenced by committed source rows. Physical whole-file hashes are retained
+separately for preservation checks, not as committed access descriptors.
 
-## Reviewed manifest
+Capture metadata includes formats, camera setup, phases, stop reason, app version,
+clock data, device model, recorded color tags and ffprobe stream metadata when present.
+No new phone APIs are introduced; absent measurements remain absent. Original encoded
+RGB is authoritative. Derived 8-bit images/colors are resampled display decodes with
+**unverified colorimetry**, not HDR/P3 validation. Full-rate CoreMotion measures the
+device/reference frame, not object motion.
 
-Format: `scanforge-segmented-observations-v2`. Paths are job-relative, with SHA-256 hashes.
-The dataset references immutable source images, masks and depth rather than duplicating
-them. Every source frame is listed, including frames with missing/unselected products.
+Existing own-sample depth calibration and timestamp association are retained. Depth
+can belong to an earlier RGB callback. Camera-frame points use the saved rectified
+depth K; no second lens LUT or extrinsic is applied. Physical registration remains
+unvalidated.
 
-Top-level fields include image/mask revisions, approval, source input hashes, common
-camera, coordinate-space record, original recording root/checksums, and `frames`.
+Derived processing remains budgeted (defaults: 1,200 tracking and 300 working images).
+Availability distinguishes processed, not selected, not segmented and unavailable.
+Full source access does not imply every frame was segmented. Internal `use.pose` is a
+compatibility name; published selection uses `working_rgb` and implies no pose validity.
 
-Each frame contains:
+## Segmentation roles and continuity
 
-- Stable frame ID, timestamp and capture metadata (including phase, timing/calibration
-  provenance and recorded sensor/IMU/camera metadata when present).
-- Explicit optional references to working/tracking RGB, working/tracking labels, depth
-  and camera-frame points. Missing observations stay unavailable.
-- Segmentation status and `usable_object_segmentation`; uncertain/excluded frames never
-  become usable object geometry merely because they have depth.
-- `object_pose: null`. Shared object poses are not estimated or implied.
-- Optional `camera_to_world_arkit`, labelled with the recorded ARKit convention and
-  tracking state. It describes the camera in ARKit world, not a moving object's pose.
-
-Point NPZ arrays:
-
-| Array | Meaning |
+| Label | Meaning |
 |---|---|
-| `points_camera_m` | N x 3 finite positive saved depth samples unprojected with that sample's rectified depth K |
-| `pixel_xy_depth` | N x 2 integer pixel centres on the saved depth grid |
-| `labels` | Corresponding segmentation label; 255 when no mask is available |
-| `usable_object` | Object-labelled sample AND a segmentation frame accepted as usable |
-| `K`, `depth_shape` | Own saved depth-grid intrinsics and shape |
+| 0 | Other scene content or background; does not mean no object exists |
+| 1 | Focus target |
+| 2 | Occluder; not a semantic hand class |
+| 3 | Uncertain |
+| 255 | Unassigned/unavailable |
 
-Coordinates are OpenCV camera coordinates: x right, y down, z forward, metres. Every
-frame has a separate camera frame. The points are **not globally aligned**. Labels
-are 0 background, 1 object, 2 occluder, 3 uncertain, 255 unavailable. Masks are sampled
-onto the depth grid with `INTER_NEAREST_EXACT` and the same pixel-centre grid relation.
-All finite positive depth is retained; the explicit mask separates object support.
+Target and occlusion inference is unchanged. An occluder can be any intervening object.
+Current automatic proposals are primarily hand-oriented; exhaustive generic-object
+detection is not implemented. Optional corrections can label generic occluders.
 
-## Review, invalidation and integrity
+Per-frame segments expose roles, label references/counts, focus selection intent and
+existing machine-local tracklet evidence. Object classes, other-object instances,
+cross-view scene identities and shared object poses remain unresolved. Future instance
+maps belong alongside these labels and must not overwrite focus/occluder evidence.
+All scene depth and original RGB remain available to those consumers.
 
-Manual review is the default. Explicit `SCANFORGE_HH_AUTO_REVIEW=1` or a job created
-with `auto_confirm=true` can approve a clean (`ok`) segmentation revision automatically;
-uncertain segmentation still pauses. The manifest records `approval.auto=true` for that
-path and the browser labels the approval as automatic. Reopening always requires a new
-manual decision. Approval names the exact current mask revision. A stale approval cannot publish or
-serve a reviewed dataset. Reopen/edit clears the selected dataset and result; previous
-immutable outputs remain. Old mask revisions are retained because datasets can pin them.
-Publication uses a new staging directory and an atomic final pointer. Stage fingerprints
-bind inputs/config/code and dynamic output hashes; the completion marker is written last.
+Uncertainty, loss, exclusions and `needs_review` are published machine flags, not gates
+or approvals. Only focus-labelled points in frames accepted by the existing machine
+checks have `focus_confident_machine=true`. Live ROI/ICP/guidance remain explicitly
+`capture_feedback_only`, never segmentation or pose truth.
 
-## API
+## Automatic observation dataset
 
-- `POST /api/jobs`: handheld only, `pipeline_version=2`, `hh_route=v2`.
-- Existing resumable file/chunk registration, SHA-256 checking and `/start` remain.
-- `POST /api/jobs/{id}/review`: revision-bound confirm/reopen/correction actions.
-- `GET /api/jobs/{id}/dataset`: selected reviewed manifest, only while current and done.
-- `GET /api/jobs/{id}/dataset/files/{job-relative-path}`: only artifacts listed in that manifest, verified against their stored hashes.
-- `GET /api/inspect/...`: read-only observations and historical result inspection.
+`prepared/<revision>/manifest.json` uses `scanforge-segmented-observations-v3`. Its
+revision binds schema/producer code, ingest/mask revisions, source hashes, report and
+corrections. `publication` is `automatic`, `human_review` is `none`, and
+`object_assignment` distinguishes machine-only output from machine plus corrections.
 
-Component, scale, orientation and reference creation endpoints are removed. There is
-no model-export endpoint for new jobs. Existing saved model downloads remain read-only.
-Every mutating request for a legacy job returns 409; the worker and store also guard
-legacy writes/resumes independently. Legacy job metadata is never rewritten to v2.
+The manifest contains immutable coordinate-space/source-catalog copies, camera,
+capture metadata, committed source streams, motion, selection policy, segmentation
+flags and every source callback. Each row links raw RGB and callback depth separately
+from timestamp-associated processed depth, derived images, labels and points. Timing
+separates callback/associated timestamps and exposes depth-minus-RGB offset plus the
+existing heuristic uncertainty when available.
 
-## Validation limits
+Point NPZs contain all finite positive **processed** depth samples:
 
-This is a preparation contract, not a reconstruction-quality fix. Physical RGB/depth
-registration and dimensional accuracy remain unvalidated. Device guidance and ARKit
-camera poses are not substitutes for object-pose estimation. No GPU reconstruction or
-production-job rerun is needed to validate these module boundaries.
+| Arrays | Meaning |
+|---|---|
+| `points_camera_m`, `depth_z_m` | XYZ and axial depth in metres, each frame's camera |
+| `K`, `depth_shape`, `pixel_xy_depth` | Saved depth calibration and integer pixel centres |
+| `labels`, `focus_confident_machine` | Categorical roles and machine confidence eligibility |
+| `confidence`, `confidence_available` | Saved confidence and explicit availability |
+| `source_depth_xy`, `source_depth_xy_available` | Original depth-grid correspondence |
+| `rgb_xy_working`, `rgb_xy_native`, `rgb_native_valid` | Calibrated image correspondence |
+| `rgb_xy_preview`, `rgb_preview_u8`, `rgb_valid` | Bilinear derived color preview/validity |
 
-## Reprocessing an older phone recording
+Coordinates are OpenCV x-right/y-down/z-forward. Labels retain OpenCV categorical exact
+resize on verified centre-scaled grids; other grids use calibrated nearest-centre
+projection with exact-half ties lower. Colors are projected/resampled
+and can have a timestamp offset; they are not guaranteed co-captured or photometric.
 
-The phone can explicitly **Prepare as a new v2 job** using the same retained recording
-archive. Previous PC job IDs, upload identities and result links are saved in
-`previousPCJobs`; source files are not replaced. Resuming a read-only legacy job is
-rejected with instructions to use this action. Saved results remain accessible.
+`object_pose` is null. Recorded ARKit camera-to-world is separate metadata with tracking,
+mirroring and coordinate notes. It is not a moving-object pose. The basis hint is not a
+validated native-image-to-working-camera conversion. See
+[Apple's transform convention](https://developer.apple.com/documentation/arkit/arcamera/transform).
+
+Publication uses fresh staging, atomic revision publication and a pointer written last.
+Old revisions remain immutable. Reruns/errors/cancellation clear the current selection.
+
+## Access and optional corrections
+
+- `GET /api/jobs/{id}/dataset`: current completed manifest.
+- `GET /api/jobs/{id}/dataset/files/{path}`: manifest-listed files, hash/size checked;
+  checkpoint streams return exactly their committed bytes.
+- `GET /api/jobs/{id}/datasets` and `/datasets/{revision}`: historical manifests.
+- `POST /api/jobs/{id}/segmentation/corrections`: optional revision-bound points,
+  reject-candidate, exclude or seed edits. These rerun GPU segmentation and create new
+  masks/data. Confirmation and reopen actions no longer exist.
+
+Old version-1/2 jobs remain read-only: no mutation, resumption or in-place reinterpretation.
+Existing approved v2 datasets retain their approval-binding checks. A new-contract
+preparation of an old recording needs a new job. Recordings, models, exports and
+benchmark evidence are preserved.

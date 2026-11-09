@@ -1,4 +1,4 @@
-"""Handheld v2: ingest -> segmentation -> review. No object-pose or mesh stages."""
+"""Handheld v2: ingest -> segmentation. No object-pose or mesh stages."""
 
 from __future__ import annotations
 import importlib
@@ -11,20 +11,17 @@ from pathlib import Path
 from scanforge_server.tools import ToolError
 from . import bundle as hb
 
-VERSION = 2
+VERSION = 3
 ROUTE = "v2"
 ROUTES = (ROUTE,)
 HANDHELD_STAGES = [
     ("ingest", 0.30, "Preparing calibrated observations"),
-    ("segmentation", 0.60, "Segmenting the object"),
-    ("review", 0.10, "Reviewing segmented observations"),
+    ("segmentation", 0.70, "Segmenting and categorizing scan data"),
 ]
 STAGE_FUNCS = {
     "ingest": "ingest:st_ingest",
     "segmentation": "masks:st_masks",
-    "review": "review:st_review",
 }
-REVIEW_GATES = ("review",)
 PREPARE_LOCK = threading.Lock()
 
 
@@ -67,7 +64,7 @@ def read_json(path):
         return None
 
 
-def review_report(job_dir, gate="review"):
+def segmentation_report(job_dir):
     from .provenance import mask_directory
 
     directory = mask_directory(job_dir)
@@ -75,16 +72,16 @@ def review_report(job_dir, gate="review"):
 
 
 def invalidate(store, job_id, edit):
-    from .review import clear_selection
+    from .observations import clear_selection  # provenance: not stage code (pointer invalidation only)
 
     stage = {
-        "review": "segmentation",
+        "corrections": "segmentation",
         "segmentation": "segmentation",
         "ingest": "ingest",
     }[edit]
     store.reset_from(job_id, stage)
     clear_selection(store.dir(job_id))
-    store.update(job_id, {"review_approval": None, "result": None})
+    store.update(job_id, {"result": None})
     return stage
 
 

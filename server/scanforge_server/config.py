@@ -40,9 +40,6 @@ class Settings:
     # Mask segmenter of NEW handheld jobs: "tracker" (docs/SEGMENTATION-TRACKER.md) or
     # "identity". Stored jobs keep theirs; a job without the field uses "identity".
     handheld_segmenter: str = os.environ.get("SCANFORGE_HH_SEGMENTER", "tracker")
-    # Manual review is the v2 default. Explicit automation approves only clean revisions
-    # and records approval.auto=true; uncertain segmentation always pauses.
-    handheld_auto_review: bool = os.environ.get("SCANFORGE_HH_AUTO_REVIEW", "0") != "0"
 
     @property
     def data(self) -> Path:

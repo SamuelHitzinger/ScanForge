@@ -13,7 +13,12 @@ from contextlib import asynccontextmanager
 from functools import wraps
 from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from . import __version__
@@ -186,7 +191,6 @@ def create_job(body: dict = Body(...)):
         str(body.get("name") or "Scan"),
         "handheld",
         str(body.get("prompt") or ""),
-        auto_confirm=bool(body.get("auto_confirm", False)),
     )
 
 
@@ -209,19 +213,21 @@ def _is_handheld(job):
 
 def _handheld_extras(root):
     d = hh_provenance.mask_directory(root)
-    report = hh_stages.read_json(hh_stages.review_report(root)) or {}
+    report = hh_stages.read_json(hh_stages.segmentation_report(root)) or {}
     reviews = hh_stages.read_json(root / "hh/review/index.json") or []
     return {
         "mask_revision": hh_provenance.current_mask_revision(root),
-        "review": [
+        "previews": [
             {**f, "name": Path(f["image"]).name, "frame": f["id"]}
             for f in reviews
             if isinstance(f, dict) and "image" in f and "id" in f
         ],
         "seg": report,
-        "clicks": (hh_stages.read_json(root / "hh/review_clicks.json") or {}).get(
-            "points", {}
-        ),
+        "clicks": (
+            hh_stages.read_json(root / "hh/segmentation_corrections.json")
+            or hh_stages.read_json(root / "hh/review_clicks.json")
+            or {}
+        ).get("points", {}),
     }
 
 
@@ -237,7 +243,7 @@ def retry_job(job_id: str):
     _require_idle(job)
     if not hh_stages.is_active(job):
         raise HTTPException(409, "Legacy scan is read-only in v2")
-    _check_and_queue(job_id, lambda j: j["status"] in ("failed", "cancelled", "review"))
+    _check_and_queue(job_id, lambda j: j["status"] in ("failed", "cancelled"))
     return {"ok": True}
 
 
@@ -510,60 +516,13 @@ def _parse_clicks(points, frame_ids: set[int]) -> dict[str, list]:
     return out
 
 
-@app.post("/api/jobs/{job_id}/review")
+@app.post("/api/jobs/{job_id}/segmentation/corrections")
 @_revision_edit("mask")
-def review(job_id: str, body: dict = Body(...)):
-    return _review_handheld(job_id, body)
-
-
-@_revision_edit("mask")
-def _review_handheld(job_id: str, body: dict):
+def correct_segmentation(job_id: str, body: dict = Body(...)):
     job = store.get(job_id)
     d = store.dir(job_id)
     action = body.get("action")
-    open_gate = job.get("stage") if job.get("status") == "review" else None
-    gate = body.get("gate", open_gate or "review")
-    if gate not in hh_stages.REVIEW_GATES:
-        raise HTTPException(400, "gate must be review")
-    if open_gate in hh_stages.REVIEW_GATES and gate != open_gate:
-        raise HTTPException(409, "A different review gate is open; refresh the scan")
-    if action == "confirm":
-        required = "segmentation"
-        if not (d / "stages" / f"{required}.done").exists():
-            raise HTTPException(409, "Nothing to confirm yet")
-        store.update(
-            job_id,
-            {
-                "review_approval": {
-                    "gate": gate,
-                    "mask_revision": body["expected_revision"],
-                }
-            },
-        )
-    elif action == "reopen":
-        if not hh_stages.review_report(d, gate).is_file():
-            raise HTTPException(409, "No masks to review yet")
-        (d / "stages" / f"{gate}.done").unlink(missing_ok=True)
-        label = next(
-            label for name, _, label in hh_stages.HANDHELD_STAGES if name == gate
-        )
-        from .handheld.review import clear_selection
-
-        clear_selection(d)
-        store.update(
-            job_id,
-            {
-                "review_reopened": True,
-                "review_approval": None,
-                "result": None,
-                "status": "review",
-                "stage": gate,
-                "error": None,
-                "stage_text": label,
-            },
-        )
-        return {"ok": True, "gate": gate}
-    elif action in ("points", "reject_candidate", "exclude", "seed"):
+    if action in ("points", "reject_candidate", "exclude", "seed"):
         table = hh_stages.read_json(d / "hh/frames.json")
         if not isinstance(table, dict) or not isinstance(table.get("frames"), list):
             raise HTTPException(409, "No frames to review yet")
@@ -572,7 +531,7 @@ def _review_handheld(job_id: str, body: dict):
             for f in table["frames"]
             if isinstance(f, dict) and type(f.get("id")) is int
         }
-        path = d / "hh/review_clicks.json"
+        path = d / "hh/segmentation_corrections.json"
         old = hh_stages.read_json(path)
         old = old if isinstance(old, dict) else {}
         corrections = {
@@ -580,7 +539,7 @@ def _review_handheld(job_id: str, body: dict):
             "version": 2,
             "revision": int(old.get("revision", 0)) + 1,
             "space": "native_norm",
-            "image_revision": body["expected_revision"],
+            "mask_revision": body["expected_revision"],
             "coords": "normalised",
             "image": "native_landscape",
             "updated": time.time(),
@@ -589,7 +548,7 @@ def _review_handheld(job_id: str, body: dict):
         # aggregate fields below are the current instructions consumed by the masks stage.
         event = {
             "action": action,
-            "image_revision": body["expected_revision"],
+            "mask_revision": body["expected_revision"],
             "space": "native_norm",
         }
         if (
@@ -662,14 +621,17 @@ def _review_handheld(job_id: str, body: dict):
             {"revision": corrections["revision"], **event},
         ]
         _write_json(path, corrections)
-        hh_stages.invalidate(store, job_id, "review")
+        store.update(
+            job_id, {"segmentation_corrections_revision": corrections["revision"]}
+        )
+        hh_stages.invalidate(store, job_id, "corrections")
     else:
         raise HTTPException(
             400,
-            "action must be confirm, reopen, points, reject_candidate, exclude or seed",
+            "action must be points, reject_candidate, exclude or seed",
         )
     worker.enqueue(job_id)
-    return {"ok": True, "gate": gate}
+    return {"ok": True, "segmentation": "queued"}
 
 
 def _safe_file(base: Path, name: str) -> Path:
@@ -680,6 +642,7 @@ def _safe_file(base: Path, name: str) -> Path:
 
 
 @app.get("/api/jobs/{job_id}/review/{name}")
+@app.get("/api/jobs/{job_id}/segmentation/preview/{name}")
 def review_image(job_id: str, name: str):
     job = _job_or_404(job_id)
     base = store.dir(job_id) / ("hh" if _is_handheld(job) else "seg") / "review"
@@ -728,7 +691,7 @@ def _prepared(job_id):
     selected = hh_stages.read_json(root / "prepared/current.json") or {}
     revision = selected.get("revision", "")
     if not re.fullmatch("[0-9a-f]{16}", revision):
-        raise HTTPException(409, "No reviewed dataset ready")
+        raise HTTPException(409, "No segmented dataset ready")
     manifest = hh_stages.read_json(root / "prepared" / revision / "manifest.json")
     approval = job.get("review_approval") or {}
     table = hh_stages.read_json(root / "hh/frames.json") or {}
@@ -737,10 +700,17 @@ def _prepared(job_id):
     if (
         job.get("status") != "done"
         or not manifest
-        or approval != manifest.get("approval")
         or manifest.get("mask_revision") != hh_provenance.current_mask_revision(root)
     ):
-        raise HTTPException(409, "Reviewed observations are stale or not ready")
+        raise HTTPException(409, "Segmented observations are stale or not ready")
+    if manifest.get("schema") == "scanforge-segmented-observations-v3":
+        if manifest.get("publication") != "automatic":
+            raise HTTPException(409, "Invalid automatic observation publication")
+    elif manifest.get(
+        "schema"
+    ) != "scanforge-segmented-observations-v2" or approval != manifest.get("approval"):
+        # Read-only compatibility for datasets published by the previous v2 contract.
+        raise HTTPException(409, "Historical approval does not match this dataset")
     return root, manifest
 
 
@@ -755,7 +725,14 @@ def dataset_file(job_id: str, name: str):
     spaces = manifest.get("spaces")
     if not isinstance(spaces, dict) or not spaces.get("path"):
         raise HTTPException(409, "Dataset coordinate-spaces metadata is unavailable")
-    allowed = {spaces["path"]: spaces.get("sha256")}
+    allowed = {spaces["path"]: spaces}
+    for key in ("source_catalog",):
+        if isinstance(manifest.get(key), dict):
+            allowed[manifest[key]["path"]] = manifest[key]
+    for record in manifest.get("source_streams", []):
+        allowed[record["path"]] = record
+    for record in manifest.get("segmentation_artifacts", []):
+        allowed[record["path"]] = record
     for row in manifest["frames"]:
         for key in (
             "rgb_working",
@@ -767,22 +744,94 @@ def dataset_file(job_id: str, name: str):
         ):
             record = row.get(key)
             if isinstance(record, dict) and record.get("path"):
-                allowed[record["path"]] = record.get("sha256")
+                allowed[record["path"]] = record
     if name not in allowed:
         raise HTTPException(404, "Not a dataset artifact")
     path = _safe_file(root, name)
-    payload = path.read_bytes()
-    if hashlib.sha256(payload).hexdigest() != allowed[name]:
-        raise HTTPException(
-            409, "Dataset artifact changed; review its source before preparing again"
-        )
+    record = allowed[name]
+    length = record.get("bytes", path.stat().st_size)
+    if not isinstance(length, int) or length < 0 or length > path.stat().st_size:
+        raise HTTPException(409, "Invalid dataset byte limit")
+    stream = path.open("rb")
+    try:
+        digest = hashlib.sha256()
+        remaining = length
+        while remaining:
+            block = stream.read(min(1024 * 1024, remaining))
+            if not block:
+                raise HTTPException(409, "Dataset artifact was truncated")
+            digest.update(block)
+            remaining -= len(block)
+        if digest.hexdigest() != record.get("sha256"):
+            raise HTTPException(409, "Dataset artifact changed")
+        stream.seek(0)
+    except BaseException:
+        stream.close()
+        raise
+
+    def chunks():
+        try:
+            remaining = length
+            while remaining:
+                block = stream.read(min(1024 * 1024, remaining))
+                if not block:
+                    break
+                remaining -= len(block)
+                yield block
+        finally:
+            stream.close()
+
     media = {
         ".jpg": "image/jpeg",
         ".jpeg": "image/jpeg",
         ".png": "image/png",
         ".json": "application/json",
+        ".jsonl": "application/x-ndjson",
+        ".mov": "video/quicktime",
     }.get(path.suffix.lower(), "application/octet-stream")
-    return Response(payload, media_type=media, headers={"Cache-Control": "no-store"})
+    return StreamingResponse(
+        chunks(),
+        media_type=media,
+        headers={"Content-Length": str(length), "Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/jobs/{job_id}/datasets")
+def datasets(job_id: str):
+    _job_or_404(job_id)
+    root = store.dir(job_id)
+    selected = hh_stages.read_json(root / "prepared/current.json") or {}
+    rows = []
+    for directory in sorted((root / "prepared").glob("*")):
+        if (
+            re.fullmatch("[0-9a-f]{16}", directory.name)
+            and (directory / "manifest.json").is_file()
+        ):
+            manifest = (
+                hh_stages.read_json(
+                    _safe_file(root / "prepared", directory.name + "/manifest.json")
+                )
+                or {}
+            )
+            rows.append(
+                {
+                    "revision": directory.name,
+                    "schema": manifest.get("schema"),
+                    "mask_revision": manifest.get("mask_revision"),
+                    "current": selected.get("revision") == directory.name,
+                }
+            )
+    return rows
+
+
+@app.get("/api/jobs/{job_id}/datasets/{revision}")
+def dataset_revision(job_id: str, revision: str):
+    _job_or_404(job_id)
+    if not re.fullmatch("[0-9a-f]{16}", revision):
+        raise HTTPException(404, "No such dataset")
+    return FileResponse(
+        _safe_file(store.dir(job_id) / "prepared", revision + "/manifest.json")
+    )
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

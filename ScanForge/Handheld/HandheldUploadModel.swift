@@ -51,7 +51,7 @@ final class HandheldUploadModel {
                 current.handheld?.resultURL = result
                 current.handheld?.sentAt = Date()
                 try store.save(current)
-                self.message = "Sent to PC. Open the result to review the object and follow progress."
+                self.message = "Sent to PC. Segmented scan data will publish automatically; open the result to inspect it."
             } catch is CancellationError {
                 self.message = "Upload paused. Send to PC resumes it."
             } catch {

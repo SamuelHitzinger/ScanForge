@@ -20,7 +20,7 @@ def main():
     r.add_argument("--handheld", action="store_true")
     r = sub.add_parser("resume")
     r.add_argument("job_id")
-    r.add_argument("--from-stage", choices=["ingest", "segmentation", "review"])
+    r.add_argument("--from-stage", choices=["ingest", "segmentation"])
     r = sub.add_parser("benchmark-capture")
     r.add_argument("source", type=Path)
     r.add_argument("--out", type=Path, required=True)
