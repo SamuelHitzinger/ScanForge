@@ -71,7 +71,8 @@ class ReconConfig:
     stereo_truncation: float = 0.003
     stereo_behind: float = 0.001        # how far behind a measured surface a view still claims solid (thin parts)
     stereo_min_views: int = 3           # views that must agree before stereo moves or certifies the surface
-    stereo_max_outline_loss: float = 0.05   # stereo that costs more outline agreement than this is not used
+    stereo_sampling: str = "inverse_depth"  # edge-aware subpixel depth; "nearest" for controlled comparisons
+    stereo_max_outline_loss: float = 0.05   # bound on median loss and p90 of paired per-view losses
     smooth_voxels: float = 0.8          # blur of the field before meshing (removes voxel stairs, not detail)
     min_support_views: int = 2          # a face needs this many views that see it as the segment
     max_unobserved_fraction: float = 0.02   # above this the never-seen surface is cut away instead of delivered
@@ -228,11 +229,13 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
         stereo_views = [v for v in stereo_views if (v.depth > 0).any()]
         if stereo_views:
             dviews = [V.DepthView(v.id, v.K, v.T_CO, v.depth, v.depth > 0) for v in stereo_views]
-            fused = V.integrate(dviews, lo, hi, voxel=voxel, truncation=truncation, behind=config.stereo_behind)
+            fused = V.integrate(dviews, lo, hi, voxel=voxel, truncation=truncation, behind=config.stereo_behind,
+                                sampling=config.stereo_sampling)
             field_, _ = V.carve_with(fused, hull_sdf, min_views=config.stereo_min_views)
             fill = [float((v.depth > 0).sum() / max(1, v.mask.sum())) for v in stereo_views]
             stereo = {"used": True, "views": len(stereo_views), "fill_median": float(np.median(fill)),
-                      "fill_p10": float(np.percentile(fill, 10)), "truncation_m": truncation}
+                      "fill_p10": float(np.percentile(fill, 10)), "truncation_m": truncation,
+                      "sampling": config.stereo_sampling}
         else:
             stereo = {"used": False, "views": 0}
             if not notes:
@@ -242,17 +245,26 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
         # each other vote free space where the object is; on a stationary capture that carved an
         # 80 mm object down to a 12 mm flake although the views agreed on its outline.
         hull_v, hull_f = V.extract_mesh(hull_sdf, lo, voxel, smooth=config.smooth_voxels)
-        before = verify.outline_iou(hull_v, hull_f, trusted_views, segment)
+        before_scores = verify.outline_scores(hull_v, hull_f, trusted_views, segment)
+        before = float(np.nanmedian([s["iou"] for s in before_scores.values()]))
         try:
             carved_v, carved_f = V.extract_mesh(field_, lo, voxel, smooth=config.smooth_voxels)
-            after = verify.outline_iou(carved_v, carved_f, trusted_views, segment)
+            after_scores = verify.outline_scores(carved_v, carved_f, trusted_views, segment)
+            after = float(np.nanmedian([s["iou"] for s in after_scores.values()]))
+            losses = np.array([s["iou"] - after_scores[i]["iou"] for i, s in before_scores.items()])
+            p90_loss = float(np.percentile(losses, 90)) if len(losses) and np.isfinite(losses).all() else 1.0
         except NotReconstructable:
-            after = 0.0
-        stereo["outline_iou"] = {"hull": before, "with_stereo": after}
-        if not after >= before - config.stereo_max_outline_loss:
+            after, p90_loss = 0.0, 1.0
+        # A median alone hides damage confined to one side: most views may improve
+        # while stereo erases a feature visible from a smaller group of viewpoints.
+        stereo["outline_iou"] = {"hull": before, "with_stereo": after, "paired_loss_p90": p90_loss,
+                                 "views": len(before_scores)}
+        if not (after >= before - config.stereo_max_outline_loss
+                and p90_loss <= config.stereo_max_outline_loss):
             field_, fused = hull_sdf, None
             stereo["used"] = False
-            notes.append(f"Stereo depth contradicted the outlines (agreement {before:.2f} -> {after:.2f}) and was not "
+            notes.append(f"Stereo depth contradicted the outlines (agreement {before:.2f} -> {after:.2f}, "
+                         f"per-view loss p90 {p90_loss:.2f}) and was not "
                          "used; the camera poses are probably less exact than the outline check alone shows. The "
                          "surface is bounded by outlines only.")
     timed("stereo")

@@ -445,6 +445,36 @@ def test_stereo_that_contradicts_the_outlines_is_not_used(scene, tmp_path, monke
     assert gt_eval.compare(mv, mf, vertices, faces, samples=20000)["accuracy"]["median_mm"] < 1.2
 
 
+def test_stereo_guard_detects_damage_hidden_by_median_outline_agreement(scene, tmp_path, monkeypatch):
+    """Most views improve, but a feature visible from one side is lost: reject the carve."""
+    from scanforge_server.handheld.recon import mvs, pipeline
+
+    _, _, poses, depth, labels = scene
+    sfm, _ = sparse_result(scene)
+    sfm.stats = {"frames_used": len(poses), "frames_registered": len(poses)}
+    monkeypatch.setattr(pipeline.F, "run_sfm", lambda *args, **kwargs: sfm)
+    monkeypatch.setattr(pipeline.M, "run_mvs", lambda obs, sfm_m, trusted, *args, **kwargs: [
+        mvs.StereoView(i, K, trusted[i], depth[i], labels[i] > 0) for i in trusted])
+    calls = []
+
+    def scores(vertices, faces, views, segment):
+        calls.append(len(views))
+        # A minority of viewpoints loses an outline; improvement elsewhere must
+        # not cancel this evidence. Only the outline measurements are controlled.
+        return {v.id: {"iou": (0.94 if len(calls) == 1 else 0.70 if n < 6 else 0.97)}
+                for n, v in enumerate(views)}
+
+    monkeypatch.setattr(pipeline.verify, "outline_scores", scores)
+    report = pipeline.reconstruct(SceneObs(scene), tmp_path / "out",
+                                  pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0]))
+    check = report["stereo"]["outline_iou"]
+    assert check["with_stereo"] > check["hull"]
+    assert check["paired_loss_p90"] == pytest.approx(0.24)
+    assert not report["stereo"]["used"]
+    assert report["surface"]["support_vertex_fraction"]["stereo"] == 0
+    assert any("contradicted the outlines" in warning for warning in report["warnings"])
+
+
 def test_sensor_check_scales_with_distance_and_says_when_it_cannot_be_made(scene, tmp_path, monkeypatch):
     """The sensor's error grows with range: an object twice as far away may miss the sensor by
     twice as much before the alarm sounds. Without usable depth the report says the check is missing."""

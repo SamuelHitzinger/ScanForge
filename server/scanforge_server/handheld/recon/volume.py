@@ -62,15 +62,59 @@ def surface_pixels(depth: np.ndarray, labels_depth: np.ndarray, segment: int, *,
     return (inside > 0) & valid & np.isfinite(step) & (step <= max_jump)
 
 
+def _sample_depth(depth: torch.Tensor, u: torch.Tensor, v: torch.Tensor, *, sampling: str,
+                  max_relative_depth_jump: float, max_depth_jump: float) -> torch.Tensor:
+    """Sample a sanitized depth image, retaining nearest coverage at edges and holes."""
+    h, w = depth.shape
+    nearest = depth[torch.round(v).clamp(0, h - 1).long(), torch.round(u).clamp(0, w - 1).long()]
+    if sampling == "nearest" or h < 2 or w < 2:
+        return nearest
+
+    # The final row/column uses the preceding cell with fraction 1. Never extrapolate
+    # a plane outside the rectangle of pixel centres (nearest still covers its border).
+    x = u.clamp(0, w - 1)
+    y = v.clamp(0, h - 1)
+    x0 = x.floor().clamp(max=w - 2).long()
+    y0 = y.floor().clamp(max=h - 2).long()
+    a, b = depth[y0, x0], depth[y0, x0 + 1]
+    c, d = depth[y0 + 1, x0], depth[y0 + 1, x0 + 1]
+    low = torch.minimum(torch.minimum(a, b), torch.minimum(c, d))
+    high = torch.maximum(torch.maximum(a, b), torch.maximum(c, d))
+    interpolate = ((u >= 0) & (u <= w - 1) & (v >= 0) & (v <= h - 1)
+                   & (low > 0) & ((high - low) <= max_relative_depth_jump * low)
+                   & ((high - low) <= max_depth_jump))
+    # Scaled inverse depths avoid reciprocals of tiny depths. Replace rejected cells
+    # before arithmetic: even a zero-weight corner must never introduce NaN or inf.
+    a, b, c, d = [torch.where(interpolate, value, 1.0) for value in (a, b, c, d)]
+    low = torch.where(interpolate, low, 1.0)
+    fx, fy = x - x0, y - y0
+    top = (1 - fx) * (low / a) + fx * (low / b)
+    bottom = (1 - fx) * (low / c) + fx * (low / d)
+    sampled = low / ((1 - fy) * top + fy * bottom)
+    return torch.where(interpolate & torch.isfinite(sampled), sampled, nearest)
+
+
 def integrate(views: list[DepthView], lo, hi, *, voxel: float, truncation: float, device: str | None = None,
-              chunk: int = 4_000_000, behind: float | None = None, near_band: float | None = None) -> Volume:
+              chunk: int = 4_000_000, behind: float | None = None, near_band: float | None = None,
+              sampling: str = "inverse_depth", max_relative_depth_jump: float = 0.02) -> Volume:
     """Average projective TSDF of all views over the box [lo, hi].
 
     ``behind`` limits how far behind a measured surface a view still claims solid space
     (default: the truncation). Views weight by the inverse squared depth: a closer view
     resolves depth better. ``near`` counts, per voxel, the views whose measured surface lies
     within ``near_band`` (default 0.8 mm, or 1.5 voxels if that is more): that, not a free-space
-    vote, is what makes a surface there measured."""
+    vote, is what makes a surface there measured.
+
+    ``sampling="inverse_depth"`` interpolates inverse axial depth (exact on a plane)
+    only between four trusted samples whose spread is at most
+    ``max_relative_depth_jump`` times their minimum depth and at most the TSDF
+    truncation in metres. Holes, larger steps and image borders retain nearest-pixel
+    sampling. ``sampling="nearest"`` disables interpolation.
+    """
+    if sampling not in ("inverse_depth", "nearest"):
+        raise ValueError("sampling must be 'inverse_depth' or 'nearest'")
+    if not np.isfinite(max_relative_depth_jump) or max_relative_depth_jump < 0:
+        raise ValueError("max_relative_depth_jump must be finite and nonnegative")
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     lo, hi = np.asarray(lo, float), np.asarray(hi, float)
     dims = np.maximum(2, np.ceil((hi - lo) / voxel).astype(int) + 1)
@@ -85,20 +129,35 @@ def integrate(views: list[DepthView], lo, hi, *, voxel: float, truncation: float
     behind = truncation if behind is None else behind
     for view in views:
         h, w = view.depth.shape
-        depth = torch.as_tensor(np.where(view.surface, view.depth, 0).astype(np.float32), device=device)
-        K = torch.as_tensor(np.asarray(view.K, float), device=device, dtype=torch.float32)
-        T = torch.as_tensor(np.asarray(view.T_CO, float), device=device, dtype=torch.float32)
+        with np.errstate(over="ignore", invalid="ignore"):
+            raw_depth = np.asarray(view.depth, dtype=np.float32)
+            camera_K = np.asarray(view.K, dtype=np.float32)
+            camera_T = np.asarray(view.T_CO, dtype=np.float32)
+        trusted = np.asarray(view.surface, dtype=bool) & np.isfinite(raw_depth) & (raw_depth > 0)
+        depth = torch.as_tensor(np.where(trusted, raw_depth, 0), device=device)
+        if not np.isfinite(camera_K).all() or not np.isfinite(camera_T).all():
+            continue
+        K = torch.as_tensor(camera_K, device=device)
+        T = torch.as_tensor(camera_T, device=device)
         for s in range(0, len(grid), chunk):
             p = grid[s:s + chunk] @ T[:3, :3].T + T[:3, 3]
+            projectable = torch.isfinite(p).all(dim=1) & (p[:, 2] > 1e-6)
+            p = torch.where(projectable[:, None], p, 0.0)
             z = p[:, 2]
-            u = torch.round(p[:, 0] / z.clamp(min=1e-9) * K[0, 0] + K[0, 2]).long()
-            v = torch.round(p[:, 1] / z.clamp(min=1e-9) * K[1, 1] + K[1, 2]).long()
-            ok = (z > 1e-6) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
-            d = depth[v.clamp(0, h - 1), u.clamp(0, w - 1)]
+            denominator = torch.where(projectable, z, 1.0)
+            u = p[:, 0] / denominator * K[0, 0] + K[0, 2]
+            v = p[:, 1] / denominator * K[1, 1] + K[1, 2]
+            projectable &= torch.isfinite(u) & torch.isfinite(v)
+            u, v = torch.where(projectable, u, 0.0), torch.where(projectable, v, 0.0)
+            rounded_u, rounded_v = torch.round(u), torch.round(v)
+            ok = projectable & (rounded_u >= 0) & (rounded_u < w) & (rounded_v >= 0) & (rounded_v < h)
+            d = _sample_depth(depth, u, v, sampling=sampling, max_relative_depth_jump=max_relative_depth_jump,
+                              max_depth_jump=truncation)
             sdf = d - z
             ok &= (d > 0) & (sdf >= -behind)
             wt = torch.where(ok, 1.0 / d.clamp(min=0.05) ** 2, torch.zeros_like(d))
-            total[s:s + chunk] += wt * (sdf / truncation).clamp(-1, 1)
+            signed = torch.where(ok, sdf, 0.0)
+            total[s:s + chunk] += wt * (signed / truncation).clamp(-1, 1)
             weight[s:s + chunk] += wt
             count[s:s + chunk] += ok.to(torch.int16)
             near[s:s + chunk] += (ok & (sdf.abs() <= near_band)).to(torch.int16)

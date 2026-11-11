@@ -118,7 +118,7 @@ def prepare(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
     index_of = {fid: n + 1 for n, fid in enumerate(sorted(poses))}
-    views, camera_lines, image_lines = [], [], []
+    views, camera_lines, image_records = [], [], []
     tracks: dict[int, list] = {}
     for fid in sorted(poses):
         image, K = obs.image(fid)
@@ -137,7 +137,7 @@ def prepare(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
         if scale < 1:
             size = (int(round(crop.shape[1] * scale)), int(round(crop.shape[0] * scale)))
             crop = cv2.resize(crop, size, interpolation=cv2.INTER_AREA)
-            mask = cv2.resize(mask.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
+            mask = cv2.resize(mask.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST_EXACT) > 0
         sx, sy = crop.shape[1] / (x1 - x0), crop.shape[0] / (y1 - y0)
         Kc = np.array([[K[0, 0] * sx, 0, (K[0, 2] - x0 + 0.5) * sx - 0.5],
                        [0, K[1, 1] * sy, (K[1, 2] - y0 + 0.5) * sy - 0.5], [0, 0, 1]])
@@ -152,17 +152,26 @@ def prepare(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
         points2d = []
         if fid in sfm.observations:
             xy, point = sfm.observations[fid]
-            sxy = sfm.size[0] / image.shape[1]                 # observations live in the SfM image size
-            for k, (p, j) in enumerate(zip(xy, point)):
-                u = ((p[0] + 0.5) / sxy - x0) * sx
-                v = ((p[1] + 0.5) / sxy - y0) * sy
+            # SfM coordinates are pixel centres; undo each axis's actual resize,
+            # crop, then emit COLMAP's pixel-corner coordinates.
+            sfm_sx, sfm_sy = np.asarray(sfm.size, float) / image.shape[1::-1]
+            for p, j in zip(xy, point):
+                u = ((p[0] + 0.5) / sfm_sx - x0) * sx
+                v = ((p[1] + 0.5) / sfm_sy - y0) * sy
                 if 0 <= u < crop.shape[1] and 0 <= v < crop.shape[0]:
                     tracks.setdefault(int(j), []).append((n, len(points2d)))
-                    points2d.append(f"{u} {v} {int(j) + 1}")
-        image_lines.append(f"{n} {q[0]} {q[1]} {q[2]} {q[3]} {t[0]} {t[1]} {t[2]} {n} {name}")
-        image_lines.append(" ".join(points2d))
+                    points2d.append((u, v, int(j)))
+        image_records.append((f"{n} {q[0]} {q[1]} {q[2]} {q[3]} {t[0]} {t[1]} {t[2]} {n} {name}", points2d))
         views.append((fid, name, Kc, mask))
     (sparse / "cameras.txt").write_text("\n".join(camera_lines) + "\n")
+    # View selection and cropping can leave a formerly triangulated point with a
+    # singleton track. Keep its image measurement, but do not reference a 3D point
+    # that is omitted below. Observation indices therefore remain stable.
+    triangulated = {j for j, track in tracks.items() if len(track) >= 2}
+    image_lines = []
+    for header, points2d in image_records:
+        image_lines.extend((header, " ".join(f"{u} {v} {j + 1 if j in triangulated else -1}"
+                                             for u, v, j in points2d)))
     (sparse / "images.txt").write_text("\n".join(image_lines) + "\n")
     point_lines = []
     for j, track in sorted(tracks.items()):

@@ -35,6 +35,7 @@ class Consensus:
         iou = np.array([self.scores[i]["iou"] for i in self.trusted], float)
         return {"views": len(self.scores), "trusted": len(self.trusted), "rejected": sorted(self.rejected),
                 "tolerance": self.tolerance,
+                "threshold": self.rounds[-1]["threshold"] if self.rounds else None,
                 "trusted_iou": {"median": float(np.nanmedian(iou)), "p10": float(np.nanpercentile(iou, 10)),
                                 "min": float(np.nanmin(iou))} if len(iou) else None,
                 "rounds": self.rounds}
@@ -68,14 +69,17 @@ def view_coverage(poses: dict, *, cone_deg: float = 30.0, samples: int = 4000) -
             "largest_gap_deg": float(nearest.max())}
 
 
-def outline_iou(vertices, faces, views: list[H.HullView], segment: int = 1, *, max_views: int = 40) -> float:
-    """Median outline agreement of a mesh with the masks of a spread of the given views."""
-    from .render import MeshRenderer
-
+def outline_scores(vertices, faces, views: list[H.HullView], segment: int = 1, *, max_views: int = 40) -> dict[int, dict]:
+    """Per-view outline agreement, sampled deterministically across the supplied view order."""
     sample = [views[i] for i in np.unique(np.linspace(0, len(views) - 1, min(max_views, len(views))).round().astype(int))]
     renderer = MeshRenderer(vertices, faces)
-    scores = [H.silhouette_agreement(renderer.silhouette(v.K, v.T_CO, v.labels.shape[::-1]), v.labels, segment)["iou"]
-              for v in sample]
+    return {v.id: H.silhouette_agreement(renderer.silhouette(v.K, v.T_CO, v.labels.shape[::-1]), v.labels, segment)
+            for v in sample}
+
+
+def outline_iou(vertices, faces, views: list[H.HullView], segment: int = 1, *, max_views: int = 40) -> float:
+    """Median outline agreement of a mesh with the masks of a spread of the given views."""
+    scores = [s["iou"] for s in outline_scores(vertices, faces, views, segment, max_views=max_views).values()]
     return float(np.nanmedian(scores)) if scores else float("nan")
 
 
@@ -127,37 +131,62 @@ def score_views(hull: H.Hull, views: list[H.HullView], tolerance: float, segment
 
 def consensus(views: list[H.HullView], lo, hi, *, voxel: float, segment: int = 1, tolerance: float = 0.1,
               final_tolerance: float = 0.04, min_iou: float = 0.8, floor_iou: float = 0.5,
-              max_rounds: int = 4, min_trusted_fraction: float = 0.5) -> Consensus:
+              max_rounds: int = 4, min_trusted_fraction: float = 0.5, max_final_rounds: int | None = None) -> Consensus:
     """Iteratively keep the views whose silhouettes the common hull reproduces.
 
     Starts tolerant (many views may be wrong), ends strict (the trusted views should agree
     almost unanimously). The agreement threshold follows the data (weak masks lower every
     view's score) but never drops below ``floor_iou``. Raises NotReconstructable when fewer than
     ``min_trusted_fraction`` of the views agree: then the registration as a whole is not
-    trustworthy."""
+    trustworthy. Discovery may re-admit views; final strict cleanup only removes them and
+    certifies the exact hull voted by the returned trusted set. If that set cannot stabilize
+    within an explicitly supplied ``max_final_rounds`` budget, reconstruction fails rather than
+    publishing unchecked evidence. By default there is one round per input view: monotonic
+    pruning must either stabilize or fall below the support requirement within that bound."""
+    if max_rounds < 1 or (max_final_rounds is not None and max_final_rounds < 1):
+        raise ValueError("Consensus round budgets must be positive")
+    if not 0 <= min_trusted_fraction <= 1:
+        raise ValueError("min_trusted_fraction must be between zero and one")
     trusted = [v.id for v in views]
     by_id = {v.id: v for v in views}
+    if len(by_id) != len(views):
+        raise ValueError("Consensus views must have unique IDs")
     rounds = []
-    hull = scores = None
-    for index in range(max_rounds):
-        # Tolerance shrinks as outliers leave; the last round uses the final value.
-        t = tolerance if index == 0 else max(final_tolerance, tolerance * 0.5 ** index)
+
+    def require_support(keep):
+        if len(keep) < max(3, min_trusted_fraction * len(views)):
+            raise NotReconstructable(f"Only {len(keep)} of {len(views)} views agree on the object's outline; "
+                                     "the camera poses are not trustworthy")
+
+    def evaluate(t, *, final=False):
         hull = H.carve([by_id[i] for i in trusted], lo, hi, voxel=voxel, segment=segment)
         scores = score_views(hull, views, t, segment)
         valid = [s["iou"] for s in scores.values() if np.isfinite(s["iou"])]
         threshold = max(floor_iou, min(min_iou, float(np.median(valid)) - 0.1)) if valid else min_iou
-        keep = [v.id for v in views if np.isfinite(scores[v.id]["iou"]) and scores[v.id]["iou"] >= threshold]
-        rounds.append({"tolerance": t, "threshold": threshold, "trusted_in": len(trusted), "trusted_out": len(keep),
+        candidates = trusted if final else [v.id for v in views]
+        keep = [i for i in candidates if np.isfinite(scores[i]["iou"]) and scores[i]["iou"] >= threshold]
+        rounds.append({"phase": "final" if final else "discovery", "tolerance": t, "threshold": threshold,
+                       "trusted_in": len(trusted), "trusted_out": len(keep),
                        "median_iou": float(np.median(valid)) if valid else None})
-        if len(keep) < max(3, min_trusted_fraction * len(views)):
-            raise NotReconstructable(f"Only {len(keep)} of {len(views)} views agree on the object's outline; "
-                                     "the camera poses are not trustworthy")
-        stable = set(keep) == set(trusted) and t <= final_tolerance
+        require_support(keep)
+        return hull, scores, keep
+
+    def result(hull, scores):
+        kept = set(trusted)
+        return Consensus(hull, final_tolerance, trusted, [v.id for v in views if v.id not in kept], scores, rounds)
+
+    require_support(trusted)
+    for index in range(max_rounds):
+        # Tolerance shrinks as outliers leave; discovery may recover previously rejected views.
+        t = tolerance if index == 0 else max(final_tolerance, tolerance * 0.5 ** index)
+        hull, scores, keep = evaluate(t)
+        stable = keep == trusted and t == final_tolerance
         trusted = keep
         if stable:
-            break
-    # The published hull and scores always come from the final trusted set at the strict tolerance.
-    hull = H.carve([by_id[i] for i in trusted], lo, hi, voxel=voxel, segment=segment)
-    scores = score_views(hull, views, final_tolerance, segment)
-    kept = set(trusted)
-    return Consensus(hull, final_tolerance, trusted, [v.id for v in views if v.id not in kept], scores, rounds)
+            return result(hull, scores)
+    for _ in range(len(views) if max_final_rounds is None else max_final_rounds):
+        hull, scores, keep = evaluate(final_tolerance, final=True)
+        if keep == trusted:
+            return result(hull, scores)
+        trusted = keep
+    raise NotReconstructable("The views did not reach a stable strict outline consensus within the final round budget")

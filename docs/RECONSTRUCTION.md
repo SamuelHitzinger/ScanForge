@@ -36,6 +36,85 @@ the job says why.
 `silhouette.py` (resection of each view from its features plus its outline) exists and is
 tested but is off by default: it has not yet shown a ground-truth benefit.
 
+### Evidence and sampling checks (2026-11-11)
+
+The final trusted views now have to pass the adaptive outline threshold against the exact
+strict hull they voted for. Tolerant discovery can recover a view, but final cleanup only
+removes views, rebuilds and checks again. A minority, an unscorable view or an unstable
+pruning sequence cannot silently become certified evidence. `consensus.threshold` and the
+rounds in the report record the final check. This remains a consistency check, not an
+independent measurement of accuracy.
+
+Depth fusion samples between pixels using bilinear **inverse axial depth**: inverse depth is
+affine over a projected plane, so a tilted plane stays a plane instead of becoming a series
+of pixel steps. Interpolation requires four finite, positive, trusted neighbours whose depth
+spread is at most 2% of the smallest depth and no larger than the truncation distance
+(3 mm for object stereo by default). At holes, mask boundaries, larger depth jumps
+and image borders it falls back to the trusted nearest pixel. Invalid values abstain before
+any signed-distance arithmetic. `stereo_sampling=nearest` provides a controlled comparison;
+the default is `inverse_depth`. The scene path uses the same sampler. Neither interpolation
+nor a free-space vote changes the definition of a stereo-measured vertex.
+
+Stereo's outline guard now checks both the existing median agreement and the 90th percentile
+of **paired per-view losses**, using the same views before and after carving. Improvement on
+most views cannot hide a large loss seen from a smaller group of directions. Either loss
+above `stereo_max_outline_loss` rejects the stereo carve and retains the silhouette surface;
+the per-view loss percentile is included in `stereo.outline_iou`.
+
+The stereo input writer also preserves pixel-centre alignment when resizing categorical
+masks, uses each axis's actual resize ratio for sparse feature coordinates, and marks
+single-view tracks as untriangulated instead of referring to absent 3D points. The corrected
+input bytes invalidate affected stereo caches; saved scans and previous models remain intact.
+
+These are bounded corrections to the existing method. The weighted distance-volume approach
+follows [Curless and Levoy](https://graphics.stanford.edu/papers/volrange/); the coordinate
+conventions are checked against [COLMAP's calibration documentation](https://colmap.github.io/faq.html#using-calibration-from-opencv-kalibr-or-other-tools).
+[COLMAP's fusion implementation](https://github.com/colmap/colmap/blob/main/src/colmap/mvs/fusion.cc)
+also checks geometric agreement before combining measurements. Replacing this pipeline with
+a different reconstruction system would need its own capture-level accuracy evidence.
+
+Validation of these corrections: **693 server tests passed, 6 skipped**, including explicit
+tests for a late-invalidated pose, long consensus cascades, a minority-view stereo failure,
+tilted planes, small ledges, missing/non-finite depth, CPU/GPU agreement, and reciprocal
+COLMAP tracks. The exact tilted-plane test reduces mean projective distance error from
+0.24407 mm with nearest sampling to 0.00001385 mm with inverse-depth sampling. This isolates
+numerical resampling error; it is **not** the accuracy of a phone scan. On the real `cap8`
+scene with the original poses held fixed, held-out sensor disagreement remains effectively
+unchanged (3.845 versus 3.852 mm median absolute error). Sensor and pose errors dominate it.
+
+Removing the fine hull's one-pixel safety margin was also tested and not adopted. It reduces
+the inflation of a silhouette-only shape, but on the full textured-box reconstruction a
+small median-distance gain came with slightly worse F-score at 1 mm. The ordinary margin
+and all saved regression bounds are retained.
+
+The complete saved-data regression run also passed **all nine cases with the original
+bounds**. All seven models retained stereo; both feature-poor captures were refused for
+their expected reasons, and the trusted-view counts stayed the same. Median surface
+distances (mm) were:
+
+| Capture | Recorded baseline | Updated pipeline | Reference |
+|---|---:|---:|---|
+| `turn_a`, true masks | 0.452 | 0.452 | ground truth |
+| `turn_a`, machine masks | 0.544 | 0.546 | ground truth |
+| printed fixture, full turn | 0.349 | 0.344 | ground truth |
+| printed fixture, partial turn | 0.864 | 0.864 | ground truth |
+| real duck, in hand | 0.921 | 0.930 | independent estimate |
+| real duck, standing (`cap8`) | 1.651 | 1.640 | independent estimate |
+| real duck, second standing scan | 1.535 | 1.536 | independent estimate |
+
+These small, mixed changes establish no general improvement in capture-level accuracy.
+The demonstrated benefits are numerical precision and explicit protection against the
+failure cases above. The stereo-input corrections required fresh COLMAP depth maps, so
+the whole-pipeline comparison cannot isolate resampling. A separate comparison on the
+same rebuilt box depth maps gave 0.450 mm with nearest sampling and 0.452 mm with inverse
+depth: its aggregate error is effectively unchanged too. The real reference shares the
+phone's calibration and is not ground truth.
+
+Local evidence is under `~/ScanForgeServer/data/experiments/recon-accuracy-20261111/`
+(`pytest-final.log`, `suite.md`, `comparison.json`, `accuracy-comparison.html` and the
+controlled experiments). The nine model/refusal runs are stored beside the originals
+under `recon-20261110/work/*_accuracy_20261111`; no regression bounds were rebaselined.
+
 ## The static scene
 
 A room is not an object with an outline, so this
