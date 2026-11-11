@@ -1,0 +1,258 @@
+"""Multi-view stereo depth for the chosen segment from the registered RGB views.
+
+Silhouettes bound a shape from outside but cannot see into concavities, and the phone's
+depth sensor is too coarse on a small close object. Photo-consistency between registered
+RGB views can: COLMAP's PatchMatch stereo estimates a depth for every pixel of a view by
+comparing it with neighbouring views, and keeps only depths that several views agree on
+(geometric consistency). At RGB resolution a pixel on a 20 cm distant object is about
+0.15 mm wide, so these depth maps can be an order of magnitude finer than the sensor's.
+
+Each view is cropped to the object (stereo cost scales with pixels) and everything that
+is not the segment is blacked out, so background and hands give no photometric support.
+A crop keeps the pinhole model exact: only the principal point moves. Poses and sparse
+points are written in metres, so the depth maps come out in metres.
+
+Weak spots: glossy and textureless surfaces give few or no consistent depths (the result
+is simply absent there), and moving highlights can produce consistent-looking wrong
+patches; the caller should trust stereo only inside the visual hull.
+"""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from ...tools import ToolError, run
+from .dataset import Observations
+from .errors import NotReconstructable
+from .sfm import SfmResult, colmap_executable, command_identity, tool_env, tool_identity
+
+
+@dataclass(frozen=True)
+class MvsConfig:
+    max_views: int = 120
+    margin: float = 0.12              # crop margin around the mask box, as a share of its larger side
+    max_side: int = 1100              # crops larger than this are reduced
+    keep_erode: float = 0.001         # segment mask erosion before blacking out, share of image width
+    sources: int = 12                 # neighbouring views per reference view
+    window_radius: int = 5
+    iterations: int = 5
+    min_consistent: int = 3           # views that must agree on a depth
+    max_reproj_px: float = 1.0        # geometric consistency between views, pixels
+    range_margin: float = 1.6         # depth search range around the object, in object radii
+
+
+@dataclass
+class StereoView:
+    id: int
+    K: np.ndarray                     # intrinsics of the crop
+    T_CO: np.ndarray
+    depth: np.ndarray                 # [h, w] metres, 0 = no consistent depth
+    mask: np.ndarray                  # [h, w] bool: pixel carries the segment label
+
+
+def read_colmap_array(path: Path) -> np.ndarray:
+    """COLMAP dense array (.bin): 'width&height&channels&' header, float32, column-major."""
+    with open(path, "rb") as f:
+        header = b""
+        while header.count(b"&") < 3:
+            byte = f.read(1)
+            if not byte or len(header) > 64:
+                raise ToolError(f"{Path(path).name} is not a complete COLMAP array (header)")
+            header += byte
+        w, h, c = (int(v) for v in header.split(b"&")[:3])
+        raw = f.read()
+    if w <= 0 or h <= 0 or c <= 0 or len(raw) != 4 * w * h * c:
+        raise ToolError(f"{Path(path).name} is not a complete COLMAP array ({len(raw)} of {4 * w * h * c} bytes)")
+    data = np.frombuffer(raw, np.float32)
+    return np.transpose(data.reshape((w, h, c), order="F"), (1, 0, 2)).squeeze()
+
+
+def _qvec(R: np.ndarray) -> np.ndarray:
+    """Rotation matrix -> COLMAP quaternion (w, x, y, z)."""
+    from scipy.spatial.transform import Rotation
+
+    x, y, z, w = Rotation.from_matrix(np.asarray(R, float)).as_quat()
+    q = np.array([w, x, y, z])
+    return q if w >= 0 else -q
+
+
+def _crop_box(mask: np.ndarray, margin: float):
+    ys, xs = np.nonzero(mask)
+    if len(xs) < 100:
+        return None
+    pad = int(round(margin * max(xs.max() - xs.min() + 1, ys.max() - ys.min() + 1)))
+    h, w = mask.shape
+    return max(0, xs.min() - pad), max(0, ys.min() - pad), min(w, xs.max() + 1 + pad), min(h, ys.max() + 1 + pad)
+
+
+def select_views(poses: dict, count: int, centre=None) -> list[int]:
+    """A spread of viewpoints: farthest-point sampling on the direction from the segment's
+    centre to each camera (so a camera that only translates still counts as new views)."""
+    ids = sorted(poses)
+    if len(ids) <= count:
+        return ids
+    centre = np.zeros(3) if centre is None else np.asarray(centre, float)
+    directions = np.array([-(poses[i][:3, :3].T @ poses[i][:3, 3]) - centre for i in ids])
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True).clip(min=1e-12)
+    chosen = [0]
+    distance = 1 - directions @ directions[0]
+    distance[0] = -np.inf
+    while len(chosen) < count:
+        nxt = int(np.argmax(distance))
+        chosen.append(nxt)
+        distance = np.minimum(distance, 1 - directions @ directions[nxt])
+        distance[chosen] = -np.inf                           # never the same view twice
+    return sorted(ids[i] for i in chosen)
+
+
+def prepare(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: Path, config: MvsConfig):
+    """Write crops and a COLMAP text model (metres) with one pinhole camera per crop.
+    Returns [(frame id, name, K_crop, mask_crop)]."""
+    images, sparse = work / "images", work / "sparse"
+    for folder in (images, sparse):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+    index_of = {fid: n + 1 for n, fid in enumerate(sorted(poses))}
+    views, camera_lines, image_lines = [], [], []
+    tracks: dict[int, list] = {}
+    for fid in sorted(poses):
+        image, K = obs.image(fid)
+        labels = obs.labels(fid, image.shape[1::-1])
+        inside = labels == segment
+        box = _crop_box(inside, config.margin)
+        if box is None:
+            continue
+        x0, y0, x1, y1 = box
+        # Slightly inside the mask: a rim of background would be a strong, view-dependent false edge.
+        radius = int(round(config.keep_erode * image.shape[1]))
+        keep = cv2.erode(inside.astype(np.uint8), np.ones((2 * radius + 1,) * 2, np.uint8)) > 0 if radius else inside
+        crop = np.where(keep[y0:y1, x0:x1, None], image[y0:y1, x0:x1], 0).astype(np.uint8)
+        mask = keep[y0:y1, x0:x1]
+        scale = min(1.0, config.max_side / max(crop.shape[:2]))
+        if scale < 1:
+            size = (int(round(crop.shape[1] * scale)), int(round(crop.shape[0] * scale)))
+            crop = cv2.resize(crop, size, interpolation=cv2.INTER_AREA)
+            mask = cv2.resize(mask.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
+        sx, sy = crop.shape[1] / (x1 - x0), crop.shape[0] / (y1 - y0)
+        Kc = np.array([[K[0, 0] * sx, 0, (K[0, 2] - x0 + 0.5) * sx - 0.5],
+                       [0, K[1, 1] * sy, (K[1, 2] - y0 + 0.5) * sy - 0.5], [0, 0, 1]])
+        name = f"f_{fid:06d}.png"
+        cv2.imwrite(str(images / name), crop)
+        n = index_of[fid]
+        # COLMAP pixel coordinates have their origin at the corner of the first pixel.
+        camera_lines.append(f"{n} PINHOLE {crop.shape[1]} {crop.shape[0]} {Kc[0, 0]} {Kc[1, 1]} "
+                            f"{Kc[0, 2] + 0.5} {Kc[1, 2] + 0.5}")
+        T = poses[fid]
+        q, t = _qvec(T[:3, :3]), T[:3, 3]
+        points2d = []
+        if fid in sfm.observations:
+            xy, point = sfm.observations[fid]
+            sxy = sfm.size[0] / image.shape[1]                 # observations live in the SfM image size
+            for k, (p, j) in enumerate(zip(xy, point)):
+                u = ((p[0] + 0.5) / sxy - x0) * sx
+                v = ((p[1] + 0.5) / sxy - y0) * sy
+                if 0 <= u < crop.shape[1] and 0 <= v < crop.shape[0]:
+                    tracks.setdefault(int(j), []).append((n, len(points2d)))
+                    points2d.append(f"{u} {v} {int(j) + 1}")
+        image_lines.append(f"{n} {q[0]} {q[1]} {q[2]} {q[3]} {t[0]} {t[1]} {t[2]} {n} {name}")
+        image_lines.append(" ".join(points2d))
+        views.append((fid, name, Kc, mask))
+    (sparse / "cameras.txt").write_text("\n".join(camera_lines) + "\n")
+    (sparse / "images.txt").write_text("\n".join(image_lines) + "\n")
+    point_lines = []
+    for j, track in sorted(tracks.items()):
+        if len(track) < 2:
+            continue
+        p = sfm.points[j]
+        point_lines.append(f"{j + 1} {p[0]} {p[1]} {p[2]} 128 128 128 {sfm.point_error_px[j]} "
+                           + " ".join(f"{a} {b}" for a, b in track))
+    (sparse / "points3D.txt").write_text("\n".join(point_lines) + "\n")
+    return views
+
+
+def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, str, list[str]]]:
+    dense = str(work / "dense")
+    return [
+        (0.02, "Preparing stereo",
+         ["image_undistorter", "--image_path", str(work / "images"), "--input_path", str(work / "sparse"),
+          "--output_path", dense, "--output_type", "COLMAP"]),
+        (0.05, "Measuring surface depth from the photos",
+         ["patch_match_stereo", "--workspace_path", dense,
+          "--PatchMatchStereo.depth_min", str(depth_range[0]), "--PatchMatchStereo.depth_max", str(depth_range[1]),
+          "--PatchMatchStereo.window_radius", str(config.window_radius),
+          "--PatchMatchStereo.num_iterations", str(config.iterations),
+          "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1",
+          "--PatchMatchStereo.filter_min_num_consistent", str(config.min_consistent),
+          "--PatchMatchStereo.filter_geom_consistency_max_cost", str(config.max_reproj_px),
+          "--PatchMatchStereo.max_image_size", str(config.max_side)]),
+    ]
+
+
+def _fingerprint(work: Path, segment: int, config: MvsConfig, revision: str, commands) -> str:
+    """Identity of one stereo problem: settings, the tool, the exact commands it is given, and
+    every file COLMAP will read (the crops carry images, masks and frame choice; the text model
+    carries poses, intrinsics, tracks)."""
+    import hashlib
+
+    digest = hashlib.sha256(repr((segment, asdict(config), revision, tool_identity(),
+                                  command_identity(work, commands))).encode())
+    for folder in ("images", "sparse"):
+        for path in sorted((work / folder).iterdir()):
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: Path, *,
+            config: MvsConfig | None = None, cancel=None, progress=None) -> list[StereoView]:
+    """Geometrically consistent stereo depth maps for a spread of the given views.
+
+    ``sfm`` and ``poses`` must be metric and share one frame (``poses`` may be refined)."""
+    config = config or MvsConfig()
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    chosen = select_views(poses, config.max_views, np.median(sfm.points, axis=0))
+    views = prepare(obs, sfm, {i: poses[i] for i in chosen}, segment, work, config)
+    if len(views) < 5:
+        raise NotReconstructable("too few views show enough of the segment for stereo")
+    centre = np.median(sfm.points, axis=0)
+    radius = np.percentile(np.linalg.norm(sfm.points - centre, axis=1), 98)
+    distance = [float((poses[v[0]][:3, :3] @ centre + poses[v[0]][:3, 3])[2]) for v in views]
+    depth_min = max(0.02, min(distance) - config.range_margin * radius)
+    depth_max = max(distance) + config.range_margin * radius
+    stamp = work / "inputs.sha256"
+    commands = _commands(work, config, (round(depth_min, 6), round(depth_max, 6)))
+    fingerprint = _fingerprint(work, segment, config, obs.revision, commands)
+    reuse = stamp.is_file() and stamp.read_text() == fingerprint
+    if not reuse:
+        stamp.unlink(missing_ok=True)
+    colmap, env, log = str(colmap_executable()), tool_env(), work / "colmap.log"
+    dense = work / "dense"
+    if not reuse:
+        shutil.rmtree(dense, ignore_errors=True)
+        for index, (fraction, text, args) in enumerate(commands):
+            if progress:
+                progress(fraction, text)
+            run([colmap, *args], log, env=env, cancel=cancel)
+            if index == 0:                                   # the undistorter wrote a default source list
+                (dense / "stereo/patch-match.cfg").write_text(
+                    "".join(f"{name}\n__auto__, {config.sources}\n" for _, name, _, _ in views))
+        stamp.write_text(fingerprint)
+    result = []
+    for fid, name, K, mask in views:
+        path = dense / "stereo/depth_maps" / f"{name}.geometric.bin"
+        if not path.is_file():
+            continue
+        depth = read_colmap_array(path).astype(np.float32)
+        if depth.shape != mask.shape:
+            raise ToolError(f"Stereo depth of frame {fid} has an unexpected size")
+        depth = np.where(np.isfinite(depth) & (depth > 0) & mask, depth, 0).astype(np.float32)
+        result.append(StereoView(fid, K, np.asarray(poses[fid], float), depth, mask))
+    if progress:
+        progress(1.0, "Surface depth measured")
+    return result

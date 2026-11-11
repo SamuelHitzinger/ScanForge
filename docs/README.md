@@ -7,7 +7,8 @@ document describes a different default.
 
 | Area | Main documents |
 |---|---|
-| Current handheld reconstruction | [BundleSDF route](BUNDLESDF-ROUTE.md), [tracker](SEGMENTATION-TRACKER.md) |
+| Current pipeline | [v2 stages and contracts](V2-PIPELINE.md), [model reconstruction: method and measurements](RECONSTRUCTION.md), [tracker](SEGMENTATION-TRACKER.md) |
+| Retired v1 reconstruction | [BundleSDF route](BUNDLESDF-ROUTE.md) |
 | Recording and calibration | [Capture input quality](CAPTURE-INPUT-QUALITY.md), [pose-support assessment](CAPTURE-POSE-SUPPORT.md) |
 | Inspecting saved work | [Pipeline inspector](PIPELINE-INSPECTOR.md), [saved reconstruction experiments](DUCK-RECONSTRUCTION.md) |
 | Native reference captures | [Reference scans](REFERENCE-SCANS.md) |

@@ -40,6 +40,11 @@ class Settings:
     # Mask segmenter of NEW handheld jobs: "tracker" (docs/SEGMENTATION-TRACKER.md) or
     # "identity". Stored jobs keep theirs; a job without the field uses "identity".
     handheld_segmenter: str = os.environ.get("SCANFORGE_HH_SEGMENTER", "tracker")
+    # Model stage (handheld/recon/stage.py) of NEW jobs and the segment it rebuilds: "focus" (the
+    # tapped object), "background" or "occluder". Stored jobs keep theirs; jobs created before
+    # the stage existed have none and end with the dataset as before.
+    hh_reconstruct: bool = os.environ.get("SCANFORGE_HH_RECONSTRUCT", "1").lower() not in ("0", "false", "no", "off")
+    hh_reconstruct_segment: str = os.environ.get("SCANFORGE_HH_RECONSTRUCT_SEGMENT", "focus")
 
     @property
     def data(self) -> Path:

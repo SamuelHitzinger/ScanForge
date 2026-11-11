@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from . import __version__
 from .config import settings
 from .handheld import stages as hh_stages, provenance as hh_provenance
+from .handheld.recon import stage as hh_recon
 from .jobs import JobStore, Worker, stage_names_for, stages_for
 
 store = JobStore()
@@ -697,8 +698,11 @@ def _prepared(job_id):
     table = hh_stages.read_json(root / "hh/frames.json") or {}
     if manifest and manifest.get("image_revision") != table.get("image_revision"):
         raise HTTPException(409, "Ingest observations changed")
+    # Published and still selected: the model stage running, failing or being cancelled afterwards
+    # does not take the dataset away (the worker clears `result` whenever the dataset is invalid).
+    result = job.get("result") if isinstance(job.get("result"), dict) else {}
     if (
-        job.get("status") != "done"
+        (job.get("status") != "done" and result.get("revision") != revision)
         or not manifest
         or manifest.get("mask_revision") != hh_provenance.current_mask_revision(root)
     ):
@@ -851,6 +855,88 @@ def _historical_dataset(job_id, revision):
 @app.get("/api/jobs/{job_id}/datasets/{revision}/files/{name:path}")
 def historical_dataset_file(job_id: str, revision: str, name: str):
     return _dataset_artifact(*_historical_dataset(job_id, revision), name)
+
+
+MODEL_MEDIA = {
+    ".glb": "model/gltf-binary",
+    ".stl": "model/stl",
+    ".ply": "application/octet-stream",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".json": "application/json",
+}
+
+
+def _model(job_id):
+    """(revision folder, job model block, report) of the selected model, or 404/409."""
+    job = _job_or_404(job_id)
+    model = job.get("model")
+    if not isinstance(model, dict) or model.get("status") != "ready":
+        reason = model.get("reason") if isinstance(model, dict) else None
+        raise HTTPException(
+            404, "No 3D model for this scan" + (f": {reason}" if reason else "")
+        )
+    root = store.dir(job_id) / hh_recon.ROOT
+    pointer = hh_stages.read_json(root / "current.json") or {}
+    revision = pointer.get("revision")
+    if (
+        not isinstance(revision, str)
+        or not re.fullmatch("[0-9a-f]{16}", revision)
+        or revision != model.get("revision")
+    ):
+        raise HTTPException(409, "The 3D model is stale or being rebuilt")
+    report = hh_stages.read_json(_safe_file(root, revision + "/report.json"))
+    if not isinstance(report, dict):
+        raise HTTPException(409, "The 3D model report is unreadable")
+    return root / revision, model, report
+
+
+@app.get("/api/jobs/{job_id}/model")
+def model(job_id: str):
+    _, block, report = _model(job_id)
+    return {"model": block, "report": report}
+
+
+@app.get("/api/jobs/{job_id}/model/files/{name}")
+def model_file(job_id: str, name: str, download: int = 0):
+    directory, _, report = _model(job_id)
+    record = hh_recon.listed_files(report).get(name)
+    if record is None:
+        raise HTTPException(404, "Not a model file")
+    path = _safe_file(directory, name)
+    if (
+        path.stat().st_size != record["bytes"]
+        or hh_provenance.sha256(path) != record["sha256"]
+    ):
+        raise HTTPException(409, "Model file changed")
+    job = store.get(job_id)
+    filename = (
+        re.sub(r"[^A-Za-z0-9_.-]", "_", job["name"]) + "_" + name if download else None
+    )
+    return FileResponse(
+        path,
+        media_type=MODEL_MEDIA.get(path.suffix.lower(), "application/octet-stream"),
+        filename=filename,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/jobs/{job_id}/reconstruct")
+def rebuild_model(job_id: str, body: dict | None = Body(None)):
+    segment = (body or {}).get("segment")
+    if segment is not None and segment not in hh_recon.SEGMENTS:
+        raise HTTPException(400, "segment must be focus, background or occluder")
+    with store.transaction():
+        job = _job_or_404(job_id)
+        if not hh_stages.is_active(job):
+            raise HTTPException(409, "Legacy scan is read-only in v2")
+        _require_idle(job)
+        if job["status"] != "done":
+            raise HTTPException(409, "The segmented scan data is not ready yet")
+        job = store.request_model(job_id, segment)
+    worker.enqueue(job_id)
+    return {"ok": True, "model": "queued", "segment": job["reconstruction"]["segment"]}
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

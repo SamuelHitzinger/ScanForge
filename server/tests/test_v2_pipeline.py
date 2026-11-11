@@ -1,4 +1,5 @@
-"""Automatic two-stage scan observations, without weaker target/occluder segmentation."""
+"""Automatic scan observations (ingest -> segmentation), without weaker target/occluder segmentation.
+The model stage that follows them has its own tests in test_v2_reconstruction.py."""
 
 import hashlib, json, queue, threading
 from pathlib import Path
@@ -183,13 +184,15 @@ def publish(prepared):
     )
 
 
-def test_only_two_public_stages_and_previous_contract_is_read_only(tmp_path):
+def test_public_stages_and_previous_contract_is_read_only(tmp_path):
     store = JobStore(tmp_path)
     job = store.create("scan", "handheld")
     assert stages.is_active(job)
     assert job["pipeline_version"] == 3
     assert "auto_confirm" not in job and "review_approval" not in job
-    assert [s[0] for s in stages_for(job)] == ["ingest", "segmentation"]
+    assert [s[0] for s in stages_for(job)] == ["ingest", "segmentation", "reconstruction"]
+    stored = {k: v for k, v in job.items() if k != "reconstruction"}
+    assert [s[0] for s in stages_for(stored)] == ["ingest", "segmentation"]
     assert not stages.is_active(
         {"input_type": "handheld", "hh_route": "v2", "pipeline_version": 2}
     )
@@ -285,6 +288,8 @@ def test_worker_two_stages_and_cpu_rebuild_do_not_rerun_gpu(prepared, monkeypatc
 
     runtime_obs = importlib.import_module("scanforge_server.handheld.observations")
     store, root, ctx = prepared
+    # A job stored before the model stage existed: two stages, as before.
+    store.mutate(ctx.job["id"], lambda job: job.pop("reconstruction"))
     calls = []
 
     def run(context):
@@ -501,7 +506,7 @@ def test_api_accepts_only_handheld_and_removed_endpoints_are_gone(api):
         assert client.post("/api/jobs", json={"input_type": kind}).status_code == 400
     assert [
         s["name"] for s in client.get("/api/jobs/" + job["id"]).json()["stages"]
-    ] == ["ingest", "segmentation"]
+    ] == ["ingest", "segmentation", "reconstruction"]
     for action in ["orient", "component", "scale"]:
         assert (
             client.post(f"/api/jobs/{job['id']}/{action}", json={}).status_code == 404
@@ -511,7 +516,7 @@ def test_api_accepts_only_handheld_and_removed_endpoints_are_gone(api):
 
 @pytest.mark.parametrize(
     "endpoint",
-    ["start", "retry", "cancel", "review", "files", "orient", "scale", "component"],
+    ["start", "retry", "cancel", "review", "files", "orient", "scale", "component", "reconstruct"],
 )
 def test_legacy_api_mutations_are_rejected_and_reads_work(api, endpoint):
     client, a = api

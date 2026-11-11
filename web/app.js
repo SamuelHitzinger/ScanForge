@@ -127,7 +127,7 @@ async function route(){
 }
 async function renderHome(){
  const jobs=await api('/api/jobs');
- $view.innerHTML=`<h1>Handheld scans</h1><p>Ingest → segmentation. Calibrated camera-frame observations; shared object poses unresolved.</p>
+ $view.innerHTML=`<h1>Handheld scans</h1><p>Ingest → segmentation → 3D model. Calibrated camera-frame observations and a metric model of the tapped object.</p>
  <form id="upload"><label>Upload a handheld recording archive <input id="recording" type="file" accept=".zip" required></label><button>Upload recording</button><p id="uploadStatus"></p></form>
  ${jobs.map(j=>`<div class="card"><a href="#/job/${encodeURIComponent(j.id)}">${esc(j.name)}</a><p>${esc(j.status)} · ${j.pipeline_version===3?'v2':'saved legacy scan'}</p></div>`).join('')}`;
  document.getElementById('upload').onsubmit=async e=>{e.preventDefault();const f=document.getElementById('recording').files[0];if(!f)return;
@@ -144,14 +144,41 @@ async function edit(job,body){
 async function renderJob(id){
  const job=await api(`/api/jobs/${encodeURIComponent(id)}`);
  $view.innerHTML=`<a href="#/">All scans</a><h1>${esc(job.name)}</h1><p>${esc(job.stage_text||job.status)}</p>${job.error?`<p class="err">${esc(job.error)}</p>`:''}
- <p>${job.stages.map(s=>esc(s.label)).join(' → ')}</p><p>Data publishes automatically; segmentation flags remain attached.</p><p><a href="/pipeline.html">Inspect RGB, depth and point clouds</a></p><section id="segmentation"></section>
+ <p>${job.stages.map(s=>esc(s.label)).join(' → ')}</p><p>Data publishes automatically; segmentation flags remain attached.</p><p><a href="/pipeline.html">Inspect RGB, depth and point clouds</a></p><section id="model"></section><section id="segmentation"></section>
  ${job.read_only?'<p>Saved legacy scan — read-only in v2. No stages will be rerun.</p>':`<p>Object poses: unresolved. Each frame has its own camera coordinate system.</p>`}
  ${job.saved_outputs.map(n=>`<p><a href="/api/jobs/${encodeURIComponent(id)}/output/${encodeURIComponent(n)}">Saved ${esc(n)}</a></p>`).join('')}
  ${job.status==='done'&&job.result?.kind?.startsWith('scanforge-segmented-observations-')?`<p><a href="/api/jobs/${encodeURIComponent(id)}/dataset">Segmented scan data manifest</a></p>`:''}
  <p><a href="/api/jobs/${encodeURIComponent(id)}/datasets">Saved observation dataset revisions</a></p>
  <p>${(job.warnings||[]).map(esc).join('<br>')}</p>`;
+ if(!job.read_only&&job.status==='done')renderModel(document.getElementById('model'),job);
  if(!job.read_only&&job.status==='done'&&job.handheld.mask_revision)renderSegmentation(document.getElementById('segmentation'),job);
  if(!job.read_only&&['queued','running','uploading'].includes(job.status))pollTimer=setTimeout(()=>renderJob(id).catch(e=>{$conn.textContent=e.message;}),2000);
+}
+const SEGMENTS={focus:'Tapped object',background:'Background',occluder:'Occluder'};
+function modelQuality(s){
+ const parts=[];
+ if(Array.isArray(s.extent_mm))parts.push(s.extent_mm.map(v=>Math.round(v)).join(' × ')+' mm');
+ if(s.frames_trusted!=null)parts.push(`${s.frames_trusted} of ${s.frames_registered??'?'} registered views used`);
+ if(s.scale?.relative_mad!=null)parts.push(`scale spread ±${(s.scale.relative_mad*100).toFixed(1)} %`);
+ if(s.support?.stereo!=null)parts.push(`${Math.round(s.support.stereo*100)} % of the surface stereo-supported`);
+ return parts.join(' · ');
+}
+function renderModel(main,job){
+ const m=job.model, id=encodeURIComponent(job.id), base=`/api/jobs/${id}/model/files/`, chosen=job.reconstruction?.segment||'focus';
+ let body='';
+ if(m?.status==='ready'){const f=m.files||{}, r=encodeURIComponent(m.revision);
+  body=`<model-viewer src="${base}model.glb?r=${r}" ${f['thumbnail.jpg']?`poster="${base}thumbnail.jpg?r=${r}"`:''} camera-controls touch-action="pan-y" alt="3D model of ${esc(job.name)}"></model-viewer>
+  <p class="small">${esc(SEGMENTS[m.segment]||m.segment)} · ${esc(modelQuality(m.summary||{}))}</p>
+  <div class="downloads">${['model.glb','model.ply','model.stl'].filter(n=>f[n]).map(n=>`<a class="btn" href="${base}${n}?download=1">${n.split('.').pop().toUpperCase()}</a>`).join('')}</div>
+  <ul class="hint-list" id="modelLimits"></ul>`;}
+ else if(m?.status==='unavailable')body=`<p class="warn">No model could be built: ${esc(m.reason)}</p>`;
+ else body='<p class="muted">No model has been built for this scan.</p>';
+ main.innerHTML=`<h2>3D model</h2>${body}
+ <div class="row hh-wrap"><label>Segment <select id="modelSegment">${Object.entries(SEGMENTS).map(([k,v])=>`<option value="${k}"${k===chosen?' selected':''}>${v}</option>`).join('')}</select></label><button id="rebuild">Rebuild model</button></div><p id="modelError" class="err small" role="alert"></p>`;
+ if(m?.status==='ready')api(`/api/jobs/${id}/model`).then(d=>{document.getElementById('modelLimits').innerHTML=(d.report.limits||[]).map(l=>`<li>${esc(l)}</li>`).join('');}).catch(()=>{});
+ document.getElementById('rebuild').onclick=async e=>{const button=e.currentTarget;button.disabled=true;
+  try{await api(`/api/jobs/${id}/reconstruct`,{method:'POST',body:JSON.stringify({segment:document.getElementById('modelSegment').value})});await renderJob(job.id);}
+  catch(err){document.getElementById('modelError').textContent=err.message;button.disabled=false;}};
 }
 function renderSegmentation(main,job){
  const hh=job.handheld, frames=hh.previews||[];let mode='object',points={};

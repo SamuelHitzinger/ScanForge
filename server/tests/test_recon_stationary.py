@@ -1,0 +1,664 @@
+"""A standing object posed from the static scene, on an analytic table scene without COLMAP.
+
+A dome with a bump stands on a tilted table top. Either the phone walks round it (stationary
+capture) or the phone holds still while the object turns (in-hand capture). The phone's
+attitude is derived from the true camera poses with CoreMotion's conventions, the pose solve
+is replaced by exact stand-ins, so every expected value is known.
+"""
+
+import importlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import trimesh
+from scipy.spatial.transform import Rotation
+
+from scanforge_server.handheld.recon import attitude as A, gt_eval, sfm as F
+from scanforge_server.handheld.recon.preview import look_at
+from scanforge_server.handheld.recon.render import MeshRenderer
+
+SIZE = (160, 120)
+K = np.array([[420.0, 0, 79.5], [0, 420.0, 59.5], [0, 0, 1]])
+UNITS_PER_METRE = 7.3
+RADIUS, BODY = 0.03, 0.03                       # the dome: a cylinder of this radius and height under a half sphere
+MIDDLE = np.array([0.0, 0.0, 0.03])             # where the cameras look, table frame
+REAL = Path.home() / "ScanForgeServer/data/experiments/recon-20261110"
+
+
+def module(name):
+    """The module as imported now. Other test files reload the package during a full run, and a
+    stand-in must replace what the code under test will find, not what this file imported."""
+    return importlib.import_module(f"scanforge_server.handheld.recon.{name}")
+
+
+def tilt():
+    """Table frame (top is z = 0, up is +z) -> scene frame: nothing is axis-aligned."""
+    T = trimesh.transformations.rotation_matrix(np.radians(25), [1.0, 0.3, 0.1])
+    T[:3, 3] = [0.05, -0.02, 0.03]
+    return T
+
+
+UP = tilt()[:3, :3] @ np.array([0.0, 0.0, 1.0])            # against gravity, scene frame
+
+
+def make_object(bump=True):
+    """Table frame: a dome standing on z = 0 with a bump on one side (no symmetry to hide behind).
+    Without the bump it is a solid of revolution about the table's normal."""
+    body = trimesh.creation.cylinder(radius=RADIUS, height=BODY, sections=48)
+    body.apply_translation([0, 0, BODY / 2])
+    cap = trimesh.creation.icosphere(subdivisions=3, radius=RADIUS)
+    cap.apply_translation([0, 0, BODY])
+    if not bump:
+        return trimesh.util.concatenate([body, cap])
+    side = trimesh.creation.icosphere(subdivisions=2, radius=0.012)
+    side.apply_translation([0.028, 0.0, 0.03])
+    return trimesh.util.concatenate([body, cap, side])       # overlapping shells: fine for ray casting
+
+
+def make_table():
+    return trimesh.Trimesh([[-0.45, -0.45, 0], [0.45, -0.45, 0], [0.45, 0.45, 0], [-0.45, 0.45, 0]],
+                           [[0, 1, 2], [0, 2, 3]], process=False)
+
+
+def to_scene(points):
+    T = tilt()
+    return np.asarray(points, float) @ T[:3, :3].T + T[:3, 3]
+
+
+def camera(azimuth, elevation, distance=0.3):
+    """Scene -> camera of a phone looking at the object's middle from the given direction."""
+    a, e = np.radians(azimuth), np.radians(elevation)
+    eye = MIDDLE + distance * np.array([np.cos(a) * np.cos(e), np.sin(a) * np.cos(e), np.sin(e)])
+    return look_at(to_scene(eye), to_scene(MIDDLE), UP)
+
+
+def walk(per_ring=12, elevations=(20.0, 40.0, 62.0)):
+    """The phone walks round the object three times, each time higher: the upper hemisphere."""
+    return [camera(360.0 * k / per_ring + 11.0 * n, e) for n, e in enumerate(elevations) for k in range(per_ring)]
+
+
+def hold(count=36, seed=3):
+    """The phone is held in front of the object and shakes by a degree or two."""
+    rng = np.random.default_rng(seed)
+    return [camera(30.0 + rng.normal(0, 1.5), 35.0 + rng.normal(0, 1.5)) for _ in range(count)]
+
+
+def turn(count=36):
+    """Object poses in the table frame of an object turned (and tumbled) about its middle."""
+    poses = []
+    for k in range(count):
+        R = (Rotation.from_euler("z", 360.0 * k / 12, degrees=True)
+             * Rotation.from_euler("x", (-50.0, 0.0, 50.0)[k * 3 // count], degrees=True)).as_matrix()
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = R, MIDDLE - R @ MIDDLE
+        poses.append(T)
+    return poses
+
+
+def spin(count=36):
+    """Object poses of an object that turns about the table's normal through its own axis while it
+    is filmed (a turntable left running, a toy that rotates)."""
+    poses = []
+    for k in range(count):
+        T = np.eye(4)
+        T[:3, :3] = Rotation.from_euler("z", 47.0 * k, degrees=True).as_matrix()
+        poses.append(T)
+    return poses
+
+
+def slide(count=36):
+    """Object poses of an object pushed across the table by a few centimetres while it is filmed."""
+    poses = []
+    for k in range(count):
+        T = np.eye(4)
+        T[:3, 3] = [0.03 * np.sin(1.7 * k), 0.03 * np.cos(2.3 * k), 0.0]
+        poses.append(T)
+    return poses
+
+
+CAMERA_FROM_DEVICE = {                                       # written out here, independently of attitude.py
+    "back": np.array([[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]),    # looks along -z of the device
+    "front": np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),     # looks out of the screen
+}
+
+
+def attitude_of(T_CS, heading=0.7, position="back"):
+    """CoreMotion attitude (x, y, z, w) and gravity (device frame) of a phone whose camera has the
+    pose ``T_CS`` in a scene where ``UP`` is against gravity. Built from the documented
+    conventions independently of attitude.py: device x right, y up, z out of the screen; the
+    back camera looks along -z with image x = -device y and image y = -device x, the front
+    camera along +z with image x = +device y."""
+    reference_from_scene = (tilt()[:3, :3] @ Rotation.from_euler("z", heading).as_matrix()).T    # UP -> +z
+    reference_from_device = reference_from_scene @ T_CS[:3, :3].T @ CAMERA_FROM_DEVICE[position]
+    return (Rotation.from_matrix(reference_from_device).as_quat().tolist(),
+            (reference_from_device.T @ [0.0, 0.0, -1.0]).tolist())
+
+
+class Capture:
+    """Enough of the dataset interface for the object path: an analytic recording with attitude."""
+    revision = "0123456789abcdef"
+    size = SIZE
+    K = K
+    labels_hook = None
+
+    def __init__(self, cameras, object_poses=None, with_attitude=True, position="back", shape=None):
+        self.cameras = dict(enumerate(cameras))                       # scene -> camera
+        self.table, self.object = make_table(), shape or make_object()
+        self.object_poses = dict(enumerate(object_poses or [np.eye(4)] * len(cameras)))   # object -> table frame
+        self.true_depth, self.label = {}, {}
+        for i, T in self.cameras.items():
+            moved = self.object.copy()
+            moved.apply_transform(tilt() @ self.object_poses[i])
+            table = self.table.copy()
+            table.apply_transform(tilt())
+            both = trimesh.util.concatenate([table, moved])
+            z, face = MeshRenderer(both.vertices, both.faces).depth(K, T, SIZE, with_ids=True)
+            self.true_depth[i] = z
+            self.label[i] = ((z > 0) & (face >= len(table.faces))).astype(np.uint8)
+        rows = []
+        for i, T in self.cameras.items():
+            q, g = attitude_of(T, position=position if position in CAMERA_FROM_DEVICE else "back")
+            has = with_attitude if isinstance(with_attitude, bool) else i in with_attitude
+            rows.append({"id": i, "capture_metadata": {"attitude": q, "gravity": g} if has else {}})
+        self.manifest = {"frames": rows, "camera": {"camera_position": position}}
+        self.calls = []                                               # what the stand-in pose solver was asked
+
+    def usable(self, segment=1):
+        return [SimpleNamespace(id=i, rgb_working="working.jpg") for i in self.cameras]
+
+    def K_for(self, size):
+        assert tuple(size) == SIZE
+        return K
+
+    def depth(self, frame_id):
+        d = self.true_depth[frame_id]
+        noisy = d + np.random.default_rng(frame_id).normal(0, 0.002, d.shape)
+        return {"depth": np.where(d > 0, noisy, 0).astype(np.float32), "K": K, "conf": None}
+
+    def labels(self, frame_id, size=None):
+        assert size is None or tuple(size) == SIZE
+        return self.label[frame_id]
+
+    def image(self, frame_id, prefer="working"):
+        image = np.full((SIZE[1], SIZE[0], 3), (70, 150, 60), np.uint8)       # BGR: a green cloth
+        image[self.label[frame_id] > 0] = (40, 90, 200)                       # an orange object
+        return image, K
+
+    # ------------------------------------------------------------------ stand-in pose solves
+    def object_in_scene(self, frame_id):
+        return tilt() @ self.object_poses[frame_id] @ np.linalg.inv(tilt())   # scene -> scene, moves the object
+
+    def _solve(self, points, poses):
+        """An exact solve in arbitrary units: ``points`` (frame of ``poses``) seen where each view sees them."""
+        rng = np.random.default_rng(1)
+        observations, scaled = {}, {}
+        for i, T in poses.items():
+            cam = points @ T[:3, :3].T + T[:3, 3]
+            uv = cam @ K.T
+            uv = uv[:, :2] / uv[:, 2:]
+            px = np.rint(uv).astype(int)
+            ok = (cam[:, 2] > 0) & (px[:, 0] >= 1) & (px[:, 0] < SIZE[0] - 1) & (px[:, 1] >= 1) & (px[:, 1] < SIZE[1] - 1)
+            visible = ok.copy()
+            visible[ok] = np.abs(self.true_depth[i][px[ok, 1], px[ok, 0]] - cam[ok, 2]) < 0.002
+            index = np.flatnonzero(visible)
+            observations[i] = (uv[index] + rng.normal(0, 0.2, (len(index), 2)), index)
+            M = T.copy()
+            M[:3, 3] *= UNITS_PER_METRE
+            scaled[i] = M
+        result = F.SfmResult(SIZE, K, scaled, points * UNITS_PER_METRE, np.full(len(points), 0.5), observations)
+        result.stats = {"frames_used": len(poses), "frames_registered": len(poses), "points": int(len(points))}
+        return result
+
+    def scene_solve(self):
+        """Table and object in the scene frame, as if both stood still (the object where frame 0 has it)."""
+        on_object = to_scene(gt_eval.sample_surface(self.object.vertices, self.object.faces, 600, seed=2))
+        on_object = on_object @ self.object_in_scene(0)[:3, :3].T + self.object_in_scene(0)[:3, 3]
+        on_table = to_scene(gt_eval.sample_surface(self.table.vertices, self.table.faces, 6000, seed=4))
+        return self._solve(np.concatenate([on_table, on_object]), self.cameras)
+
+    def object_solve(self):
+        """The object's own frame (the scene frame it would have if it had never moved)."""
+        on_object = to_scene(gt_eval.sample_surface(self.object.vertices, self.object.faces, 600, seed=2))
+        return self._solve(on_object, {i: T @ self.object_in_scene(i) for i, T in self.cameras.items()})
+
+    def run_sfm(self, obs, segment, work, **kwargs):
+        self.calls.append((segment, Path(work).name, sorted(kwargs)))
+        return self.scene_solve() if segment == (0, 1) else self.object_solve()
+
+
+def patch_solver(monkeypatch, capture, solver=None):
+    monkeypatch.setattr(module("sfm"), "run_sfm", solver or capture.run_sfm)
+
+
+def config(**changes):
+    return module("pipeline").ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0], **changes)
+
+
+# --------------------------------------------------------------------------- masks of several labels
+
+def test_mask_of_several_labels_keeps_every_outline_out():
+    labels = np.zeros((60, 100), np.uint8)
+    labels[20:40, 30:60] = 1                                # the object in front of the scene
+    labels[:, 85:] = 2                                      # a hand at the edge
+    labels[50:, :20] = 3
+    single = F.segment_mask(labels, 1, erode=0.02)          # radius 2 px
+    assert single[22:38, 32:58].all() and not single[20:22].any() and single.sum() == 16 * 26
+    both = F.segment_mask(labels, (0, 1), erode=0.02)
+    assert both.dtype == np.uint8 and set(np.unique(both)) == {0, 1}
+    assert np.array_equal(both, F.segment_mask(labels, 0, erode=0.02) | single)
+    assert both[25:35, 40:50].all() and both[5, 5]                       # object interior and scene
+    assert not both[18:22, 30:60].any() and not both[20:40, 28:32].any()   # the outline between them
+    assert not both[:, 83:].any() and not both[48:, :20].any()           # hand and uncertain with a margin
+    assert np.array_equal(F.segment_mask(labels, 1, erode=0.0), (labels == 1).astype(np.uint8))
+    assert F.segment_labels("focus") == (1,) and F.segment_labels(0) == (0,)
+    assert F.segment_labels(("focus", "background")) == (0, 1) == F.segment_labels([1, 0, 1])
+
+
+def test_one_label_keeps_its_identity_in_the_pose_problem(tmp_path, monkeypatch):
+    """The cache fingerprint is built from the ``segment`` value handed to ``prepare`` and
+    ``_fingerprint``: an int for one label as before the change, a tuple only for several."""
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def prepare(obs, frame_ids, segment, work, config):
+        seen.append(segment)
+        raise Stop()
+
+    sfm = module("sfm")
+    monkeypatch.setattr(sfm, "prepare", prepare)
+    for segment in ("focus", 1, ("background", "focus"), 0):
+        with pytest.raises(Stop):
+            sfm.run_sfm(None, segment, tmp_path, frame_ids=[0, 1, 2])
+    assert seen == [1, 1, (0, 1), 0] and [type(s) for s in seen] == [int, int, tuple, int]
+
+
+# --------------------------------------------------------------------------- the gyro
+
+def test_attitude_conventions_on_a_phone_lying_flat():
+    """Screen up on a table, the device axes are the reference axes: the attitude is the
+    identity, gravity reads (0, 0, -1), and the back camera looks straight down."""
+    obs = SimpleNamespace(manifest={"frames": [
+        {"id": 4, "capture_metadata": {"attitude": [0.0, 0.0, 0.0, 1.0], "gravity": [0.0, 0.0, -1.0]}},
+        {"id": 5, "capture_metadata": {"attitude": [0.0, 0.0, 0.0, 0.0]}},       # no reading
+        {"id": 6, "capture_metadata": {}}, {"id": 7}]})
+    rotations = A.camera_rotations(obs)
+    assert sorted(rotations) == [4]
+    assert np.allclose(rotations[4] @ [0, 0, 1.0], [0, 0, -1.0])            # camera forward is down
+    assert np.allclose(rotations[4] @ [1.0, 0, 0], [0, -1.0, 0])            # image right is -y of the device
+    assert A.camera_rotations(SimpleNamespace()) == {} and A.camera_rotations(obs, [5, 6]) == {}
+    q = Rotation.from_euler("xyz", [20, -35, 110], degrees=True)
+    assert np.allclose(A.quaternion_matrix(q.as_quat()), q.as_matrix())
+    assert np.allclose(A.angle_deg(q.as_matrix()), np.degrees(q.magnitude()))
+
+
+def test_gyro_agrees_with_true_poses_of_a_static_scene_in_any_gauge():
+    capture = Capture(walk())
+    rotations = A.camera_rotations(capture)
+    for i, row in enumerate(capture.manifest["frames"]):                # the recorded gravity is M^T (0, 0, -1)
+        M = Rotation.from_quat(row["capture_metadata"]["attitude"]).as_matrix()
+        assert np.allclose(M.T @ [0, 0, -1.0], row["capture_metadata"]["gravity"])
+    exact = A.agreement(capture.cameras, rotations)
+    assert exact["frames"] == 36 and exact["step_deg"]["p90"] < 1e-4 and exact["tilt_deg"]["p90"] < 1e-4
+    assert 25 < exact["phone_step_deg"] < 35                           # 30 deg of walk between neighbours
+    assert np.allclose(A.up_direction(capture.cameras, rotations), UP, atol=1e-6)
+    # The scene frame is the solver's choice: another gauge changes nothing but the up vector's coordinates.
+    gauge = np.eye(4)
+    gauge[:3, :3] = Rotation.from_euler("xyz", [40, -70, 15], degrees=True).as_matrix()
+    moved = {i: T @ np.linalg.inv(gauge) for i, T in capture.cameras.items()}
+    other = A.agreement(moved, rotations)
+    assert other["step_deg"]["p90"] < 1e-4 and other["tilt_deg"]["p90"] < 1e-4
+    assert np.allclose(A.up_direction(moved, rotations), gauge[:3, :3] @ UP, atol=1e-6)
+    assert A.agreement({i: capture.cameras[i] for i in range(5)}, rotations) is None
+
+
+@pytest.mark.parametrize("error_deg", [0.5, 3.0])
+def test_gyro_measures_a_known_pose_error(error_deg):
+    capture = Capture(walk())
+    rotations = A.camera_rotations(capture)
+    rng = np.random.default_rng(0)
+    wrong = {}
+    for i, T in capture.cameras.items():                    # every camera turned by ``error_deg`` about a random axis
+        axis = rng.normal(size=3)
+        E = np.eye(4)
+        E[:3, :3] = Rotation.from_rotvec(np.radians(error_deg) * axis / np.linalg.norm(axis)).as_matrix()
+        wrong[i] = E @ T
+    result = A.agreement(wrong, rotations)
+    # Two independent errors of e between neighbours: between 0 and 2 e, about 1.3 e in the middle.
+    assert 0.9 * error_deg < result["step_deg"]["median"] < 1.7 * error_deg
+    assert 0.3 * error_deg < result["tilt_deg"]["median"] < 1.2 * error_deg
+
+
+def test_gyro_says_nothing_about_an_object_turned_in_the_hand():
+    """The phone holds still, the object turns: its true poses 'disagree' with the gyro by the
+    object's own rotation. That is why the check is only made on a solve of the static scene."""
+    capture = Capture(hold(), turn())
+    rotations = A.camera_rotations(capture)
+    object_poses = {i: T @ capture.object_in_scene(i) for i, T in capture.cameras.items()}
+    assert A.agreement(object_poses, rotations)["step_deg"]["median"] > 20
+    assert A.agreement(capture.cameras, rotations)["step_deg"]["p90"] < 1e-4
+
+
+def test_phone_turn_separates_walking_round_from_holding_still():
+    walking, holding = Capture(walk()), Capture(hold())
+    walked = A.phone_turn(A.camera_rotations(walking))
+    held = A.phone_turn(A.camera_rotations(holding))
+    assert walked["turn_deg"] > 100 and held["turn_deg"] < 6 and held["frames"] == 36
+    assert A.phone_turn(A.camera_rotations(walking), frame_ids=[0, 1, 2]) is None      # too few to say
+    assert A.phone_turn({}) is None
+
+
+def test_front_camera_is_read_through_its_own_axes():
+    """The front camera looks the other way and its image is turned against the back camera's. Read
+    through its own axes the attitude agrees with the true poses; through the back camera's it is
+    off by tens of degrees, which is what a solve with wrong axes would show (and be rejected for)."""
+    capture = Capture(walk(), position="front")
+    rotations = A.camera_rotations(capture)
+    exact = A.agreement(capture.cameras, rotations)
+    assert exact["step_deg"]["p90"] < 1e-4 and exact["tilt_deg"]["p90"] < 1e-4
+    assert np.allclose(A.up_direction(capture.cameras, rotations), UP, atol=1e-6)
+    as_back = {i: R @ A.camera_axes(capture) @ A.DEVICE_TO_CAMERA.T for i, R in rotations.items()}
+    wrong = A.agreement(capture.cameras, as_back)
+    assert wrong["step_deg"]["median"] > 10 and wrong["tilt_deg"]["median"] > 10
+    # How far the phone turned does not depend on the axes: the capture style is told apart either way.
+    assert A.phone_turn(as_back)["turn_deg"] == pytest.approx(A.phone_turn(rotations)["turn_deg"], abs=1e-6)
+
+
+def test_camera_without_known_axes_gives_no_rotations(tmp_path, monkeypatch):
+    capture = Capture(walk(), position="external")
+    assert A.camera_axes(capture) is None and A.camera_rotations(capture) == {}
+    patch_solver(monkeypatch, capture)
+    _, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
+    assert [c[:2] for c in capture.calls] == [(1, "sfm")]
+    assert record["used"] == "object" and "axes are not known" in record["reason"]
+    # A dataset that does not name its camera is the phone's back camera.
+    unnamed = SimpleNamespace(manifest={"frames": capture.manifest["frames"]})
+    assert np.allclose(A.camera_axes(unnamed), A.DEVICE_TO_CAMERA) and len(A.camera_rotations(unnamed)) == 36
+
+
+def test_gyro_vouches_only_for_poses_that_carry_an_attitude(tmp_path, monkeypatch):
+    """A third of the frames with an attitude cannot approve the other two thirds."""
+    capture = Capture(walk(), with_attitude=set(range(12)))
+    rotations = A.camera_rotations(capture)
+    assert sorted(rotations) == list(range(12))
+    wrong = dict(capture.cameras)
+    for i in range(12, 36):                                 # every pose without an attitude is 40 deg off
+        E = np.eye(4)
+        E[:3, :3] = Rotation.from_euler("y", 40.0, degrees=True).as_matrix()
+        wrong[i] = E @ wrong[i]
+    result = A.agreement(wrong, rotations)
+    assert result["step_deg"]["p90"] < 1e-4                 # the checked part is right, and that is all it says
+    assert result["frames"] == 12 and result["poses"] == 36 and result["pairs"] == 11
+    assert result["coverage"] == pytest.approx(1 / 3)
+    # Poses that follow each other are compared; a pose without attitude is not bridged.
+    every_other = {i: R for i, R in A.camera_rotations(Capture(walk())).items() if i % 2 == 0}
+    assert A.agreement(capture.cameras, every_other) is None
+
+    # The decision: too few working frames with an attitude are no attitude ...
+    patch_solver(monkeypatch, capture)
+    stationary = module("stationary")
+    _, record = stationary.solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
+    assert [c[:2] for c in capture.calls] == [(1, "sfm")] and record["phone_turn"] is None
+    assert "only 12 of the 36 working frames carry a phone attitude" in record["reason"]
+    # ... and a scene solve of which too few poses can be checked is not used.
+    part, scene = stationary.scene_poses(capture, 1, sorted(capture.cameras), rotations, tmp_path / "scene", config())
+    assert part is None and "only 12 of the scene's 36 poses carry a phone attitude" in scene["rejected"]
+    most = {i: R for i, R in A.camera_rotations(Capture(walk())).items() if i < 30}      # 30 of 36: enough
+    part, scene = stationary.scene_poses(capture, 1, sorted(capture.cameras), most, tmp_path / "scene", config())
+    assert part is not None and scene["gyro"]["coverage"] == pytest.approx(30 / 36)
+
+
+@pytest.mark.skipif(not (REAL / "work/scene_cap8/sfm/sfm.npz").is_file(), reason="the real stationary recording is not here")
+def test_conventions_hold_on_the_real_stationary_recording():
+    """cap8: the recorded gravity fixes which rotation the quaternion is, and a background pose
+    solve of the recording fixes the device -> camera axes (measured 0.30 deg; any other of the
+    24 axis maps is above 2 deg)."""
+    job = REAL / "jobs/20261110-192619-9ed4c1"
+    revision = json.loads((job / "prepared/current.json").read_text())["revision"]
+    obs = SimpleNamespace(manifest=json.loads((job / "prepared" / revision / "manifest.json").read_text()))
+    rows = [r["capture_metadata"] for r in obs.manifest["frames"]]
+    M = np.stack([A.quaternion_matrix(r["attitude"]) for r in rows])
+    gravity = np.array([r["gravity"] for r in rows])
+    predicted = np.einsum("nji,j->ni", M, [0.0, 0.0, -1.0])            # M^T (0, 0, -1)
+    angle = np.degrees(np.arccos(np.clip((predicted * gravity).sum(1) / np.linalg.norm(gravity, axis=1), -1, 1)))
+    assert angle.max() < 0.01
+    solved = F.SfmResult.load(REAL / "work/scene_cap8/sfm/sfm.npz")
+    rotations = A.camera_rotations(obs)
+    assert A.agreement(solved.poses, rotations)["step_deg"]["median"] < 0.5
+    swapped = {i: R @ A.DEVICE_TO_CAMERA @ np.diag([1.0, -1.0, -1.0]) for i, R in rotations.items()}   # image x = +device x
+    assert A.agreement(solved.poses, swapped)["step_deg"]["median"] > 2.0
+    assert A.phone_turn(rotations, sorted(solved.poses))["turn_deg"] > 100
+
+
+# --------------------------------------------------------------------------- which pose solve
+
+def test_in_hand_capture_stays_on_the_object_path(tmp_path, monkeypatch):
+    capture = Capture(hold(), turn())
+    patch_solver(monkeypatch, capture)
+    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), cancel=None,
+                                                      reuse=True, progress=None)
+    # One solve, of the object's own pixels, asked for exactly as before this decision existed.
+    assert capture.calls == [(1, "sfm", ["cancel", "config", "progress", "reuse"])]
+    assert record["used"] == "object" and record["scene"] is None and record["phone_turn"]["turn_deg"] < 6
+    assert "turned in front of it" in record["reason"] and len(solved.points) == 600
+
+
+def test_dataset_without_attitude_stays_on_the_object_path(tmp_path, monkeypatch):
+    capture = Capture(walk(), with_attitude=False)
+    patch_solver(monkeypatch, capture)
+    capture.usable = None                                    # the frames are not even looked at
+    _, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
+    assert capture.calls == [(1, "sfm", ["cancel", "config", "progress", "reuse"])]
+    assert record["used"] == "object" and record["phone_turn"] is None and "no phone attitude" in record["reason"]
+
+
+def test_stationary_capture_is_posed_from_the_scene(tmp_path, monkeypatch):
+    capture = Capture(walk())
+    patch_solver(monkeypatch, capture)
+    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
+    # One solve, of background and object together, for the frames the object path would use, in its own folder.
+    assert capture.calls == [((0, 1), "scene", ["cancel", "config", "frame_ids", "progress", "reuse"])]
+    assert record["used"] == "scene" and record["phone_turn"]["turn_deg"] > 100
+    assert record["scene"]["gyro"]["step_deg"]["median"] < 0.01 and "rejected" not in record["scene"]
+    assert record["scene"]["motion"]["baseline_ratio"] > 1.0             # the camera travelled further than it stood away
+    # What is handed on has the scene's poses and only the object's points.
+    full = capture.scene_solve()
+    assert all(np.allclose(solved.poses[i], full.poses[i]) for i in full.poses)
+    assert solved.stats["segment_points"] == len(solved.points) and 300 < len(solved.points) < 600     # the base is never seen
+    from_axis = np.linalg.norm(np.cross(solved.points / UNITS_PER_METRE - tilt()[:3, 3], UP), axis=1)
+    assert from_axis.max() < RADIUS + 0.012                              # nothing of the table top around it
+    for i, (xy, index) in solved.observations.items():
+        px = np.rint(xy).astype(int)
+        assert (capture.label[i][px[:, 1], px[:, 0]] == 1).all() and index.max() < len(solved.points)
+
+
+@pytest.mark.parametrize("fault", ["gyro", "no solve", "no object points"])
+def test_scene_that_cannot_pose_the_object_falls_back_to_its_own_pixels(tmp_path, monkeypatch, fault):
+    capture = Capture(walk())
+
+    def solver(obs, segment, work, **kwargs):
+        result = capture.run_sfm(obs, segment, work, **kwargs)
+        if segment != (0, 1):
+            return result
+        if fault == "no solve":                             # the error class the code under test catches now
+            raise module("errors").NotReconstructable(
+                "The camera poses could not be solved: too few views of the chosen segment connect (4 of 36)")
+        if fault == "gyro":                                 # a solve that registered everything at wrong rotations
+            rng = np.random.default_rng(5)
+            for i, T in result.poses.items():
+                E = np.eye(4)
+                E[:3, :3] = Rotation.from_rotvec(np.radians(4.0) * rng.normal(size=3)).as_matrix()
+                result.poses[i] = E @ T
+        if fault == "no object points":                     # a smooth object: every tracked point is on the table
+            keep = np.arange(6000)
+            result.observations = {i: (xy[index < 6000], index[index < 6000]) for i, (xy, index) in result.observations.items()}
+            result.points, result.point_error_px = result.points[keep], result.point_error_px[keep]
+        return result
+
+    patch_solver(monkeypatch, capture, solver)
+    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
+    assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "sfm")]
+    assert record["used"] == "object" and len(solved.points) == 600
+    expected = {"gyro": "disagree with the phone's gyro", "no solve": "could not be solved",
+                "no object points": "too few surface points on the object"}[fault]
+    assert expected in record["scene"]["rejected"] and expected in record["reason"]
+    assert "posed from its own pixels" in record["reason"]
+
+
+def test_refusal_after_a_walk_says_which_pose_source_was_tried(tmp_path, monkeypatch):
+    """A refused capture writes no report; what was decided about the pose source goes into the refusal."""
+    capture = Capture(walk())
+    refusal = module("errors").NotReconstructable
+
+    def solver(obs, segment, work, **kwargs):
+        capture.calls.append((segment, Path(work).name))
+        raise refusal("The camera poses could not be solved: too few views of the chosen segment connect (4 of 36)")
+
+    patch_solver(monkeypatch, capture, solver)
+    with pytest.raises(refusal) as caught:
+        module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
+    assert capture.calls == [((0, 1), "scene"), (1, "sfm")]
+    text = str(caught.value)
+    assert text.startswith("The camera poses could not be solved") and "Pose source: the phone turned" in text
+    assert "the scene could not be solved" in text
+    # In the hand nothing was decided, and the refusal is the solver's own.
+    held = Capture(hold(), turn())
+    patch_solver(monkeypatch, held, solver)
+    with pytest.raises(refusal) as caught:
+        module("stationary").solve_poses(held, 1, tmp_path / "held", config(), reuse=True)
+    assert "Pose source" not in str(caught.value)
+
+
+# --------------------------------------------------------------------------- the whole object path
+
+def stereo_stand_in(capture):
+    mvs = module("mvs")
+
+    def run_mvs(obs, sfm_m, trusted, segment, work, **kwargs):
+        # The stand-in solve used the true poses, so the true depth on the object is valid stereo depth.
+        return [mvs.StereoView(i, K, trusted[i], np.where(capture.label[i] > 0, capture.true_depth[i], 0).astype(np.float32),
+                               capture.label[i] > 0) for i in trusted]
+
+    return run_mvs
+
+
+def test_standing_object_comes_back_as_a_model_without_its_underside(tmp_path, monkeypatch):
+    pipeline, evaluate = module("pipeline"), module("evaluate")
+    capture = Capture(walk())
+    patch_solver(monkeypatch, capture)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    out = tmp_path / "out"
+    report = pipeline.reconstruct(capture, out, config())
+
+    source = report["pose_source"]
+    assert source["used"] == "scene" and "taken as an object standing still" in source["reason"]
+    assert source["scene"]["gyro"]["step_deg"]["median"] < 0.01 and source["scene"]["gyro"]["coverage"] == 1.0
+    assert [c[:2] for c in capture.calls] == [((0, 1), "scene")]            # no second pose solve
+    assert report["consensus"]["trusted"] == 36 and report["consensus"]["trusted_iou"]["median"] > 0.9
+    assert abs(report["scale"]["metres_per_unit"] * UNITS_PER_METRE - 1) < 0.005
+    assert "static scene's frame" in report["frames"]["object"] and "gravity" in report["frames"]["display"]
+    # Views from the upper hemisphere only: about half of the directions, and that is said, not hidden.
+    assert 0.45 < report["coverage"]["sphere_fraction"] < 0.8
+    surface = report["surface"]
+    assert 0.2 < surface["unobserved_area_fraction"] < 0.6 and surface["unobserved_removed"] and not surface["watertight"]
+    assert surface["support_vertex_fraction"]["unobserved"] == 0 and surface["support_vertex_fraction"]["stereo"] > 0.8
+    assert report["stereo"]["used"]
+    assert any("underside" in w and "never seen" in w for w in report["warnings"])
+    assert not any("all the way round" in w for w in report["warnings"])    # no advice for an in-hand capture
+    assert not any("only its outlines" in w for w in report["warnings"])    # stereo confirmed the surface
+
+    vertices, faces, poses, trusted, _, _ = evaluate.load_result(out)
+    truth = to_scene(capture.object.vertices)
+    scores = gt_eval.compare(vertices, faces, truth, capture.object.faces, samples=20000)
+    assert scores["accuracy"]["median_mm"] < 0.5 and scores["accuracy"]["p90_mm"] < 2.0
+    # The model is in the room's frame and open below. The outline shape reaches under the table (no view
+    # from above can carve there); that part is seen by nobody and is gone: the model ends at the table top.
+    height = (vertices - tilt()[:3, 3]) @ UP
+    assert height.max() == pytest.approx(BODY + RADIUS, abs=0.0015) and -0.001 < height.min() < 0.002
+    mesh = trimesh.Trimesh(vertices, faces, process=False)
+    middle = mesh.triangles_center
+    under = (np.linalg.norm(np.cross(middle - tilt()[:3, 3], UP), axis=1) < 0.6 * RADIUS) & ((middle - tilt()[:3, 3]) @ UP < 0.01)
+    assert not under.any()
+    # Display: up is the table's normal (gravity), to a fraction of a degree, so the object stands as it stood.
+    with np.load(out / "registration.npz") as saved:
+        T_display = saved["T_display"]
+    assert np.allclose(T_display[:3, :3] @ UP, [0, 0, 1.0], atol=1e-6)
+    extent = report["surface"]["extent_mm"]
+    assert extent[2] == pytest.approx(1000 * (BODY + RADIUS), abs=4.5) and 58 < extent[0] < 76 and 58 < extent[1] < 76
+    for name, record in report["files"].items():
+        assert len((out / name).read_bytes()) == record["bytes"], name
+
+
+def test_object_moved_while_the_phone_walked_is_posed_from_its_own_pixels(tmp_path, monkeypatch):
+    """The phone turned, the scene's poses agree with the gyro, and the object's outlines do not
+    fit them because the object was moved too. Only then is the second pose solve made."""
+    pipeline, evaluate = module("pipeline"), module("evaluate")
+    capture = Capture(walk(), slide())
+    patch_solver(monkeypatch, capture)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    report = pipeline.reconstruct(capture, tmp_path / "out", config())
+    assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "sfm")]
+    source = report["pose_source"]
+    assert source["used"] == "object" and "views agree on the object's outline" in source["scene"]["rejected"]
+    assert "probably moved in the room" in source["reason"] and source["scene"]["gyro"]["step_deg"]["median"] < 0.01
+    assert "segment's own frame" in report["frames"]["object"] and "guess" in report["frames"]["display"]
+    assert report["consensus"]["trusted"] == 36
+    vertices, faces, *_ = evaluate.load_result(tmp_path / "out")
+    scores = gt_eval.compare(vertices, faces, to_scene(capture.object.vertices), capture.object.faces, samples=20000)
+    assert scores["accuracy"]["median_mm"] < 0.5
+
+
+def test_symmetric_object_that_turns_while_the_phone_walks_passes_both_checks(tmp_path, monkeypatch):
+    """A known limit, pinned down: what gyro and outlines cannot see. A solid of revolution turns
+    about its axis while the phone walks round it: the room's poses agree with the gyro and the
+    outlines agree with them, so the scene's poses are used although the object did not stand
+    still. The shape is still right (it is the same from every side); what is lost is anything
+    painted on it. With stereo finding nothing consistent on such a surface, the report says that
+    only outlines carry the model."""
+    pipeline, evaluate = module("pipeline"), module("evaluate")
+    capture = Capture(walk(), spin(), shape=make_object(bump=False))
+    patch_solver(monkeypatch, capture)
+    monkeypatch.setattr(module("mvs"), "run_mvs", lambda *a, **k: [])       # moving detail: no consistent depth
+    report = pipeline.reconstruct(capture, tmp_path / "out", config())
+    assert [c[:2] for c in capture.calls] == [((0, 1), "scene")]
+    source = report["pose_source"]
+    assert source["used"] == "scene" and "checked by its outlines only" in source["reason"]
+    assert not report["stereo"]["used"]
+    assert any("only its outlines say that it kept still" in w for w in report["warnings"])
+    vertices, faces, *_ = evaluate.load_result(tmp_path / "out")
+    scores = gt_eval.compare(vertices, faces, to_scene(capture.object.vertices), capture.object.faces, samples=20000)
+    assert scores["accuracy"]["median_mm"] < 1.0
+
+    # The same turn of an object with a bump on its side: the bump is somewhere else in every view, the
+    # outlines agree on the body alone (less well, and still well enough), and the model is the body
+    # without the bump. The stand-in solve hands over points on the turning surface that a real solve
+    # would hardly find; too few of them would send the object to its own solve. Not tested on a recording.
+    bumped = Capture(walk(), spin())
+    patch_solver(monkeypatch, bumped)
+    monkeypatch.setattr(module("mvs"), "run_mvs", lambda *a, **k: [])
+    report = pipeline.reconstruct(bumped, tmp_path / "bumped", config())
+    assert [c[:2] for c in bumped.calls] == [((0, 1), "scene")] and report["pose_source"]["used"] == "scene"
+    assert 0.85 < report["consensus"]["trusted_iou"]["median"] < 0.96
+    assert any("only its outlines say that it kept still" in w for w in report["warnings"])
+    vertices, faces, *_ = evaluate.load_result(tmp_path / "bumped")
+    scores = gt_eval.compare(vertices, faces, to_scene(capture.object.vertices), capture.object.faces, samples=20000)
+    assert scores["accuracy"]["median_mm"] < 1.0                           # the dome ...
+    tip = to_scene([[0.028 + 0.012, 0.0, 0.03]])[0]                        # ... and nothing where the bump began
+    assert np.linalg.norm(vertices - tip, axis=1).min() > 0.006
+
+
+def test_in_hand_capture_runs_as_before_and_says_why(tmp_path, monkeypatch):
+    pipeline = module("pipeline")
+    capture = Capture(hold(), turn())
+    patch_solver(monkeypatch, capture)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    report = pipeline.reconstruct(capture, tmp_path / "out", config())
+    assert capture.calls == [(1, "sfm", ["cancel", "config", "progress", "reuse"])]
+    assert report["pose_source"]["used"] == "object" and report["pose_source"]["scene"] is None
+    assert "segment's own frame" in report["frames"]["object"] and "guess" in report["frames"]["display"]
+    assert not any("underside" in w for w in report["warnings"])
+    assert report["consensus"]["trusted"] == 36 and set(report["timings_s"]) >= {"sfm", "scale", "verify", "hull"}

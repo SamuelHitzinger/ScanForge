@@ -1,6 +1,6 @@
 """Synthetic handheld RGB-D recordings with ground truth (docs/HANDHELD-IMPL.md §2, plan §6).
 
-    python -m scanforge_server.handheld.synthetic pack <raw> <out> [--noise iphone_lidar|none]
+    python -m scanforge_server.handheld.synthetic pack <raw> <out> [--noise iphone_lidar|iphone_lidar_close|none]
                                                        [--drop-depth N] [--gap S] [--segment-seconds 5]
     python -m scanforge_server.handheld.synthetic make <out> [--scenario turntable_hand] [--mirrored] ...
                                                        [--edge-case NAME] [--target-hidden 0:1,2:2.5] [--hand-hidden ...]
@@ -11,7 +11,9 @@ or by benchmarks/make_handheld_scene.py in Blender) into a bundle v1 exactly as 
 it (``<out>/recording``: HEVC segments, raw-DEFLATE depth chunks, checksums) plus ground truth
 (``<out>/gt``, never inside the recording). Depth gets iPhone-like noise (σ ∝ z², edge bleeding
 and flying pixels at discontinuities, small holes; independent per frame, no temporal
-smoothing). ``make_scene`` renders a handheld scenario on the CPU (numpy ray casting of analytic
+smoothing). ``iphone_lidar_close`` is the measured close-range model instead: a smooth
+(~10 px) error blob fixed to the sensor that drifts across frames, a low-pass pull of the
+object towards its surroundings, and 2-3 px fore/background mixing at silhouettes. ``make_scene`` renders a handheld scenario on the CPU (numpy ray casting of analytic
 primitives with procedural textures; deterministic, no Blender) into ``<out>/raw`` and packs it.
 
 Raw format (metres; OpenCV camera; pixel (0, 0) is the centre of the top-left pixel):
@@ -105,13 +107,72 @@ class DepthNoise:
     flying_fraction: float = 0.5     # band pixels between fore- and background (rest: foreground)
     hole_fraction: float = 0.003     # seeds of small holes (each 1-5 px)
     max_range_m: float = 5.0
+    # Close-range terms (iphone_lidar_close). All off by default: older presets are unchanged.
+    mix_px: float = 0.0              # σ (depth px) of fore/background mixing in the silhouette band
+    pull_px: float = 0.0             # σ (depth px) of a low-pass that pulls depth towards its surroundings
+    pull_weight: float = 0.0         # fraction of (low-pass - z) added to every valid pixel
+    blob_sigma_m: float = 0.0        # std at 20 cm (∝ z) of a smooth error field fixed to the sensor
+    blob_px: float = 0.0             # its spatial Gaussian σ in depth px
+    blob_frames: float = 0.0         # key spacing in frames; the field drifts smoothly between keys
 
 
-NOISE_PRESETS: dict[str, DepthNoise | None] = {"none": None, "iphone_lidar": DepthNoise()}
+NOISE_PRESETS: dict[str, DepthNoise | None] = {
+    "none": None, "iphone_lidar": DepthNoise(),
+    # Calibrated to the real phone on a ~65 mm object at ~20 cm (2026-11-10): object-pixel error
+    # MAD ~4.5 mm, p05/p95 ~ -10/+12 mm, smooth over ~10 depth px, correlated across frames,
+    # 2-3 px silhouette mixing, no confidence map (pack's default).
+    "iphone_lidar_close": DepthNoise(sigma_at_30cm_m=0.0015, correlation_px=0.7, edge_rel_jump=0.04, edge_px=1,
+                                     flying_fraction=0.0, hole_fraction=0.0005, mix_px=1.2, pull_px=6.0,
+                                     pull_weight=0.06, blob_sigma_m=0.0068, blob_px=5.0, blob_frames=20.0),
+}
+_CLOSE_FIELDS = ("mix_px", "pull_px", "pull_weight", "blob_sigma_m", "blob_px", "blob_frames")
 
 
-def add_depth_noise(z: np.ndarray, noise: DepthNoise | None, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-    """(noisy float32 z, uint8 confidence 0..2) from clean z (metres, 0 = no hit)."""
+def noise_dict(noise: DepthNoise | None) -> dict | None:
+    """asdict without close-range fields left at their defaults (keeps older manifests unchanged)."""
+    if noise is None:
+        return None
+    d = asdict(noise)
+    for k in _CLOSE_FIELDS:
+        if d[k] == 0.0:
+            del d[k]
+    return d
+
+
+def _unit_smooth(n: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian-filtered white noise rescaled to unit variance per pixel."""
+    impulse = np.zeros((2 * int(4 * sigma) + 3,) * 2)
+    impulse[impulse.shape[0] // 2, impulse.shape[1] // 2] = 1.0
+    gain = np.sqrt((ndimage.gaussian_filter(impulse, sigma) ** 2).sum())
+    return ndimage.gaussian_filter(n, sigma) / gain
+
+
+def _lowpass_valid(z: np.ndarray, valid: np.ndarray, sigma: float) -> np.ndarray:
+    """Normalised convolution: Gaussian mean of the valid neighbours (invalid pixels excluded)."""
+    num = ndimage.gaussian_filter(np.where(valid, z, 0.0), sigma, mode="nearest")
+    den = ndimage.gaussian_filter(valid.astype(np.float64), sigma, mode="nearest")
+    return np.where(den > 1e-6, num / np.maximum(den, 1e-6), 0.0)
+
+
+def _blob_field(shape: tuple[int, int], noise: DepthNoise, key: tuple[int, int] | None,
+                rng: np.random.Generator) -> np.ndarray:
+    """Unit-variance smooth field; with ``key=(seed, frame_id)`` it is a deterministic function of
+    the frame that drifts between independent keys every ``blob_frames`` frames."""
+    if key is None or noise.blob_frames <= 0:
+        return _unit_smooth(rng.standard_normal(shape), noise.blob_px)
+    seed, frame = key
+    pos = frame / noise.blob_frames
+    k = math.floor(pos)
+    a = 0.5 * math.pi * (pos - k)
+    f0, f1 = (_unit_smooth(np.random.default_rng([seed, 0xB10B, k + j]).standard_normal(shape), noise.blob_px)
+              for j in (0, 1))
+    return math.cos(a) * f0 + math.sin(a) * f1     # unit variance throughout
+
+
+def add_depth_noise(z: np.ndarray, noise: DepthNoise | None, rng: np.random.Generator,
+                    key: tuple[int, int] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(noisy float32 z, uint8 confidence 0..2) from clean z (metres, 0 = no hit). ``key`` =
+    (seed, frame id) makes the close-range blob field temporally correlated across frames."""
     z = np.asarray(z, dtype=np.float64)
     valid = (z > 0) & np.isfinite(z)
     z = np.where(valid, z, 0.0)
@@ -128,6 +189,17 @@ def add_depth_noise(z: np.ndarray, noise: DepthNoise | None, rng: np.random.Gene
     out[fly] = near[fly] + mix[fly] * (far[fly] - near[fly])      # mixed fore/background return
     bleed = band & ~fly
     out[bleed] = near[bleed]                                      # foreground grows outwards
+    if noise.mix_px > 0:      # fore/background returns mixed over 2-3 px behind silhouettes
+        behind = ~(valid & (z - np.where(has, near, 0.0) <= noise.edge_rel_jump * np.where(has, near, 1.0)))
+        region = ndimage.binary_dilation(band) & (out > 0) & behind
+        blurred = _lowpass_valid(out, out > 0, noise.mix_px)
+        out[region] = blurred[region]
+    if noise.pull_weight > 0:  # densified low-res depth: the object is pulled towards its surroundings
+        ok = out > 0
+        out[ok] += noise.pull_weight * (_lowpass_valid(out, ok, noise.pull_px) - out)[ok]
+    if noise.blob_sigma_m > 0:
+        ok = out > 0
+        out[ok] += noise.blob_sigma_m * (out[ok] / 0.2) * _blob_field(z.shape, noise, key, rng)[ok]
     n = rng.standard_normal(z.shape)
     if noise.correlation_px > 0:
         impulse = np.zeros((31, 31))
@@ -147,7 +219,7 @@ def add_depth_noise(z: np.ndarray, noise: DepthNoise | None, rng: np.random.Gene
 def noisy_depth(clean: np.ndarray, frame_id: int, noise: str | DepthNoise | None = "iphone_lidar",
                 seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """Exactly the depth ``pack`` stores for this frame (before mirroring) and its confidence."""
-    return add_depth_noise(clean, _noise(noise), np.random.default_rng([seed, frame_id]))
+    return add_depth_noise(clean, _noise(noise), np.random.default_rng([seed, frame_id]), key=(seed, frame_id))
 
 
 def _noise(noise: str | DepthNoise | None) -> DepthNoise | None:
@@ -428,7 +500,7 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
         "device": {"model": "synthetic", "generator": meta.get("generator", "?")},
         "app": {"version": "synthetic", "build": "0"},
         "synthetic": {"scenario": meta.get("scenario"), "object": meta.get("object"),
-                      "noise": asdict(noise_cfg) if noise_cfg else None, "noise_seed": seed,
+                      "noise": noise_dict(noise_cfg), "noise_seed": seed,
                       "drop_depth_every": drop_depth_every, "gap_s": gap},
         "tags": {"target": str(meta.get("object", "")), "note": f"synthetic {meta.get('scenario', '')}"},
         "seed": {"frame_id": sd["frame_id"], "x": sd["x"], "y": sd["y"], "t": round(float(t_pack[seed_i]), 6),

@@ -80,4 +80,4 @@ pre.log { white-space: pre-wrap; font-size: 11px; max-height: 260px; overflow: a
 .hh-observed { background: #3ccf7a; } .hh-weak { background: #ffb547; } .hh-inferred { background: #ff5d5d; }
 .hh-review details { padding: 8px 0; }
 .hh-result [hidden] { display: none; }
-#hhComponent, #hhUp { max-width: 100%; padding: 12px; border: 1px solid #2c313c; border-radius: 12px; background: var(--card2); color: var(--text); font: inherit; }
+#hhComponent, #hhUp, #modelSegment { max-width: 100%; padding: 12px; border: 1px solid #2c313c; border-radius: 12px; background: var(--card2); color: var(--text); font: inherit; }

@@ -1,9 +1,11 @@
-# v2: captured data and segmentation
+# v2: captured data, segmentation and model
 
-The product has two public stages: **ingest → segmentation**. Segmentation automatically
-publishes a versioned observation dataset. There is no review gate, pose estimator,
-BundleSDF, orientation or model export. New jobs use `pipeline_version: 3` and
-`hh_route: "v2"`; the branch/product name remains v2.
+The product has three public stages: **ingest → segmentation → reconstruction**.
+Segmentation automatically publishes a versioned observation dataset; reconstruction
+rebuilds one chosen segment of it as a metric 3D model. There is no review gate,
+BundleSDF or orientation stage. New jobs use `pipeline_version: 3` and `hh_route: "v2"`;
+the branch/product name remains v2. Jobs stored before the model stage existed have no
+`reconstruction` field and keep the two earlier stages.
 
 ## Modules
 
@@ -11,8 +13,10 @@ BundleSDF, orientation or model export. New jobs use `pipeline_version: 3` and
 |---|---|---|---|
 | ingest | Immutable handheld RGB-D recording, committed metadata, calibration, motion and tapped seed | Calibrated observations, coordinate maps, full committed source catalog, selection/budget diagnostics | `handheld/ingest.py`, `source_catalog.py`, `adapter.py`, `bundle.py`, `capture_calibration.py` |
 | segmentation | Ingest products, seed/prompt and optional revision-bound corrections | Immutable focus/occluder/uncertain/context labels and automatic camera-frame observation dataset | `handheld/masks.py`, `track_video.py`, `segment_video.py`, `identity.py`; CPU publication in `observations.py` |
+| reconstruction | The current observation dataset and the job's segment choice | Immutable model revision: GLB/PLY/STL, support and registration data, previews, report | `handheld/recon/stage.py` (stage), `handheld/recon/pipeline.py` (library) |
 
-`jobs.py` orchestrates both stages. `runtime.py` and `tools.py` provide context,
+`jobs.py` orchestrates the stages and registers reconstruction (kept out of
+`handheld/stages.py`, which is part of every stage's code fingerprint). `runtime.py` and `tools.py` provide context,
 logging and cancellation. CPU publication has a separate internal `stages/observations.*`
 provenance record, under segmentation progress. A change confined to `observations.py`
 can rebuild its output without rerunning GPU segmentation. Source-catalog/calibration
@@ -113,6 +117,52 @@ validated native-image-to-working-camera conversion. See
 Publication uses fresh staging, atomic revision publication and a pointer written last.
 Old revisions remain immutable. Reruns/errors/cancellation clear the current selection.
 
+## Reconstruction (3D model)
+
+How the model is computed and what its numbers mean is in
+[RECONSTRUCTION.md](RECONSTRUCTION.md). In short: RGB views of the chosen segment give the
+camera poses, outline and stereo shape; the depth sensor gives only the unit. **Dimensions
+therefore inherit the phone depth sensor's calibration**; no physical reference is
+measured. **Surface supported only by silhouettes is an outer bound**: flat or concave areas
+without stereo support can bulge by millimetres. The report's `limits` list says this
+with every model. The stage takes 20-40 minutes on the GPU and the second half of the
+progress bar.
+
+New jobs store `"reconstruction": {"enabled": true, "segment": "focus"}` from the settings
+`hh_reconstruct` (`SCANFORGE_HH_RECONSTRUCT`, default on) and `hh_reconstruct_segment`
+(`SCANFORGE_HH_RECONSTRUCT_SEGMENT`: `focus`, `background` or `occluder`).
+
+`reconstruction/<revision>/` holds `report.json` (`scanforge-reconstruction-v1`),
+`model.glb` (metres, Y-up, vertex colours, `_SUPPORT` attribute), `model_support.glb`,
+`model.ply` (metres), `model.stl` (millimetres), `thumbnail.jpg`, `preview.jpg`,
+`registration.npz`, `support.npz`, `surface_object.ply` and, of the COLMAP workspaces, only
+`sfm/sfm.npz` and the logs. The revision is the first 16 hex digits of SHA-256 over the
+dataset revision, the canonical stage configuration and the stage code fingerprint, so it
+is known before computing: an existing revision is verified and reused, never rewritten.
+New revisions are built in a fresh staging folder and published by atomic rename;
+`reconstruction/current.json` (`{"revision", "dataset_revision", "segment"}`) is written
+last. Old revisions are retained.
+
+The job keeps `result` (the dataset) unchanged and adds `model`:
+
+```json
+{"status": "ready", "revision": "…", "segment": "focus",
+ "report": "reconstruction/<rev>/report.json",
+ "files": {"model.glb": "reconstruction/<rev>/model.glb", "…": "…"},
+ "summary": {"extent_mm": [x, y, z], "frames_registered": n, "frames_trusted": n,
+             "scale": {"metres_per_unit": s, "relative_mad": r}, "stereo_fill": f,
+             "support": {"unobserved": a, "silhouette": b, "stereo": c},
+             "unobserved_fraction": u}}
+```
+
+When the dataset cannot be reconstructed (too few connected views, views that disagree,
+no dataset) the job still ends `done` with its dataset, a warning and
+`"model": {"status": "unavailable", "reason": "…"}`; no completion marker is written, so
+a later run tries again. Other errors fail the job; cancellation behaves as in the other
+stages. Rerunning ingest or segmentation, or a corrections edit, clears `model`, the
+pointer and the stage marker. Rebuilding only the model keeps the dataset and skips the
+earlier stages while their provenance is valid.
+
 ## Access and optional corrections
 
 - `GET /api/jobs/{id}/dataset`: current completed manifest.
@@ -121,6 +171,14 @@ Old revisions remain immutable. Reruns/errors/cancellation clear the current sel
 - `GET /api/jobs/{id}/datasets` and `/datasets/{revision}`: historical manifests.
   `/datasets/{revision}/files/{path}` downloads their hash-checked artifacts even with
   no current selection. Changed shared artifacts are refused rather than reinterpreted.
+- `GET /api/jobs/{id}/model`: `{"model": <job model block>, "report": <report.json>}`;
+  404 with the reason when there is no model.
+- `GET /api/jobs/{id}/model/files/{name}`: a file listed in the report, size/hash checked
+  (`model/gltf-binary`, `model/stl`, `image/jpeg`; `?download=1` names the file).
+- `POST /api/jobs/{id}/reconstruct` with optional `{"segment": "focus"|"background"|"occluder"}`:
+  stores the choice and rebuilds only the model. Refused for legacy jobs, busy jobs and
+  scans whose data is not ready. CLI: `python -m scanforge_server.cli reconstruct JOB
+  [--segment …]`; `run --no-model` skips the stage; `resume --from-stage reconstruction`.
 - `POST /api/jobs/{id}/segmentation/corrections`: optional revision-bound points,
   reject-candidate, exclude or seed edits. These rerun GPU segmentation and create new
   masks/data. Confirmation and reopen actions no longer exist.
@@ -132,3 +190,30 @@ benchmark evidence are preserved.
 
 Native stream downloads currently verify the full descriptor before streaming and do
 not support HTTP Range/seek. This costs an extra sequential read for large video files.
+
+## Segment choice and method
+
+`reconstruction.segment` selects the method. `focus` builds the closed object model described
+above. `background` builds an open surface of the static scene from posed depth images
+(`report.json` has `motion`, `depth_correction` and `consistency` instead of `coverage`;
+`consensus.trusted` counts the fused views; `surface.open` is true, `surface.watertight` false,
+`volume_cm3` null; every vertex has support class 3, depth-supported; `registration.npz`
+additionally holds `depth_offset_m` per frame). It needs a recording in which the phone moves
+around a scene that stands still; an in-hand recording ends with `model.status = "unavailable"`
+and the reason "The camera hardly moved ...". `occluder` always ends unavailable: a hand is not
+one rigid shape. The file table and the publication rules are the same for both methods.
+
+`report.json` of an object model has `pose_source`: `used` ("object": posed from the object's
+own pixels, the case of an object turned in the hand; "scene": posed from background and object
+together, used when the phone walked and the capture is consistent with an object standing still), `reason`
+(one sentence), `phone_turn` (`turn_deg`, `median_deg`, `frames`; null when the dataset has no
+attitude) and `scene` (null, or the scene solve's `registration`, `gyro` with `step_deg` and
+`tilt_deg`, `motion`, and `rejected` with the reason when it was solved and not used). With
+"scene", `registration` describes the scene solve (`segment` is `[0, 1]`, `segment_points`
+counts the sparse points on the object), `frames.object` names the room's frame, the display up
+direction is measured (gravity), the surface is open underneath (`surface.unobserved_removed`
+true, `watertight` false, `volume_cm3` null) and `warnings` says that the underside was never
+seen. Nothing else changes: same files, same support classes, same job states. The stage needs
+`capture_metadata.attitude` in the dataset's frame rows to recognise a standing object; without
+it every capture is treated as in-hand. Work folders: `sfm/` (object solve) and `sfm/scene/`
+(scene solve); both are pruned to `sfm.npz` and logs when a revision is sealed.
