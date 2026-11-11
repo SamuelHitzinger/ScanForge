@@ -31,12 +31,12 @@ import numpy as np
 
 from ...tools import Cancelled
 from . import color as C, export as X, hull as H, mvs as M, preview, scale as S, sfm as F
-from . import attitude, silhouette, stationary, support, verify, volume as V
+from . import affinegs, attitude, silhouette, stationary, support, verify, volume as V
 from .dataset import Observations, segment_value
 from .errors import NotReconstructable
 
 SCHEMA = "scanforge-reconstruction-v1"
-SUPPORT_CLASSES = {"unobserved": 0, "silhouette": 1, "stereo": 2}
+SUPPORT_CLASSES = {"unobserved": 0, "silhouette": 1, "stereo": 2, "learned": 4}
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,7 @@ class ReconConfig:
     segment: str = "focus"
     sfm: F.SfmConfig = field(default_factory=F.SfmConfig)
     mvs: M.MvsConfig = field(default_factory=M.MvsConfig)
+    affinegs: affinegs.AffineGSConfig = field(default_factory=affinegs.AffineGSConfig)
     # pose source (stationary.py): the phone's gyro decides and checks. Measured: the phone turns 0-8 deg while an
     # object is turned in the hand and 155-161 deg on a walk round one; sound scene poses differ from the gyro by
     # 0.2-0.3 deg between frames and 1.5-2.3 deg in tilt (1-2 deg of that a fixed camera-to-sensor rotation), wrong
@@ -218,6 +219,7 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
     truncation = config.stereo_truncation if config.use_stereo else 6 * voxel
     field_ = hull_sdf = V.hull_field(occupied, voxel, truncation)
     fused, stereo, notes = None, {"used": False}, []
+    stereo_views = []
     if config.use_stereo:
         # Stereo refines the outline shape; without it the model is still valid, only less exact.
         try:
@@ -269,6 +271,21 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
                          "surface is bounded by outlines only.")
     timed("stereo")
 
+    # Keep the AffineGS proposal separate from measured stereo until its guards pass.
+    field_, learned_volume, learned_changed, learned = affinegs.refine(
+        obs, stereo_views, trusted_views, field_, fused, lo, hi, voxel, config.affinegs,
+        segment=segment, smooth=config.smooth_voxels, cancel=cancel,
+        stereo_min_views=config.stereo_min_views,
+        progress=lambda f, t: tick(0.84 + 0.015 * f, t))
+    if config.affinegs.enabled:
+        if learned["used"]:
+            notes.append("AffineGS spatial rectification added learned surface support; it is a prediction, "
+                         "not a stereo measurement or a guarantee of physical accuracy.")
+        else:
+            notes.append(f"AffineGS was not used ({learned.get('reason', 'no validated prior')}); "
+                         "the accepted stereo/outline surface was retained.")
+    timed("affinegs")
+
     # 6. mesh and support ----------------------------------------------------------------
     tick(0.86, "Building the surface")
     closed_v, closed_f = V.extract_mesh(field_, lo, voxel, smooth=config.smooth_voxels)
@@ -286,6 +303,9 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
         vertices, faces, face_seen = closed_v, closed_f, seen
     vertex_class = np.zeros(len(vertices), np.uint8)
     vertex_class[np.unique(faces[face_seen])] = SUPPORT_CLASSES["silhouette"]
+    if learned_volume is not None:
+        predicted = affinegs.learned_vertices(learned_volume, learned_changed, vertices, smooth=config.smooth_voxels)
+        vertex_class[predicted & (vertex_class > 0)] = SUPPORT_CLASSES["learned"]
     if fused is not None:
         # "stereo": several views measured a surface at this vertex, not merely free space in front of it.
         measured = V.measured_vertices(fused, lo, voxel, vertices, min_views=config.stereo_min_views)
@@ -390,6 +410,7 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
         "coverage": coverage,
         "outline_refinement": outline,
         "stereo": stereo,
+        "affinegs": learned,
         "surface": {"voxel_m": voxel, "vertices": int(len(vertices)), "faces": int(len(faces)),
                     "extent_mm": extent.round(2).tolist(),
                     "unobserved_area_fraction": unobserved, "unobserved_removed": bool(trimmed),
@@ -406,6 +427,8 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
             "Scale and all dimensions inherit the phone depth sensor's absolute calibration; no physical reference was measured.",
             "Silhouette-supported surface is an outer bound: flat and concave areas without stereo support can bulge by millimetres.",
             "Agreement figures compare the model with this capture's own masks; they are consistency, not accuracy.",
+            "Learned support uses an adaptation of AffineGS spatial rectification, not its Gaussian optimizer; "
+            "multi-view agreement and stereo validation cannot establish accuracy on an unmeasured concavity.",
         ],
         "timings_s": timings,
     }

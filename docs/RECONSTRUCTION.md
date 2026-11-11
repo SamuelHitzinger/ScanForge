@@ -29,6 +29,7 @@ the job says why.
 | view check | `verify.py`, `hull.py` | tolerant visual hull by voxel voting (occluder, uncertain and out-of-image pixels abstain); views whose outline the common hull does not reproduce stop voting; fewer than half agreeing means no model; the share of directions the views look from is reported |
 | outline shape | `hull.py` | fine hull of the trusted views (about 0.3 mm voxels) |
 | stereo | `mvs.py`, `volume.py` | COLMAP PatchMatch with geometric consistency on object crops (non-segment pixels blacked out); the depth maps are fused projectively, move the surface only where at least three views voted, and may only carve the hull |
+| learned refinement (`V2-affinegs`) | `affinegs.py` | masked AffineGS spatial rectification anchored to metric stereo, separately validated and bounded; optional learned support, class 4, with transactional fallback |
 | checks | `verify.py` | stereo that contradicts the outlines is discarded; median distance between sensor depth and the model per view; two objections together, or a gross sensor distance, mean no model |
 | mesh, support | `volume.py`, `support.py` | marching cubes; per-vertex class *stereo* (at least three views measured a surface within about 1 mm of that spot: a 0.8 mm band read at the nearest voxel), *silhouette* (seen as the segment, bounded by outlines) or *unobserved* |
 | colour, export | `color.py`, `export.py` | robust per-vertex colour from the views that see each vertex (highlights trimmed); GLB (m, Y-up, `_SUPPORT` attribute), PLY (m), STL (mm), previews, `report.json` |
@@ -114,6 +115,130 @@ Local evidence is under `~/ScanForgeServer/data/experiments/recon-accuracy-20261
 (`pytest-final.log`, `suite.md`, `comparison.json`, `accuracy-comparison.html` and the
 controlled experiments). The nine model/refusal runs are stored beside the originals
 under `recon-20261110/work/*_accuracy_20261111`; no regression bounds were rebaselined.
+
+## AffineGS on `V2-affinegs`
+
+Object reconstruction now tries an **AffineGS spatial rectification adapter** after the
+accepted stereo carve. This adapts the spatial affine depth model, gradient-derived scale
+field, guided filtering and metric realignment in equations 1, 3 and 9 of the
+[AffineGS paper](https://arxiv.org/html/2611.07709v1). It uses measured stereo in place of
+Gaussian-rendered depth. It does **not** implement Gaussian optimization, the paper's
+normal/gradient training losses or its room-scale mesh backend. The
+[public upstream release](https://github.com/eldentse/AffineGS-LLFF-public) is an LLFF
+image experiment; no upstream implementation is vendored here. `affinegs.py` is the adapter.
+
+The aim is to transfer a monocular prior's shape into small stereo gaps without allowing
+that prediction to replace trusted measurements. Poses and calibrated crop intrinsics stay
+fixed, using integer pixel centres. The existing sensor-derived metric scale stays fixed;
+sensor depth already in metres is never rescaled or used as an object surface anchor.
+Background reconstruction keeps its existing scene path.
+
+The branch enables the adapter by default through `ReconConfig.affinegs`. It uses
+[Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf),
+pinned to revision `5426e4f0f36572d16453bbda7a8389317b1bef99`. The server's existing
+PyTorch, Transformers, OpenCV and SciPy dependencies suffice; no CUDA extension, Gaussian
+renderer or WSL worker is needed. Prepare the model outside a reconstruction job:
+
+```powershell
+& C:/Users/samue/ScanForgeServer/venv/Scripts/python.exe server/scripts/recon/prepare_affinegs.py
+```
+
+This downloads the pinned weights and runs actual inference. `--image IMAGE --out FILE.npz`
+saves a real-image smoke result. Jobs use the local cache only, and retain the accepted
+stereo/outline surface with a reason in `report.affinegs` and a warning if the model is
+unavailable or the prior fails validation. The revision fingerprint includes the complete
+reconstruction settings, pinned model, cache readiness, dependency versions and device;
+preparing a previously missing model permits a new immutable revision. Reports include
+method scope, model identity, per-component training/held-out counts and residuals,
+multi-view pixel counts, guard results and fallback reasons. Nothing downloads during a job.
+
+The evidence gates are deliberately conservative:
+
+1. RGB outside the eroded object label is neutralized before inference. Statistics and
+   filtering use valid object pixels only, separately for each connected mask component.
+   Hands, background, uncertain labels and invalid values cannot seed the affine fields.
+2. One fifth of twice-radius stereo blocks (48 by 48 at the default radius) is reserved
+   before normalization, gradients, filtering and realignment. Remaining stereo must contain
+   contiguous gradients. Predictions must
+   pass held-out median error at 1 mm and p90 at 2 mm, and cannot materially underperform
+   a valid positive global alignment on the same held-out pixels. An invalid global fit
+   cannot veto an independently validated local fit. The fit is not redone on held-out data.
+   This checks consistency near available texture, not accuracy inside an unseen gap.
+3. Coefficients extend at most 24 crop pixels from a valid stereo-gradient anchor. Each
+   successive four-pixel distance band needs at least 32 held-out samples and must pass
+   the error gates; emission stops at the largest actually validated distance. Predictions
+   need agreement to 1 mm in at least three distinct calibrated views with camera centres
+   at least 2 mm from the reference. Duplicate frame IDs and coincident poses abstain.
+4. Learned depth has its own volume. A prediction may lie at most 4 mm behind the accepted
+   mesh along a ray; carving is also restricted to a 4 mm shell inside the accepted field.
+   It only removes material. Every stereo-constrained cell, and the full smoothing footprint
+   around it, is protected. Thin regions with no safe interior are excluded. No measured
+   stereo volume is modified.
+5. The entire proposal is discarded if paired per-view outline loss p90 or median exceeds
+   0.01, or median sensor disagreement worsens by over 0.5 mm. Empty proposals and changes
+   that cannot reach the extracted surface are discarded too. Component counts and Euler
+   characteristics are checked on all mesh components before largest-component selection;
+   a topology change discards the proposal. Cancellation propagates
+   through inference boundaries, consistency and volume integration; it is never a fallback.
+
+Every possibly affected observed surface vertex, including the smoothing footprint, receives
+**class 4, `learned-affinegs`**, with a purple support preview. Existing values remain
+0 unobserved, 1 silhouette, 2 stereo, 3 scene sensor depth. Actual stereo proximity takes
+precedence. GLB and PLY retain class 4, the report lists its fraction, and the model summary
+shows the inferred fraction. STL carries geometry only, as before. Multi-view agreement
+cannot rule out a coherent hallucination; this branch establishes no general physical
+accuracy improvement on phone scans.
+
+For a controlled comparison, `evaluate_job.py ... --set affinegs.enabled=false` disables
+the adapter. `evaluate_affinegs.py OUTPUT` runs a frozen analytic 3.5 mm smooth-basin
+fixture through the actual rectifier, consistency checks, volume fusion and mesher,
+comparing no prior, global affine alignment and local rectification. Its prior is analytic,
+not network output, and it does not substitute for capture-level evaluation. The ablation
+uses the production baseline-render depth bound, outline, sensor, thin-part and topology
+guards. `--gap-radius-mm 7` also tests a larger texture gap; the default radius is 5 mm.
+
+Only missing optional dependencies or cached model files cause an unavailable-prior
+fallback. Inference and CUDA errors fail the job for retry instead of sealing a transient
+failure permanently into a weaker model revision.
+
+### Adapter validation (2026-11-11)
+
+**716 server tests passed, 6 skipped.** The 23 added cases cover masks and disconnected
+components, ill-conditioned priors, held-out error and distance gates, calibrated crop
+centres, duplicate camera positions, cancellation, retryable inference errors, thin plates,
+transactional outline/sensor rollback, model-readiness revision changes and learned support
+through the complete object pipeline, GLB and PLY. The original 693-test accuracy work is
+preserved. Real CUDA inference also passed with the pinned checkpoint on the RTX 5080;
+the saved-capture runs use that actual network on the segmented RGB crops.
+
+The frozen analytic basin fixture, with all production geometry guards, measured:
+
+| Stereo gap radius | No prior, median / p90 mm | Global affine, median / p90 mm | Local rectification, median / p90 mm |
+|---|---:|---:|---:|
+| 5 mm | 3.281 / 3.654 | 3.281 / 3.490 | 3.281 / 3.654 |
+| 7 mm | 3.281 / 3.654 | 3.281 / 3.654 | 2.559 / 3.651 |
+
+At 5 mm the local proposal abstains: preserving the stereo footprint leaves no eligible
+carve. At 7 mm the local proposal passes all production guards, while the global proposal
+produces no accepted carve. The median improves but the tail barely changes; much of the
+basin still bulges. This is an isolated mechanism test with an analytic distorted prior,
+not evidence that the network reconstructs real object concavities accurately. Earlier,
+less conservative experiments are not the reported implementation.
+
+Evidence is under `~/ScanForgeServer/data/experiments/affinegs-20261111/`: `pytest-final.log`,
+`smoke.json`, `concavity/evaluation.json`, `concavity-gap7/evaluation.json` and
+`geometry-comparison.html`. `baseline/tracked.patch` and copies of the three prior accuracy
+test files preserve the starting state; `affinegs-only.patch` isolates this feature's changes.
+
+The final saved-capture suite passed **all nine cases with the original bounds**, without
+rebaselining. All seven expected models retained stereo, both feature-poor cases were refused
+for their expected reasons, and trusted-view counts stayed unchanged. Six models retained
+the accepted baseline because no eligible or sufficiently validated learned proposal remained.
+The in-hand duck accepted four changed field cells and marked 0.054% of vertices as possibly
+influenced by learned depth. All seven reported median surface/reference distances are
+unchanged from the preceding accuracy-fix baseline. This demonstrates regression protection,
+not a capture-level accuracy improvement. `suite-final.md` and `comparison.json` contain the
+full results; the new outputs are under `recon-20261110/work/*_affinegs_final_20261111`.
 
 ## The static scene
 

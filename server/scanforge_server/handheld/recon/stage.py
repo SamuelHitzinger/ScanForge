@@ -75,7 +75,13 @@ def _inputs(ctx):
 
 
 def _config(ctx):
-    return {"schema": _schema(), "segment": job_settings(ctx.job)["segment"]}
+    from dataclasses import asdict
+    from . import affinegs, pipeline
+
+    segment = job_settings(ctx.job)["segment"]
+    return {"schema": _schema(), "segment": segment,
+            "reconstruction": asdict(pipeline.ReconConfig(segment=segment)),
+            "affinegs_runtime": affinegs.runtime_identity() if segment != "background" else None}
 
 
 def revision_id(dataset_revision: str, config: dict, code_version: str) -> str:

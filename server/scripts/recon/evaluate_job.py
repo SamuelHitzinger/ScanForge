@@ -106,8 +106,9 @@ def main(argv=None) -> int:
     started = time.time()
     report = pipeline.reconstruct(obs, a.out, config, progress=lambda f, t: print(f"{f:5.2f} {t}", flush=True))
     result = {"job": str(a.job), "labels": "oracle" if a.oracle_labels else "dataset", "seconds": round(time.time() - started, 1),
-              "report": {k: report[k] for k in ("registration", "scale", "consensus", "outline_refinement", "stereo",
-                                                "surface", "timings_s")}}
+              "report": {**{k: report[k] for k in ("registration", "scale", "consensus", "outline_refinement", "stereo",
+                                                  "surface", "timings_s")},
+                         **({"affinegs": report["affinegs"]} if "affinegs" in report else {})}}
     segment = segment_value(a.segment)
     result["self_consistency"] = evaluate.self_consistency(obs, a.out, a.segment)
     rows = sorted(result["self_consistency"]["frames"], key=lambda r: r["iou"])

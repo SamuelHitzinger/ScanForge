@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 import torch
 
+from ...tools import Cancelled
 from .errors import NotReconstructable
 
 
@@ -96,7 +97,7 @@ def _sample_depth(depth: torch.Tensor, u: torch.Tensor, v: torch.Tensor, *, samp
 
 def integrate(views: list[DepthView], lo, hi, *, voxel: float, truncation: float, device: str | None = None,
               chunk: int = 4_000_000, behind: float | None = None, near_band: float | None = None,
-              sampling: str = "inverse_depth", max_relative_depth_jump: float = 0.02) -> Volume:
+              sampling: str = "inverse_depth", max_relative_depth_jump: float = 0.02, cancel=None) -> Volume:
     """Average projective TSDF of all views over the box [lo, hi].
 
     ``behind`` limits how far behind a measured surface a view still claims solid space
@@ -128,6 +129,8 @@ def integrate(views: list[DepthView], lo, hi, *, voxel: float, truncation: float
     near_band = max(1.5 * voxel, 0.0008) if near_band is None else near_band
     behind = truncation if behind is None else behind
     for view in views:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         h, w = view.depth.shape
         with np.errstate(over="ignore", invalid="ignore"):
             raw_depth = np.asarray(view.depth, dtype=np.float32)
@@ -140,6 +143,8 @@ def integrate(views: list[DepthView], lo, hi, *, voxel: float, truncation: float
         K = torch.as_tensor(camera_K, device=device)
         T = torch.as_tensor(camera_T, device=device)
         for s in range(0, len(grid), chunk):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
             p = grid[s:s + chunk] @ T[:3, :3].T + T[:3, 3]
             projectable = torch.isfinite(p).all(dim=1) & (p[:, 2] > 1e-6)
             p = torch.where(projectable[:, None], p, 0.0)

@@ -25,8 +25,9 @@ import numpy as np
 from .preview import look_at
 from .render import MeshRenderer
 
-SUPPORT_CLASSES = {0: "unobserved", 1: "silhouette-bounded", 2: "stereo-supported", 3: "depth-supported"}
-SUPPORT_PALETTE = np.array([[205, 60, 60], [235, 175, 45], [65, 125, 220], [60, 175, 95]], np.uint8)
+SUPPORT_CLASSES = {0: "unobserved", 1: "silhouette-bounded", 2: "stereo-supported", 3: "depth-supported",
+                   4: "learned-affinegs"}
+SUPPORT_PALETTE = np.array([[205, 60, 60], [235, 175, 45], [65, 125, 220], [60, 175, 95], [160, 85, 210]], np.uint8)
 NEUTRAL = (128, 128, 128)
 Z_UP_TO_Y_UP = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], float)
 
@@ -242,8 +243,8 @@ def write_model(out_dir, vertices, faces, *, colors=None, color_valid=None, supp
         rgb[~np.asarray(color_valid, bool)] = NEUTRAL
     if support is not None:
         support = np.asarray(support, np.uint8)
-        if support.shape != (len(V),) or support.max(initial=0) > 3:
-            raise ValueError("support must hold one class 0..3 per vertex")
+        if support.shape != (len(V),) or support.max(initial=0) > 4:
+            raise ValueError("support must hold one class 0..4 per vertex")
 
     extras = {"units": "m", "axes": "glTF Y-up; display frame Z-up mapped as (x, y, z) -> (x, z, -y)",
               "T_object_to_display": T.tolist(),

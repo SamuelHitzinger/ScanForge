@@ -161,6 +161,7 @@ function modelQuality(s){
  if(s.frames_trusted!=null)parts.push(`${s.frames_trusted} of ${s.frames_registered??'?'} registered views used`);
  if(s.scale?.relative_mad!=null)parts.push(`scale spread ±${(s.scale.relative_mad*100).toFixed(1)} %`);
  if(s.support?.stereo!=null)parts.push(`${Math.round(s.support.stereo*100)} % of the surface stereo-supported`);
+ if(s.support?.learned>0)parts.push(`${Math.round(s.support.learned*100)} % of the surface inferred with AffineGS`);
  return parts.join(' · ');
 }
 function renderModel(main,job){

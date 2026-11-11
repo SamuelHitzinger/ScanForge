@@ -155,6 +155,13 @@ The job keeps `result` (the dataset) unchanged and adds `model`:
              "unobserved_fraction": u}}
 ```
 
+On `V2-affinegs`, object summaries also include `support.learned`: inferred AffineGS
+rectification support (class 4, purple in `model_support.glb`). It is shown separately
+from measured stereo. `report.affinegs` records validation and fallback reasons. Model
+cache readiness, dependency versions and device join the revision configuration so that
+preparing the pinned prior after an unavailable-model fallback permits a fresh revision.
+See [the AffineGS method and setup](RECONSTRUCTION.md#affinegs-on-v2-affinegs).
+
 When the dataset cannot be reconstructed (too few connected views, views that disagree,
 no dataset) the job still ends `done` with its dataset, a warning and
 `"model": {"status": "unavailable", "reason": "…"}`; no completion marker is written, so

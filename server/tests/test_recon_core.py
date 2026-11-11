@@ -371,7 +371,8 @@ def test_pipeline_end_to_end_on_the_analytic_scene(scene, tmp_path, monkeypatch,
 
     monkeypatch.setattr(pipeline.F, "run_sfm", fake_sfm)
     monkeypatch.setattr(pipeline.M, "run_mvs", fake_mvs)
-    config = pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0])
+    config = pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0],
+                                  affinegs=pipeline.affinegs.AffineGSConfig(enabled=False))
     report = pipeline.reconstruct(SceneObs(scene), tmp_path / "out", config)
     out = tmp_path / "out"
 
