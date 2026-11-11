@@ -47,6 +47,40 @@ final class CapturePolicyTests: XCTestCase {
         XCTAssertFalse(CapturePolicy.lockVerified(focus: true, exposure: true, whiteBalance: true, adjusting: false, duration: 0.03, ceiling: 0.008))
         XCTAssertFalse(CapturePolicy.lockVerified(focus: true, exposure: true, whiteBalance: true, adjusting: true, duration: 0.004, ceiling: nil))
     }
+    func testLockProblemsNameEachFailedCondition() {
+        let clean = CapturePolicy.LockSample(focus: true, exposure: true, whiteBalance: true, adjustingFocus: false,
+            adjustingExposure: false, adjustingWhiteBalance: false, duration: 0.03, ceiling: nil, observedCeiling: 0.25)
+        XCTAssertEqual(CapturePolicy.lockProblems(clean), [])
+        var adjusting = clean
+        adjusting.adjustingExposure = true
+        adjusting.whiteBalance = false
+        XCTAssertEqual(CapturePolicy.lockProblems(adjusting), ["white balance not locked", "exposure still adjusting"])
+        var capped = clean
+        capped.ceiling = 0.008
+        capped.duration = 0.008
+        capped.observedCeiling = 0.03
+        XCTAssertEqual(CapturePolicy.lockProblems(capped), ["exposure ceiling did not survive readback"])
+    }
+    func testLockReadbackWaitsOutTransientAdjustment() {
+        var check = CapturePolicy.LockReadback(started: 0)
+        // A lock requested mid-adjustment: still "adjusting" at the old single 0.1 s check.
+        XCTAssertEqual(check.observe(at: 0.05, problems: ["focus still adjusting"]), .waiting)
+        XCTAssertEqual(check.observe(at: 0.10, problems: ["focus still adjusting"]), .waiting)
+        XCTAssertEqual(check.observe(at: 0.40, problems: []), .waiting)
+        XCTAssertEqual(check.observe(at: 0.45, problems: ["exposure still adjusting"]), .waiting)
+        XCTAssertEqual(check.observe(at: 0.50, problems: []), .waiting)
+        XCTAssertEqual(check.observe(at: 0.60, problems: []), .verified)
+    }
+    func testLockReadbackRelocksOnceThenFails() {
+        var check = CapturePolicy.LockReadback(started: 0)
+        XCTAssertEqual(check.observe(at: 0.5, problems: ["focus not locked"]), .waiting)
+        XCTAssertEqual(check.observe(at: 1.0, problems: ["focus not locked"]), .relock)
+        XCTAssertTrue(check.relocked)
+        XCTAssertEqual(check.observe(at: 1.5, problems: ["focus not locked"]), .waiting)
+        XCTAssertEqual(check.observe(at: 2.5, problems: ["focus not locked"]), .failed)
+        var late = CapturePolicy.LockReadback(started: 0)
+        XCTAssertEqual(late.observe(at: 2.5, problems: []), .verified)
+    }
     func testBudgetCoversPendingAndQueuedWithoutReleasingOnTransfer() {
         var budget = CapturePolicy.PayloadBudget()
         let chunk = 10 * 1024 * 1024

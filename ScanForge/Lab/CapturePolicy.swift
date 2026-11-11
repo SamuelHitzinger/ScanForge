@@ -94,7 +94,80 @@ enum CapturePolicy {
 
     static func lockVerified(focus: Bool, exposure: Bool, whiteBalance: Bool,
                              adjusting: Bool, duration: Double, ceiling: Double?) -> Bool {
-        focus && exposure && whiteBalance && !adjusting && duration.isFinite && duration > 0
-            && (ceiling.map { duration <= $0 + 0.00001 } ?? true)
+        lockProblems(LockSample(focus: focus, exposure: exposure, whiteBalance: whiteBalance,
+                                adjustingFocus: adjusting, adjustingExposure: false, adjustingWhiteBalance: false,
+                                duration: duration, ceiling: ceiling, observedCeiling: nil)).isEmpty
+    }
+
+    /// One device readback after the focus/exposure/white-balance lock request.
+    struct LockSample {
+        var focus: Bool
+        var exposure: Bool
+        var whiteBalance: Bool
+        var adjustingFocus: Bool
+        var adjustingExposure: Bool
+        var adjustingWhiteBalance: Bool
+        var duration: Double
+        /// Requested exposure ceiling (seconds), nil for the legacy policy.
+        var ceiling: Double?
+        /// Device-reported active maximum exposure; checked only when a ceiling was requested.
+        var observedCeiling: Double?
+    }
+
+    /// Why a readback is not (yet) a verified lock; empty means verified.
+    static func lockProblems(_ s: LockSample) -> [String] {
+        var problems: [String] = []
+        if !s.focus { problems.append("focus not locked") }
+        if !s.exposure { problems.append("exposure not locked") }
+        if !s.whiteBalance { problems.append("white balance not locked") }
+        if s.adjustingFocus { problems.append("focus still adjusting") }
+        if s.adjustingExposure { problems.append("exposure still adjusting") }
+        if s.adjustingWhiteBalance { problems.append("white balance still adjusting") }
+        if !(s.duration.isFinite && s.duration > 0) { problems.append("exposure duration unavailable") }
+        if let ceiling = s.ceiling {
+            if s.duration.isFinite, s.duration > ceiling + 0.00001 { problems.append("exposure above the requested ceiling") }
+            if let observed = s.observedCeiling, !(observed.isFinite && observed <= ceiling + 0.00001) {
+                problems.append("exposure ceiling did not survive readback")
+            }
+        }
+        return problems
+    }
+
+    /// Polls the lock readback instead of judging a single sample: a lock requested while the
+    /// camera is finishing an adjustment reports "adjusting" for a short while (dim light makes
+    /// this longer). Verified after two consecutive clean samples `stableSeconds` apart; the
+    /// lock is requested once more at `relockAfter`; failure only after `timeout`.
+    struct LockReadback {
+        enum Outcome: Equatable { case waiting, verified, relock, failed }
+        static let interval = 0.05
+        let started: Double
+        let stableSeconds: Double
+        let relockAfter: Double
+        let timeout: Double
+        private(set) var samples = 0
+        private(set) var relocked = false
+        private var cleanSince: Double?
+        init(started: Double, stableSeconds: Double = 0.1, relockAfter: Double = 1.0, timeout: Double = 2.5) {
+            self.started = started
+            self.stableSeconds = stableSeconds
+            self.relockAfter = relockAfter
+            self.timeout = timeout
+        }
+        mutating func observe(at time: Double, problems: [String]) -> Outcome {
+            samples += 1
+            if problems.isEmpty {
+                if cleanSince == nil { cleanSince = time }
+                if let cleanSince, time - cleanSince >= stableSeconds - 1e-9 { return .verified }
+            } else {
+                cleanSince = nil
+            }
+            // At the deadline a clean readback still counts; only a remaining problem fails.
+            if time - started >= timeout { return problems.isEmpty ? .verified : .failed }
+            if !relocked, !problems.isEmpty, time - started >= relockAfter {
+                relocked = true
+                return .relock
+            }
+            return .waiting
+        }
     }
 }

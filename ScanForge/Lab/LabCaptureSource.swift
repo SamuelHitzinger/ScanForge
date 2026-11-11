@@ -782,25 +782,56 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             completion(["focus": false, "exposure": false, "white_balance": false,
                         "settle_timeout": true, "error": "AF/AE/WB did not settle within 5 seconds"])
         case .ready:
-            var locks = LabCaptureSource.applyLocks(device)
-            // Allow the mode request to reach the device, then verify an observed readback.
-            queue.asyncAfter(deadline: .now() + 0.1) { [self] in
-                guard generation == settleGeneration else { return completion(["error": "settle cancelled"]) }
-                let actualCeiling = device.activeMaxExposureDuration.seconds
-                let ceilingValid = effectiveCeiling.map { actualCeiling.isFinite && actualCeiling <= $0 + 0.00001 } ?? true
-                let verified = ceilingValid && CapturePolicy.lockVerified(focus: device.focusMode == .locked,
-                    exposure: device.exposureMode == .locked, whiteBalance: device.whiteBalanceMode == .locked,
-                    adjusting: device.isAdjustingFocus || device.isAdjustingExposure || device.isAdjustingWhiteBalance,
-                    duration: device.exposureDuration.seconds, ceiling: effectiveCeiling)
+            let locks = LabCaptureSource.applyLocks(device)
+            // Allow the mode request to reach the device, then poll the observed readback.
+            verifyLocks(device, locks: locks, check: CapturePolicy.LockReadback(started: HostClock.now()),
+                        generation: generation, completion: completion)
+        }
+    }
+
+    private func verifyLocks(_ device: AVCaptureDevice, locks: [String: Any], check: CapturePolicy.LockReadback,
+                             generation: UUID, completion: @escaping ([String: Any]) -> Void) {
+        queue.asyncAfter(deadline: .now() + CapturePolicy.LockReadback.interval) { [self] in
+            guard generation == settleGeneration else { return completion(["error": "settle cancelled"]) }
+            var locks = locks
+            var check = check
+            let actualCeiling = device.activeMaxExposureDuration.seconds
+            let sample = CapturePolicy.LockSample(focus: device.focusMode == .locked,
+                exposure: device.exposureMode == .locked, whiteBalance: device.whiteBalanceMode == .locked,
+                adjustingFocus: device.isAdjustingFocus, adjustingExposure: device.isAdjustingExposure,
+                adjustingWhiteBalance: device.isAdjustingWhiteBalance, duration: device.exposureDuration.seconds,
+                ceiling: effectiveCeiling, observedCeiling: actualCeiling)
+            let problems = CapturePolicy.lockProblems(sample)
+            let outcome = check.observe(at: HostClock.now(), problems: problems)
+            switch outcome {
+            case .waiting:
+                verifyLocks(device, locks: locks, check: check, generation: generation, completion: completion)
+            case .relock:
+                let again = LabCaptureSource.applyLocks(device)
+                let relock: [String: Any] = ["t_locked": again["t_locked"] ?? NSNull(), "problems_before": problems,
+                                             "error": again["error"] ?? NSNull()]
+                locks["relock"] = relock
+                verifyLocks(device, locks: locks, check: check, generation: generation, completion: completion)
+            case .verified, .failed:
+                let verified = outcome == .verified
                 locks["verified"] = verified
                 locks["t_verified"] = HostClock.now()
+                locks["readback_samples"] = check.samples
+                locks["readback_s"] = HostClock.now() - check.started
+                locks["focus"] = sample.focus
+                locks["exposure"] = sample.exposure
+                locks["white_balance"] = sample.whiteBalance
                 if actualCeiling.isFinite { locks["ae_ceiling_s_observed"] = actualCeiling }
                 locks["exposure_s"] = device.exposureDuration.seconds
                 locks["iso"] = device.iso
                 locks["lens_position"] = device.lensPosition
                 let gains = device.deviceWhiteBalanceGains
                 locks["wb_gains"] = [gains.redGain, gains.greenGain, gains.blueGain]
-                if !verified { locks["error"] = "Camera lock readback or exposure ceiling verification failed" }
+                if !verified {
+                    locks["lock_problems"] = problems
+                    locks["error"] = "Camera lock could not be verified (\(problems.joined(separator: ", "))). "
+                        + "Hold the phone and object still in brighter, even light, then retry."
+                }
                 completion(locks)
             }
         }
