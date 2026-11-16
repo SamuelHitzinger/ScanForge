@@ -4,3 +4,5 @@ open3d==0.20.0
 threadpoolctl==3.6.0
 # Only for the explicitly inferred silhouette-completion experiment:
 scikit-image==0.25.2
+# Only for benchmarks/make_print_models.py (printable benchmark objects):
+manifold3d==3.5.4
