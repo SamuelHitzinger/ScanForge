@@ -940,8 +940,18 @@ capture (light on the dark glossy object, closer views).
 pixels (`pipeline.keeps_outline`: `pose_source["used"] == "object"`, the hand-turned case). A standing object
 posed from the room keeps the all-or-nothing guard (`report.stereo.kept_outline.skipped` says so); on the real
 standing ducks that guard refuses stereo, which gives B. `stereo_dense` stays off; C with dense stereo is being
-judged (`real/scan2_keep_dense`, queue8). The regression bounds were rebaselined with these defaults (queue9,
-`suite.json`).
+judged (`real/scan2_keep_dense`, queue8; to the eye more wrinkled than C).
+
+**Regression suite rebaselined** with these defaults (queue9, commit 1077604, `regression-v9.md`; all nine
+cases pass the new `suite.json`). What the new baselines hold, against those of 2026-11-10:
+
+- View counts are lower by construction (poses use the scan phase's frames only).
+- The standing ducks are outline shapes now (stereo refused, 0 % stereo vertices), as the user chose.
+- `fixture_b_smoke` (printed detail, partial turn, object poses) is worse with `stereo_keep_outline`: surface
+  accuracy p90 4.8 -> 10.8 mm (6.5 with `tight_outline` alone), best-fit median 0.74 -> 1.19 mm. This is the
+  one ground-truth case it hurts; the bound now holds it there, so a later change can show it back.
+- `fixture_a` is still refused, but since 2026-11-13 by the pose check (depth sensor 14 mm off, stereo against
+  the outlines) instead of with the old wording; its expected reason is now "could not be posed reliably".
 
 ### Texture: vertex colours stay
 

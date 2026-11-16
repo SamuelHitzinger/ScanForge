@@ -22,19 +22,19 @@
    "reference": null,
    "expect": "model",
    "metrics": [
-    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 150, "min": 142},
-    {"name": "pose ADD median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.median", "baseline": 1.404, "max": 1.83},
-    {"name": "pose ADD p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.p90", "baseline": 2.964, "max": 3.85},
-    {"name": "pose rotation median", "kind": "error", "unit": "deg", "from": "evaluation", "path": "truth.pose.rotation_deg.median", "baseline": 0.7133, "max": 0.927},
-    {"name": "scale error", "kind": "signed_fraction", "from": "evaluation", "path": "truth.scale_error", "baseline": 0.001154, "abs_max": 0.00615},
-    {"name": "surface accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.median_mm", "baseline": 0.4516, "max": 0.587},
-    {"name": "surface accuracy p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.p90_mm", "baseline": 1.241, "max": 1.61},
-    {"name": "surface completeness median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.completeness.median_mm", "baseline": 0.559, "max": 0.727},
-    {"name": "F-score 1 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_1mm", "baseline": 0.7708, "min": 0.741},
-    {"name": "F-score 2 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_2mm", "baseline": 0.8774, "min": 0.847},
-    {"name": "best-fit accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface_best_fit.accuracy.median_mm", "baseline": 0.2861, "max": 0.386}
+    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 120, "min": 114},
+    {"name": "pose ADD median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.median", "baseline": 1.613, "max": 2.1},
+    {"name": "pose ADD p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.p90", "baseline": 2.504, "max": 3.26},
+    {"name": "pose rotation median", "kind": "error", "unit": "deg", "from": "evaluation", "path": "truth.pose.rotation_deg.median", "baseline": 0.6394, "max": 0.831},
+    {"name": "scale error", "kind": "signed_fraction", "from": "evaluation", "path": "truth.scale_error", "baseline": -0.001188, "abs_max": 0.00619},
+    {"name": "surface accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.median_mm", "baseline": 0.4785, "max": 0.622},
+    {"name": "surface accuracy p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.p90_mm", "baseline": 1.304, "max": 1.7},
+    {"name": "surface completeness median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.completeness.median_mm", "baseline": 0.6168, "max": 0.802},
+    {"name": "F-score 1 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_1mm", "baseline": 0.7383, "min": 0.708},
+    {"name": "F-score 2 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_2mm", "baseline": 0.8781, "min": 0.848},
+    {"name": "best-fit accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface_best_fit.accuracy.median_mm", "baseline": 0.2374, "max": 0.337}
    ],
-   "baseline_date": "2026-11-10"
+   "baseline_date": "2026-11-16"
   },
   {
    "name": "turn_a",
@@ -47,19 +47,19 @@
    "reference": null,
    "expect": "model",
    "metrics": [
-    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 150, "min": 142},
-    {"name": "pose ADD median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.median", "baseline": 1.428, "max": 1.86},
-    {"name": "pose ADD p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.p90", "baseline": 2.971, "max": 3.86},
-    {"name": "pose rotation median", "kind": "error", "unit": "deg", "from": "evaluation", "path": "truth.pose.rotation_deg.median", "baseline": 0.5025, "max": 0.653},
-    {"name": "scale error", "kind": "signed_fraction", "from": "evaluation", "path": "truth.scale_error", "baseline": 0.0002186, "abs_max": 0.00522},
-    {"name": "surface accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.median_mm", "baseline": 0.5443, "max": 0.708},
-    {"name": "surface accuracy p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.p90_mm", "baseline": 1.317, "max": 1.71},
-    {"name": "surface completeness median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.completeness.median_mm", "baseline": 0.9174, "max": 1.19},
-    {"name": "F-score 1 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_1mm", "baseline": 0.634, "min": 0.604},
-    {"name": "F-score 2 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_2mm", "baseline": 0.7606, "min": 0.731},
-    {"name": "best-fit accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface_best_fit.accuracy.median_mm", "baseline": 0.3078, "max": 0.408}
+    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 119, "min": 113},
+    {"name": "pose ADD median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.median", "baseline": 1.507, "max": 1.96},
+    {"name": "pose ADD p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.p90", "baseline": 2.95, "max": 3.84},
+    {"name": "pose rotation median", "kind": "error", "unit": "deg", "from": "evaluation", "path": "truth.pose.rotation_deg.median", "baseline": 0.5279, "max": 0.686},
+    {"name": "scale error", "kind": "signed_fraction", "from": "evaluation", "path": "truth.scale_error", "baseline": 2.653e-05, "abs_max": 0.00503},
+    {"name": "surface accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.median_mm", "baseline": 0.4079, "max": 0.53},
+    {"name": "surface accuracy p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.p90_mm", "baseline": 1.23, "max": 1.6},
+    {"name": "surface completeness median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.completeness.median_mm", "baseline": 0.8839, "max": 1.15},
+    {"name": "F-score 1 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_1mm", "baseline": 0.6451, "min": 0.615},
+    {"name": "F-score 2 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_2mm", "baseline": 0.74, "min": 0.71},
+    {"name": "best-fit accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface_best_fit.accuracy.median_mm", "baseline": 0.2735, "max": 0.374}
    ],
-   "baseline_date": "2026-11-10"
+   "baseline_date": "2026-11-16"
   },
   {
    "name": "fixture_smoke",
@@ -83,7 +83,7 @@
    "result": "fixture_a",
    "reference": null,
    "expect": "refused",
-   "reason": "views agree on the object's outline"
+   "reason": "could not be posed reliably"
   },
   {
    "name": "fixture_b",
@@ -96,19 +96,19 @@
    "reference": null,
    "expect": "model",
    "metrics": [
-    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 297, "min": 282},
-    {"name": "pose ADD median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.median", "baseline": 0.5486, "max": 0.713},
-    {"name": "pose ADD p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.p90", "baseline": 2.613, "max": 3.4},
-    {"name": "pose rotation median", "kind": "error", "unit": "deg", "from": "evaluation", "path": "truth.pose.rotation_deg.median", "baseline": 0.4271, "max": 0.555},
-    {"name": "scale error", "kind": "signed_fraction", "from": "evaluation", "path": "truth.scale_error", "baseline": 0.001314, "abs_max": 0.00631},
-    {"name": "surface accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.median_mm", "baseline": 0.3489, "max": 0.454},
-    {"name": "surface accuracy p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.p90_mm", "baseline": 1.877, "max": 2.44},
-    {"name": "surface completeness median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.completeness.median_mm", "baseline": 0.3984, "max": 0.518},
-    {"name": "F-score 1 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_1mm", "baseline": 0.7477, "min": 0.718},
-    {"name": "F-score 2 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_2mm", "baseline": 0.8836, "min": 0.854},
-    {"name": "best-fit accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface_best_fit.accuracy.median_mm", "baseline": 0.3204, "max": 0.42}
+    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 264, "min": 250},
+    {"name": "pose ADD median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.median", "baseline": 0.6582, "max": 0.856},
+    {"name": "pose ADD p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.p90", "baseline": 2.696, "max": 3.5},
+    {"name": "pose rotation median", "kind": "error", "unit": "deg", "from": "evaluation", "path": "truth.pose.rotation_deg.median", "baseline": 0.577, "max": 0.75},
+    {"name": "scale error", "kind": "signed_fraction", "from": "evaluation", "path": "truth.scale_error", "baseline": 0.001403, "abs_max": 0.0064},
+    {"name": "surface accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.median_mm", "baseline": 0.3765, "max": 0.489},
+    {"name": "surface accuracy p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.p90_mm", "baseline": 1.604, "max": 2.09},
+    {"name": "surface completeness median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.completeness.median_mm", "baseline": 0.4404, "max": 0.573},
+    {"name": "F-score 1 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_1mm", "baseline": 0.7645, "min": 0.734},
+    {"name": "F-score 2 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_2mm", "baseline": 0.9152, "min": 0.885},
+    {"name": "best-fit accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface_best_fit.accuracy.median_mm", "baseline": 0.3512, "max": 0.457}
    ],
-   "baseline_date": "2026-11-10"
+   "baseline_date": "2026-11-16"
   },
   {
    "name": "fixture_b_smoke",
@@ -121,19 +121,19 @@
    "reference": null,
    "expect": "model",
    "metrics": [
-    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 105, "min": 99},
-    {"name": "pose ADD median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.median", "baseline": 0.4063, "max": 0.528},
-    {"name": "pose ADD p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.p90", "baseline": 0.938, "max": 1.22},
-    {"name": "pose rotation median", "kind": "error", "unit": "deg", "from": "evaluation", "path": "truth.pose.rotation_deg.median", "baseline": 0.2745, "max": 0.375},
-    {"name": "scale error", "kind": "signed_fraction", "from": "evaluation", "path": "truth.scale_error", "baseline": 0.006383, "abs_max": 0.0114},
-    {"name": "surface accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.median_mm", "baseline": 0.8643, "max": 1.12},
-    {"name": "surface accuracy p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.p90_mm", "baseline": 4.799, "max": 6.24},
-    {"name": "surface completeness median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.completeness.median_mm", "baseline": 1.419, "max": 1.84},
-    {"name": "F-score 1 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_1mm", "baseline": 0.4604, "min": 0.43},
-    {"name": "F-score 2 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_2mm", "baseline": 0.6826, "min": 0.653},
-    {"name": "best-fit accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface_best_fit.accuracy.median_mm", "baseline": 0.7352, "max": 0.956}
+    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 87, "min": 82},
+    {"name": "pose ADD median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.median", "baseline": 0.4395, "max": 0.571},
+    {"name": "pose ADD p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.pose.add_mm.p90", "baseline": 0.8739, "max": 1.14},
+    {"name": "pose rotation median", "kind": "error", "unit": "deg", "from": "evaluation", "path": "truth.pose.rotation_deg.median", "baseline": 0.2011, "max": 0.301},
+    {"name": "scale error", "kind": "signed_fraction", "from": "evaluation", "path": "truth.scale_error", "baseline": 0.0071, "abs_max": 0.0121},
+    {"name": "surface accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.median_mm", "baseline": 1.008, "max": 1.31},
+    {"name": "surface accuracy p90", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.accuracy.p90_mm", "baseline": 10.84, "max": 14.1},
+    {"name": "surface completeness median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface.completeness.median_mm", "baseline": 1.274, "max": 1.66},
+    {"name": "F-score 1 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_1mm", "baseline": 0.4466, "min": 0.417},
+    {"name": "F-score 2 mm", "kind": "share", "from": "evaluation", "path": "truth.surface.fscore_2mm", "baseline": 0.6601, "min": 0.63},
+    {"name": "best-fit accuracy median", "kind": "error", "unit": "mm", "from": "evaluation", "path": "truth.surface_best_fit.accuracy.median_mm", "baseline": 1.187, "max": 1.54}
    ],
-   "baseline_date": "2026-11-10"
+   "baseline_date": "2026-11-16"
   },
   {
    "name": "duck",
@@ -146,19 +146,19 @@
    "reference": "../../reference_duck/2026-11-09-stationary-121357/reference_with_bottom/duck_reference_neutral.glb",
    "expect": "model",
    "metrics": [
-    {"name": "views registered", "kind": "count", "from": "evaluation", "path": "report.registration.frames_registered", "baseline": 299, "min": 284},
-    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 268, "min": 254},
-    {"name": "trusted outline IoU median", "kind": "share", "from": "evaluation", "path": "report.consensus.trusted_iou.median", "baseline": 0.9679, "min": 0.938},
-    {"name": "model outline IoU median", "kind": "share", "from": "evaluation", "path": "self_consistency.silhouette_iou.median", "baseline": 0.9674, "min": 0.937},
-    {"name": "stereo-measured vertices", "kind": "share", "from": "evaluation", "path": "report.surface.support_vertex_fraction.stereo", "baseline": 0.1617, "min": 0.132},
-    {"name": "size vs reference", "kind": "signed_fraction", "from": "comparison", "path": "model_size_relative_to_reference", "minus": 1, "baseline": 0.013, "abs_max": 0.018},
-    {"name": "model to reference median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.median_mm", "baseline": 0.9207, "max": 1.2},
-    {"name": "model to reference p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.p90_mm", "baseline": 4.667, "max": 6.07},
-    {"name": "reference to model median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.median_mm", "baseline": 0.7042, "max": 0.915},
-    {"name": "reference to model p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.p90_mm", "baseline": 2.79, "max": 3.63},
-    {"name": "F-score 2 mm vs reference", "kind": "share", "from": "comparison", "path": "rigid.fscore_2mm", "baseline": 0.7787, "min": 0.749}
+    {"name": "views registered", "kind": "count", "from": "evaluation", "path": "report.registration.frames_registered", "baseline": 233, "min": 221},
+    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 215, "min": 204},
+    {"name": "trusted outline IoU median", "kind": "share", "from": "evaluation", "path": "report.consensus.trusted_iou.median", "baseline": 0.9532, "min": 0.923},
+    {"name": "model outline IoU median", "kind": "share", "from": "evaluation", "path": "self_consistency.silhouette_iou.median", "baseline": 0.9357, "min": 0.906},
+    {"name": "stereo-measured vertices", "kind": "share", "from": "evaluation", "path": "report.surface.support_vertex_fraction.stereo", "baseline": 0.1474, "min": 0.117},
+    {"name": "size vs reference", "kind": "signed_fraction", "from": "comparison", "path": "model_size_relative_to_reference", "minus": 1, "baseline": -0.00872, "abs_max": 0.0137},
+    {"name": "model to reference median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.median_mm", "baseline": 0.8085, "max": 1.05},
+    {"name": "model to reference p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.p90_mm", "baseline": 3.782, "max": 4.92},
+    {"name": "reference to model median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.median_mm", "baseline": 0.67, "max": 0.871},
+    {"name": "reference to model p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.p90_mm", "baseline": 2.174, "max": 2.83},
+    {"name": "F-score 2 mm vs reference", "kind": "share", "from": "comparison", "path": "rigid.fscore_2mm", "baseline": 0.8357, "min": 0.806}
    ],
-   "baseline_date": "2026-11-10"
+   "baseline_date": "2026-11-16"
   },
   {
    "name": "stationary_cap8",
@@ -171,19 +171,19 @@
    "reference": "../../reference_duck/2026-11-09-stationary-121357/reference_with_bottom/duck_reference_neutral.glb",
    "expect": "model",
    "metrics": [
-    {"name": "views registered", "kind": "count", "from": "evaluation", "path": "report.registration.frames_registered", "baseline": 297, "min": 282},
-    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 297, "min": 282},
-    {"name": "trusted outline IoU median", "kind": "share", "from": "evaluation", "path": "report.consensus.trusted_iou.median", "baseline": 0.9918, "min": 0.962},
-    {"name": "model outline IoU median", "kind": "share", "from": "evaluation", "path": "self_consistency.silhouette_iou.median", "baseline": 0.9896, "min": 0.96},
-    {"name": "stereo-measured vertices", "kind": "share", "from": "evaluation", "path": "report.surface.support_vertex_fraction.stereo", "baseline": 0.38, "min": 0.35},
-    {"name": "size vs reference", "kind": "signed_fraction", "from": "comparison", "path": "model_size_relative_to_reference", "minus": 1, "baseline": -0.01116, "abs_max": 0.0162},
-    {"name": "model to reference median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.median_mm", "baseline": 1.651, "max": 2.15},
-    {"name": "model to reference p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.p90_mm", "baseline": 4.072, "max": 5.29},
-    {"name": "reference to model median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.median_mm", "baseline": 1.167, "max": 1.52},
-    {"name": "reference to model p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.p90_mm", "baseline": 3.411, "max": 4.43},
-    {"name": "F-score 2 mm vs reference", "kind": "share", "from": "comparison", "path": "rigid.fscore_2mm", "baseline": 0.6456, "min": 0.616}
+    {"name": "views registered", "kind": "count", "from": "evaluation", "path": "report.registration.frames_registered", "baseline": 243, "min": 230},
+    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 241, "min": 228},
+    {"name": "trusted outline IoU median", "kind": "share", "from": "evaluation", "path": "report.consensus.trusted_iou.median", "baseline": 0.956, "min": 0.926},
+    {"name": "model outline IoU median", "kind": "share", "from": "evaluation", "path": "self_consistency.silhouette_iou.median", "baseline": 0.9982, "min": 0.968},
+    {"name": "stereo-measured vertices", "kind": "share", "from": "evaluation", "path": "report.surface.support_vertex_fraction.stereo", "baseline": 0.0, "min": 0.0},
+    {"name": "size vs reference", "kind": "signed_fraction", "from": "comparison", "path": "model_size_relative_to_reference", "minus": 1, "baseline": 0.003893, "abs_max": 0.00889},
+    {"name": "model to reference median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.median_mm", "baseline": 0.3964, "max": 0.515},
+    {"name": "model to reference p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.p90_mm", "baseline": 1.738, "max": 2.26},
+    {"name": "reference to model median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.median_mm", "baseline": 0.4507, "max": 0.586},
+    {"name": "reference to model p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.p90_mm", "baseline": 2.933, "max": 3.81},
+    {"name": "F-score 2 mm vs reference", "kind": "share", "from": "comparison", "path": "rigid.fscore_2mm", "baseline": 0.8911, "min": 0.861}
    ],
-   "baseline_date": "2026-11-11"
+   "baseline_date": "2026-11-16"
   },
   {
    "name": "stationary_baseline",
@@ -196,19 +196,19 @@
    "reference": "../../reference_duck/2026-11-09-stationary-121357/reference_with_bottom/duck_reference_neutral.glb",
    "expect": "model",
    "metrics": [
-    {"name": "views registered", "kind": "count", "from": "evaluation", "path": "report.registration.frames_registered", "baseline": 287, "min": 272},
-    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 283, "min": 268},
-    {"name": "trusted outline IoU median", "kind": "share", "from": "evaluation", "path": "report.consensus.trusted_iou.median", "baseline": 0.9856, "min": 0.956},
-    {"name": "model outline IoU median", "kind": "share", "from": "evaluation", "path": "self_consistency.silhouette_iou.median", "baseline": 0.9873, "min": 0.957},
-    {"name": "stereo-measured vertices", "kind": "share", "from": "evaluation", "path": "report.surface.support_vertex_fraction.stereo", "baseline": 0.3366, "min": 0.307},
-    {"name": "size vs reference", "kind": "signed_fraction", "from": "comparison", "path": "model_size_relative_to_reference", "minus": 1, "baseline": 0.002812, "abs_max": 0.00781},
-    {"name": "model to reference median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.median_mm", "baseline": 1.535, "max": 2.0},
-    {"name": "model to reference p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.p90_mm", "baseline": 3.84, "max": 4.99},
-    {"name": "reference to model median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.median_mm", "baseline": 1.168, "max": 1.52},
-    {"name": "reference to model p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.p90_mm", "baseline": 3.294, "max": 4.28},
-    {"name": "F-score 2 mm vs reference", "kind": "share", "from": "comparison", "path": "rigid.fscore_2mm", "baseline": 0.6733, "min": 0.643}
+    {"name": "views registered", "kind": "count", "from": "evaluation", "path": "report.registration.frames_registered", "baseline": 238, "min": 226},
+    {"name": "views trusted", "kind": "count", "from": "evaluation", "path": "report.consensus.trusted", "baseline": 230, "min": 218},
+    {"name": "trusted outline IoU median", "kind": "share", "from": "evaluation", "path": "report.consensus.trusted_iou.median", "baseline": 0.9538, "min": 0.924},
+    {"name": "model outline IoU median", "kind": "share", "from": "evaluation", "path": "self_consistency.silhouette_iou.median", "baseline": 0.9995, "min": 0.97},
+    {"name": "stereo-measured vertices", "kind": "share", "from": "evaluation", "path": "report.surface.support_vertex_fraction.stereo", "baseline": 0.0, "min": 0.0},
+    {"name": "size vs reference", "kind": "signed_fraction", "from": "comparison", "path": "model_size_relative_to_reference", "minus": 1, "baseline": 0.002171, "abs_max": 0.00717},
+    {"name": "model to reference median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.median_mm", "baseline": 0.4347, "max": 0.565},
+    {"name": "model to reference p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.model_to_reference_mm.p90_mm", "baseline": 1.674, "max": 2.18},
+    {"name": "reference to model median", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.median_mm", "baseline": 0.4909, "max": 0.638},
+    {"name": "reference to model p90", "kind": "error", "unit": "mm", "from": "comparison", "path": "rigid.reference_to_model_mm.p90_mm", "baseline": 2.75, "max": 3.58},
+    {"name": "F-score 2 mm vs reference", "kind": "share", "from": "comparison", "path": "rigid.fscore_2mm", "baseline": 0.895, "min": 0.865}
    ],
-   "baseline_date": "2026-11-11"
+   "baseline_date": "2026-11-16"
   }
  ]
 }
