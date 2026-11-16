@@ -122,7 +122,9 @@ def main(argv=None) -> int:
     reg, cons, surf = report["registration"], report["consensus"], report["surface"]
     print(f"views registered {reg['frames_registered']}/{reg['frames_used']}, trusted {cons['trusted']}, "
           f"trusted outline IoU median {cons['trusted_iou']['median']:.3f}")
-    print(f"scale {report['scale']['metres_per_unit']:.6f} m/unit, spread over frames {report['scale']['relative_mad']:.2%}")
+    spread = report["scale"].get("relative_mad")         # none when a printed board gave the scale
+    print(f"scale {report['scale']['metres_per_unit']:.6f} m/unit, "
+          + (f"spread over frames {spread:.2%}" if spread is not None else f"from {report['scale'].get('source', 'another source')}"))
     if report["stereo"]["used"]:
         print(f"stereo: {report['stereo']['views']} views, median fill {report['stereo']['fill_median']:.1%}")
     print(f"surface: extent {surf['extent_mm']} mm, support {surf['support_vertex_fraction']}, "

@@ -54,7 +54,7 @@ from .identity import IDENTITY_CONFIG, config_with, depth_statistics
 from .masks import (MODEL_REVISIONS, apply_review_corrections, excluded, read_json, reconstruction_usable,
                     validate_report, write_review_image)
 from .provenance import atomic_json
-from .segment_video import GDINO_ID, SAM_ID, Models, _points
+from .segment_video import GDINO_ID, SAM_ID, Models, _borders, _points, seed_problem
 
 
 TRACKER_CONFIG = {
@@ -126,10 +126,22 @@ TRACKER_CONFIG = {
     # capture: real hands 0.10-0.15 m nearer than their surroundings, 51 of 58 >= 0.05 m;
     # false 'hands' on an empty sheet 0-0.04 m or behind). Without depth there is no veto.
     'hand_min_depth_contrast': .05,
+    # Nor is a detected 'hand' that is part of the scene: one detection that covers hand_scene_fraction of
+    # the frame, or reaches hand_scene_borders of its four borders while covering hand_scene_border_fraction.
+    # Measured 2026-11-14: a rendered wooden table (skin-coloured) was taken as the hand in every frame of a
+    # standing-object recording (52 % of the frame in the median, up to 71 %, at 2 to 3 borders), stood in
+    # front of the dark room behind it and so passed the depth test; as an occluder it could neither carve
+    # the outline shape nor serve as background, and the model was refused 53 mm from the depth sensor.
+    # Real hands in three recordings: 9 to 11 % in the median, at most 15 %, at one border (two in 35 of
+    # 1200 frames, never three).
+    'hand_scene_fraction': .35, 'hand_scene_borders': 3, 'hand_scene_border_fraction': .2,
     'detector_threshold': .3, 'detector_text_threshold': .25,
     # Seed and review-tap resolution (Models.seed_mask) reuses these identity settings.
     'proposal_max_fraction': .8, 'proposal_min_quality': .65, 'seed_extent_ratio': 1.5,
     'depth_min_samples': 16, 'depth_max_spread_m': .25,
+    # A tap that selects the scene beside an object (identity.py has the measurement).
+    'seed_scene_fraction': .6, 'seed_scene_borders': 3, 'seed_max_raggedness': 40., 'seed_max_outlines': 50,
+    'seed_near_miss': .025, 'seed_near_max_fraction': .35, 'seed_near_min_step_m': .01,
     # Guards. Presence uses SAM's object-score logit; the others mark a frame uncertain.
     # Colour agreement: correct masks of a newly seen, differently lit side scored 0.45-0.60 on a
     # real capture (seed colours only); the empty sheet, an unseen hand or another object ~0.
@@ -141,6 +153,11 @@ TRACKER_CONFIG = {
     # share of those showing the object, or an uncertain stretch longer than this. A few
     # uncertain frames are simply left out of reconstruction (jobs.auto_review_revision).
     'review_min_usable_fraction': .9, 'review_max_uncertain_s': 2.,
+    # Working labels of usable frames from SAM on a full-resolution crop of the object
+    # (refine_masks.py) instead of the upsampled tracking mask. Off: measured on synthetic
+    # recordings with true masks, the refined outline is not consistently nearer to truth
+    # (1.25 -> 1.33 working px at 1920 x 1440, 0.69 -> 0.59 at 1280 x 960).
+    'refine_working_masks': False,
 }
 
 
@@ -302,6 +319,13 @@ def depth_contrast(mask, depth, valid=None):
     return float(np.median(depth[ring]) - np.median(depth[inside]))
 
 
+def hand_is_scene(hand, config):
+    """A detected 'hand' as large as a part of the scene (a table, a wall, a sheet): see hand_scene_fraction."""
+    share = float(hand.mean())
+    return share >= config['hand_scene_fraction'] or (
+        share >= config['hand_scene_border_fraction'] and _borders(hand) >= config['hand_scene_borders'])
+
+
 def hand_is_occluder(hand, depth, valid, config):
     """Depth evidence that a detected 'hand' stands in front of the scene (no depth: no veto)."""
     contrast = depth_contrast(hand, depth, valid)
@@ -438,6 +462,7 @@ class TrackerModels:
     # Seed and review taps resolve their object exactly as the identity driver does.
     detect = Models.detect
     seed_mask = Models.seed_mask
+    _near_miss = Models._near_miss
 
     def image_mask(self, image, *, points=None, point_labels=None, box=None, return_alternatives=False,
                    embeddings=None):
@@ -714,7 +739,10 @@ def run_tracker(job_dir, request, models):
         hand = np.zeros(rgb.shape[:2], bool)
         rejected = 0
         for candidate in models.hands(rgb):
-            if (hand_is_target(candidate, target, colour_ratio, cfg)
+            if hand_is_scene(candidate, cfg):
+                events.append({'event': 'hand_rejected_as_scene', 'id': fid, 'fraction': round(float(candidate.mean()), 3),
+                               'borders': _borders(candidate)})
+            elif (hand_is_target(candidate, target, colour_ratio, cfg)
                     or not hand_is_occluder(candidate, depth.get('depth'), depth.get('valid'), cfg)):
                 rejected += 1
             else:
@@ -743,11 +771,15 @@ def run_tracker(job_dir, request, models):
         xy, signs = [p[:2] for p in prompts], [int(p[2] == 'object') for p in prompts]
         none = np.zeros(rgb.shape[:2], bool)
 
+        note = {}
+
         def tap_object(hand):
+            note.clear()
             obj, _ = models.seed_mask(rgb, points=xy, point_labels=signs, hand_mask=hand, prompt=prompt_text,
-                                      depth=depth.get('depth'), valid=depth.get('valid'))
+                                      depth=depth.get('depth'), valid=depth.get('valid'), diagnostics=note)
             return obj & ~hand
         base = tap_object(none)
+        first = dict(note)          # an unresolved tap may still resolve once the hand beside it is known
         reference = base if base.any() else target
         ratio = None
         if base.any():
@@ -761,6 +793,22 @@ def run_tracker(job_dir, request, models):
         obj = tap_object(hand) if hand.any() else base
         if not obj.any():
             obj = base & ~hand
+        problem = seed_problem(note if hand.any() else first)
+        if problem and not obj.any():
+            raise ValueError(problem)
+        if obj.any() and note.get('resolved') == 'near_miss':
+            events.append({'event': 'seed_near_miss', 'id': ids[i], 'distance_px': round(note['distance_px'], 1),
+                           'tapped_region_fraction': round(note['region_fraction'], 3),
+                           'object_fraction': round(note['fraction'], 3)})
+            warnings.append(f"The tap on frame {ids[i]} landed {note['distance_px']:.0f} px beside an object, on its "
+                            f"surroundings ({100 * note['region_fraction']:.0f} % of the image); the object beside "
+                            'the tap was taken. Check it in review.')
+        elif obj.any() and (obj.mean() >= cfg['seed_scene_fraction'] or _borders(obj) >= cfg['seed_scene_borders']):
+            events.append({'event': 'seed_scene_like', 'id': ids[i], 'fraction': round(float(obj.mean()), 3),
+                           'borders': _borders(obj)})
+            warnings.append(f'The region selected by the tap on frame {ids[i]} covers {100 * obj.mean():.0f} % of the '
+                            'image and looks like the surroundings rather than an object. If that is not what you '
+                            'meant, tap farther inside the object in review.')
         return (obj if obj.any() else None), hand & ~obj
 
     rows, raw, events, timings, warnings = {}, {}, [], [], []
@@ -1108,6 +1156,11 @@ def run_tracker(job_dir, request, models):
         if frame.get('use', {}).get('pose'):
             with Image.open(root / f'images/f_{fid:06d}.jpg') as im:
                 working = labels.resize_nearest(lab, im.size)
+                if cfg['refine_working_masks'] and reconstruction_usable(row):
+                    from . import refine_masks  # it imports this module
+                    refined, row['refine'] = refine_masks.working_labels(
+                        np.asarray(im.convert('RGB'))[..., ::-1], obj, hand, contested, models, cfg)
+                    working = working if refined is None else refined
             labels.save(stage / f'labels/f_{fid:06d}.png', working)
             row['working_label_counts'] = labels.label_counts(working)
         rgb = image(i)

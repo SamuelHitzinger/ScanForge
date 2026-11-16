@@ -231,7 +231,11 @@ class CoordinateSpaces:
 
     def _inside(self, p, size):
         # Whole pixel footprint, including [0,1] normalised image boundaries.
-        return np.isfinite(p).all(axis=1) & (p >= -.500001).all(axis=1) & (p <= np.asarray(size)-.499999).all(axis=1)
+        # Column by column: the same test as reducing an (N, 2) array along its short axis, which numpy
+        # does several times slower (half of the time of a full-resolution remap grid was spent here).
+        x, y = p[:, 0], p[:, 1]
+        return (np.isfinite(x) & np.isfinite(y) & (x >= -.500001) & (y >= -.500001)
+                & (x <= size[0]-.499999) & (y <= size[1]-.499999))
 
     def convert(self, points, source, target, frame_id):
         names = ['native', 'unmirrored', 'rectified', 'working', 'tracking']
@@ -465,6 +469,34 @@ def _roi_iou(a, b):
 
 
 
+def _motion(frame):
+    own = frame.get('flow_object_px')
+    return (frame.get('flow_px') or 0.) if own is None else own
+
+
+def working_frames(fs, chosen, seed, cap, min_scan=20):
+    """Full-resolution frames for reconstruction: the scan phase only, the steadiest of each time bin.
+
+    The recording starts before the tap (aiming, focus lock, countdown); reconstruction reads the
+    scan. Spreading the budget over the whole recording spent a fifth of it on pre-roll and left the
+    scan sampled every 0.27 s while the object turned 34 deg/s. The scan is cut into ``cap`` equal
+    bins and each gives its frame with the least motion of the object in the image
+    (``flow_object_px``: optical flow inside the phone's own tracking box against the previous
+    source frame; without a box the whole-image ``flow_px``, which a small object mostly escapes):
+    motion during the exposure is what blurs. The tapped frame stays in, as before. None when the
+    recording names no scan phase or it holds too few tracked frames."""
+    scan=[i for i in chosen if fs[i].get('phase')=='scan']
+    if len(scan)<min_scan:
+        return None
+    out=set()
+    for part in np.array_split(np.asarray(scan),min(cap,len(scan))):
+        out.add(int(min(part,key=lambda i:(_motion(fs[i]),-(fs[i].get('sharpness') or 0.),i))))
+    if seed not in out:
+        if len(out)>=cap: out.remove(min(out,key=lambda i:(abs(i-seed),i)))
+        out.add(seed)
+    return out
+
+
 def select_route_frames(frames, seed_id, cfg=settings):
     """Bounded v2 observations. Selection does not require depth or estimate poses.
 
@@ -487,7 +519,7 @@ def select_route_frames(frames, seed_id, cfg=settings):
             out.add(seed)
         return out
     chosen=subset(list(range(len(fs))),cfg.hh_track_hard_cap)
-    working=subset(sorted(chosen),cfg.hh_max_pose_frames)
+    working=working_frames(fs,sorted(chosen),ids.index(seed_id),cfg.hh_max_pose_frames) or subset(sorted(chosen),cfg.hh_max_pose_frames)
     for i,f in enumerate(fs): f['use']={'track':i in chosen,'pose':i in working,'dense':False}
     ts=[fs[i]['t'] for i in sorted(chosen)]
     warnings=[]

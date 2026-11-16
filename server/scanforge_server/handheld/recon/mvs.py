@@ -44,6 +44,22 @@ class MvsConfig:
     min_consistent: int = 3           # views that must agree on a depth
     max_reproj_px: float = 1.0        # geometric consistency between views, pixels
     range_margin: float = 1.6         # depth search range around the object, in object radii
+    # Which views a view is compared with. "auto": COLMAP's choice among all views (shared surface points and
+    # angle). "time": the ``each_side`` views before and after it in the recording. For an object turned in the
+    # hand the light on the object changes as it turns, and views that look from the same side may be far apart
+    # in time; neighbours in time see it under nearly the same light and from nearly the same side.
+    partners: str = "auto"
+    each_side: int = 6
+    # "time" takes, walking away from a view in the recording, only views that look at the object from at least
+    # ``time_min_deg`` away from it and from the partners already taken, and none beyond ``time_max_deg`` or
+    # ``time_window`` frames; a view left with fewer than two gets COLMAP's choice. Measured 2026-11-14: the
+    # angle between consecutive views is a median 7.9 deg on the real hand-turned duck and 2.3 deg on
+    # turntable_hand, but 0.5 and 0.3 deg on foreground_crossing and same_depth_distractor, where the object
+    # rests for long stretches; there the six plain neighbours spanned 2.5 deg, stereo found depth in 8 of 146
+    # views, and the model became the outline shape (surface p90 1.3 -> 20 mm).
+    time_min_deg: float = 3.0
+    time_max_deg: float = 60.0
+    time_window: int = 90
 
 
 @dataclass
@@ -110,13 +126,54 @@ def select_views(poses: dict, count: int, centre=None) -> list[int]:
     return sorted(ids[i] for i in chosen)
 
 
+def _num(value) -> str:
+    """A number for the text model, to 7 significant digits (well under 0.001 px, ~10 nm at scan distance).
+    Solving the same poses again differs by floating-point noise of up to 5e-12 relative (measured 2026-11-16
+    on the real duck); written in full, that changed the fingerprint and recomputed all stereo (10-30 min).
+    A value on a rounding boundary can still flip its last digit; ``_write_model_file`` catches that."""
+    return format(float(value), ".7g")
+
+
+MODEL_FILES = ("cameras.txt", "images.txt", "points3D.txt")
+
+
+def _same_numbers(old: str, new: str, rel: float = 1e-6, abs_: float = 1e-9) -> bool:
+    """The same text model up to numeric noise: equal words, numbers within ``rel`` (1e-6 admits a flipped 7th
+    digit and nothing that matters to stereo: 0.001 px at 1100 px) or ``abs_`` (a quaternion part that is 0 in
+    one solve is ~1e-12 in the next; 1e-9 is a nanometre or a billionth of a pixel)."""
+    a, b = old.split(), new.split()
+    if len(a) != len(b) or old.count("\n") != new.count("\n"):
+        return False
+    for x, y in zip(a, b):
+        if x == y:
+            continue
+        try:
+            fx, fy = float(x), float(y)
+        except ValueError:
+            return False
+        if not abs(fx - fy) <= rel * max(abs(fx), abs(fy)) + abs_:
+            return False
+    return True
+
+
+def _write_model_file(path: Path, text: str) -> None:
+    """Write a model file, but keep the one already there when it says the same up to numeric noise, so that the
+    stereo fingerprint (a hash of these files) does not miss on it."""
+    if path.is_file() and _same_numbers(path.read_text(), text):
+        return
+    path.write_text(text)
+
+
 def prepare(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: Path, config: MvsConfig):
     """Write crops and a COLMAP text model (metres) with one pinhole camera per crop.
     Returns [(frame id, name, K_crop, mask_crop)]."""
     images, sparse = work / "images", work / "sparse"
-    for folder in (images, sparse):
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir(parents=True)
+    shutil.rmtree(images, ignore_errors=True)
+    images.mkdir(parents=True)
+    sparse.mkdir(parents=True, exist_ok=True)              # its files are compared before they are replaced
+    for stale in sparse.iterdir():
+        if stale.name not in MODEL_FILES:
+            shutil.rmtree(stale) if stale.is_dir() else stale.unlink()
     index_of = {fid: n + 1 for n, fid in enumerate(sorted(poses))}
     views, camera_lines, image_records = [], [], []
     tracks: dict[int, list] = {}
@@ -145,8 +202,8 @@ def prepare(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
         cv2.imwrite(str(images / name), crop)
         n = index_of[fid]
         # COLMAP pixel coordinates have their origin at the corner of the first pixel.
-        camera_lines.append(f"{n} PINHOLE {crop.shape[1]} {crop.shape[0]} {Kc[0, 0]} {Kc[1, 1]} "
-                            f"{Kc[0, 2] + 0.5} {Kc[1, 2] + 0.5}")
+        camera_lines.append(f"{n} PINHOLE {crop.shape[1]} {crop.shape[0]} {_num(Kc[0, 0])} {_num(Kc[1, 1])} "
+                            f"{_num(Kc[0, 2] + 0.5)} {_num(Kc[1, 2] + 0.5)}")
         T = poses[fid]
         q, t = _qvec(T[:3, :3]), T[:3, 3]
         points2d = []
@@ -161,26 +218,26 @@ def prepare(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
                 if 0 <= u < crop.shape[1] and 0 <= v < crop.shape[0]:
                     tracks.setdefault(int(j), []).append((n, len(points2d)))
                     points2d.append((u, v, int(j)))
-        image_records.append((f"{n} {q[0]} {q[1]} {q[2]} {q[3]} {t[0]} {t[1]} {t[2]} {n} {name}", points2d))
+        image_records.append((f"{n} {' '.join(_num(v) for v in (*q, *t))} {n} {name}", points2d))
         views.append((fid, name, Kc, mask))
-    (sparse / "cameras.txt").write_text("\n".join(camera_lines) + "\n")
+    _write_model_file(sparse / "cameras.txt", "\n".join(camera_lines) + "\n")
     # View selection and cropping can leave a formerly triangulated point with a
     # singleton track. Keep its image measurement, but do not reference a 3D point
     # that is omitted below. Observation indices therefore remain stable.
     triangulated = {j for j, track in tracks.items() if len(track) >= 2}
     image_lines = []
     for header, points2d in image_records:
-        image_lines.extend((header, " ".join(f"{u} {v} {j + 1 if j in triangulated else -1}"
+        image_lines.extend((header, " ".join(f"{_num(u)} {_num(v)} {j + 1 if j in triangulated else -1}"
                                              for u, v, j in points2d)))
-    (sparse / "images.txt").write_text("\n".join(image_lines) + "\n")
+    _write_model_file(sparse / "images.txt", "\n".join(image_lines) + "\n")
     point_lines = []
     for j, track in sorted(tracks.items()):
         if len(track) < 2:
             continue
         p = sfm.points[j]
-        point_lines.append(f"{j + 1} {p[0]} {p[1]} {p[2]} 128 128 128 {sfm.point_error_px[j]} "
+        point_lines.append(f"{j + 1} {_num(p[0])} {_num(p[1])} {_num(p[2])} 128 128 128 {_num(sfm.point_error_px[j])} "
                            + " ".join(f"{a} {b}" for a, b in track))
-    (sparse / "points3D.txt").write_text("\n".join(point_lines) + "\n")
+    _write_model_file(sparse / "points3D.txt", "\n".join(point_lines) + "\n")
     return views
 
 
@@ -208,13 +265,78 @@ def _fingerprint(work: Path, segment: int, config: MvsConfig, revision: str, com
     carries poses, intrinsics, tracks)."""
     import hashlib
 
-    digest = hashlib.sha256(repr((segment, asdict(config), revision, tool_identity(),
+    settings = asdict(config)
+    if config.partners != "time":                    # they choose nothing then; depth maps stay reusable
+        for name in ("time_min_deg", "time_max_deg", "time_window"):
+            settings.pop(name)
+    digest = hashlib.sha256(repr((segment, settings, revision, tool_identity(),
                                   command_identity(work, commands))).encode())
     for folder in ("images", "sparse"):
         for path in sorted((work / folder).iterdir()):
             digest.update(path.name.encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def partner_list(names: list[str], config: MvsConfig, directions=None) -> str:
+    """COLMAP's patch-match.cfg: each view's name, then the views it is compared with. ``names`` are in frame
+    order, which is the order of the recording; ``directions`` (from the object to each camera, in the same
+    order) let "time" skip neighbours that see the object from the same direction."""
+    if config.partners == "auto" or len(names) < 3:
+        return "".join(f"{name}\n__auto__, {config.sources}\n" for name in names)
+    if config.partners != "time":
+        raise ValueError("MvsConfig.partners must be 'auto' or 'time'")
+    if directions is None:
+        lines = []
+        for k, name in enumerate(names):
+            near = [names[j] for j in range(max(0, k - config.each_side), min(len(names), k + config.each_side + 1)) if j != k]
+            lines.append(f"{name}\n{', '.join(near)}\n")
+        return "".join(lines)
+    d = np.asarray(directions, float)
+    d = d / np.linalg.norm(d, axis=1, keepdims=True).clip(min=1e-12)
+    angle = np.degrees(np.arccos(np.clip(d @ d.T, -1.0, 1.0)))
+    lines = []
+    for k, name in enumerate(names):
+        taken = []
+        for side in (-1, 1):
+            mine = []
+            for j in range(k + side, k + side * (config.time_window + 1), side):
+                if not 0 <= j < len(names) or len(mine) == config.each_side or angle[k, j] > config.time_max_deg:
+                    break
+                if angle[k, j] >= config.time_min_deg and all(angle[j, i] >= config.time_min_deg for i in mine):
+                    mine.append(j)
+            taken += mine
+        if len(taken) < 2:
+            lines.append(f"{name}\n__auto__, {config.sources}\n")
+        else:
+            lines.append(f"{name}\n{', '.join(names[j] for j in sorted(taken))}\n")
+    return "".join(lines)
+
+
+def _drop_incomplete_maps(stereo: Path, names: list[str]) -> None:
+    """Before resuming: COLMAP skips a view when its depth and normal map files exist, so a file cut short by
+    the interruption is removed with its partner and that view is computed again. COLMAP runs every view's
+    photometric pass before any geometric one, and a geometric map is built from its partners' photometric maps:
+    if any photometric map has to be (re)computed, every geometric map may rest on one that is gone, so all of
+    them are computed again (reviewed 2026-11-16)."""
+    def complete(name, kind):
+        depth_path, normal_path = (stereo / folder / f"{name}.{kind}.bin" for folder in ("depth_maps", "normal_maps"))
+        try:
+            read_colmap_array(depth_path)
+            read_colmap_array(normal_path)
+            return True
+        except (OSError, ToolError, ValueError):
+            depth_path.unlink(missing_ok=True)
+            normal_path.unlink(missing_ok=True)
+            return False
+
+    photometric_complete = all([complete(name, "photometric") for name in names])   # every view checked
+    for name in names:
+        if not photometric_complete:
+            for folder in ("depth_maps", "normal_maps"):
+                (stereo / folder / f"{name}.geometric.bin").unlink(missing_ok=True)
+        else:
+            complete(name, "geometric")
 
 
 def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: Path, *,
@@ -234,24 +356,39 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
     distance = [float((poses[v[0]][:3, :3] @ centre + poses[v[0]][:3, 3])[2]) for v in views]
     depth_min = max(0.02, min(distance) - config.range_margin * radius)
     depth_max = max(distance) + config.range_margin * radius
-    stamp = work / "inputs.sha256"
+    # From the object to each camera, for the choice of partners (the poses are in the sparse model that the
+    # fingerprint reads, so the list needs no stamp of its own).
+    directions = [-poses[v[0]][:3, :3].T @ poses[v[0]][:3, 3] - centre for v in views]
+    # ``inputs.sha256``: the depth maps are complete for these inputs. ``inputs.pending``: stereo for these
+    # inputs was started and its partner list written; a run stopped by a crash, a cancel or a restart
+    # continues there, because COLMAP's patch_match_stereo skips every view whose maps are already written
+    # (measured 2026-11-16: one missing view of 260 took 8 s instead of the whole 2 h pass).
+    stamp, pending = work / "inputs.sha256", work / "inputs.pending"
     commands = _commands(work, config, (round(depth_min, 6), round(depth_max, 6)))
     fingerprint = _fingerprint(work, segment, config, obs.revision, commands)
     reuse = stamp.is_file() and stamp.read_text() == fingerprint
-    if not reuse:
-        stamp.unlink(missing_ok=True)
     colmap, env, log = str(colmap_executable()), tool_env(), work / "colmap.log"
     dense = work / "dense"
     if not reuse:
-        shutil.rmtree(dense, ignore_errors=True)
+        stamp.unlink(missing_ok=True)
+        resume = (pending.is_file() and pending.read_text() == fingerprint
+                  and (dense / "stereo/patch-match.cfg").is_file())
+        if resume:
+            _drop_incomplete_maps(dense / "stereo", [name for _, name, _, _ in views])
+        else:
+            pending.unlink(missing_ok=True)
+            shutil.rmtree(dense, ignore_errors=True)
         for index, (fraction, text, args) in enumerate(commands):
+            if resume and index == 0:                        # crops, model and partner list are in place
+                continue
             if progress:
                 progress(fraction, text)
             run([colmap, *args], log, env=env, cancel=cancel)
             if index == 0:                                   # the undistorter wrote a default source list
-                (dense / "stereo/patch-match.cfg").write_text(
-                    "".join(f"{name}\n__auto__, {config.sources}\n" for _, name, _, _ in views))
+                (dense / "stereo/patch-match.cfg").write_text(partner_list([name for _, name, _, _ in views], config, directions))
+                pending.write_text(fingerprint)
         stamp.write_text(fingerprint)
+        pending.unlink(missing_ok=True)
     result = []
     for fid, name, K, mask in views:
         path = dense / "stereo/depth_maps" / f"{name}.geometric.bin"

@@ -44,6 +44,14 @@ class SfmConfig:
     init_min_tri_angle: float = 8.0
     min_model_fraction: float = 0.3   # a reconstruction must register at least this share of the frames
     seed: int = 1
+    # Which pairs of views are matched. "exhaustive": all of them (45,000 for 300 views, 7 to 33 minutes).
+    # "sequential": each view with the ``overlap`` views after it and with views 2, 4, 8 ... further on, plus
+    # loop closures found by image retrieval (COLMAP's vocabulary tree for these features); about 3,300
+    # pairs and one minute for the same 300 views. A solve from those pairs that registers less than
+    # ``recover_fraction`` of the views is not trusted to be the best possible: all pairs are matched after all.
+    pairs: str = "exhaustive"
+    overlap: int = 10
+    recover_fraction: float = 0.9
 
 
 @dataclass
@@ -132,12 +140,24 @@ def segment_mask(labels: np.ndarray, segment, erode: float) -> np.ndarray:
     return mask
 
 
+def scan_frames(frames: list) -> list:
+    """The frames of the scan itself. A recording starts before the tap: while the phone is still
+    being aimed, before focus and exposure are locked and during the countdown. Those frames show
+    another motion (the phone, not the object) at another focus; measured on a real capture they were
+    62 of 292 pose frames and lifted the phone's turn from 26 to 54 deg. Recordings without phases,
+    or with too few scan frames to work from, keep every frame."""
+    scan = [f for f in frames if getattr(f, "phase", None) == "scan"]
+    return scan if len(scan) >= 20 else frames
+
+
 def select_frames(obs: Observations, segment, config: SfmConfig) -> list[int]:
-    """Frames with the largest RGB available, evenly thinned to the budget. With several labels
-    a frame must be usable for each of them."""
+    """Frames of the scan phase with the largest RGB available, evenly thinned to the budget. With
+    several labels a frame must be usable for each of them."""
     labels = segment_labels(segment)
     allowed = [{f.id for f in obs.usable(value)} for value in labels[1:]]
-    usable = [f for f in obs.usable(labels[0]) if all(f.id in ids for ids in allowed)]
+    # The scan phase first, then the image size: a full-size image of the tap before the scan must not
+    # bring the pre-scan frames back when few full-size scan frames remain.
+    usable = scan_frames([f for f in obs.usable(labels[0]) if all(f.id in ids for ids in allowed)])
     working = [f for f in usable if f.rgb_working is not None]
     pool = working if len(working) >= 20 else usable
     ids = [f.id for f in pool]
@@ -196,6 +216,31 @@ def _read(text_dir: Path, K: np.ndarray, size) -> SfmResult:
     return SfmResult(tuple(size), np.asarray(K, float), poses, points, errors, observations)
 
 
+def vocabulary_tree() -> Path | None:
+    """COLMAP's vocabulary tree for ALIKED features, which finds the loop closures of sequential
+    matching. Like the feature and matcher networks it lies in COLMAP's cache after its first use;
+    a job never downloads it (``SCANFORGE_VOCAB_TREE`` names another file). None when it is absent."""
+    override = os.environ.get("SCANFORGE_VOCAB_TREE")
+    if override:
+        return Path(override) if Path(override).is_file() else None
+    cache = Path.home() / ".cache" / "colmap"
+    found = sorted(cache.glob("*vocab_tree_faiss_flickr100K_words64K_aliked_n16rot.bin")) if cache.is_dir() else []
+    return found[0] if found else None
+
+
+def _matcher(database: str, config: SfmConfig, *, exhaustive: bool = False) -> list[str]:
+    """The matching command. Sequential pairs without loop closures split a full turn into several
+    models (measured), so without the vocabulary tree all pairs are matched."""
+    common = ["--database_path", database, "--FeatureMatching.type", config.matcher,
+              "--default_random_seed", str(config.seed)]
+    tree = vocabulary_tree() if config.pairs == "sequential" and not exhaustive else None
+    if tree is None:
+        return ["exhaustive_matcher", *common]
+    return ["sequential_matcher", *common, "--SequentialMatching.overlap", str(config.overlap),
+            "--SequentialMatching.quadratic_overlap", "1", "--SequentialMatching.loop_detection", "1",
+            "--SequentialMatching.vocab_tree_path", str(tree)]
+
+
 def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[str]]]:
     """(progress, text, COLMAP arguments) of the pose solve, in order."""
     database, seed = str(work / "database.db"), str(config.seed)
@@ -207,9 +252,7 @@ def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[s
           "--ImageReader.single_camera", "1", "--ImageReader.camera_params", params,
           "--FeatureExtraction.type", config.feature, "--AlikedExtraction.max_num_features", str(config.max_features),
           "--AlikedExtraction.min_score", str(config.min_score), "--default_random_seed", seed]),
-        (0.2, "Matching views",
-         ["exhaustive_matcher", "--database_path", database, "--FeatureMatching.type", config.matcher,
-          "--default_random_seed", seed]),
+        (0.2, "Matching views", _matcher(database, config)),
         (0.7, "Solving camera poses",
          ["mapper", "--database_path", database, "--image_path", str(work / "images"),
           "--output_path", str(work / "sparse"), "--Mapper.ba_refine_focal_length", "0",
@@ -232,11 +275,152 @@ def _fingerprint(work: Path, kept, size, K, segment, config: SfmConfig, revision
     digest = hashlib.sha256(repr((revision, segment, asdict(config), list(kept), tuple(size),
                                   np.asarray(K, float).round(9).tolist())).encode())
     digest.update(repr((tool_identity(), command_identity(work, commands))).encode())
+    if any("--SequentialMatching.vocab_tree_path" in args for _, _, args in commands):
+        tree = vocabulary_tree()                         # a replaced tree finds other loops: not the same solve
+        stat = tree.stat() if tree is not None else None
+        digest.update(repr(None if stat is None else (stat.st_size, stat.st_mtime_ns)).encode())
     for folder in ("images", "masks"):
         for path in sorted((work / folder).iterdir()):
             digest.update(path.name.encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def database_summary(database: Path, min_matches: int = 15) -> dict | None:
+    """What a pose solve had to work with, read from COLMAP's database: features per image, verified
+    pairs, and how the images hang together at the mapper's threshold. This is what tells "the segment
+    shows no detail" (hardly any features) from "the views do not overlap" (features, no pairs) from
+    "the mapper could not start" (one large component, small model). None if the file cannot be read."""
+    import sqlite3
+
+    try:
+        con = sqlite3.connect(f"file:{Path(database).as_posix()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        images = [row[0] for row in con.execute("select image_id from images order by name")]
+        features = dict(con.execute("select image_id, rows from keypoints"))
+        pairs = con.execute("select pair_id, rows from two_view_geometries").fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+    if not images:
+        return {"images": 0}
+    index = {image: k for k, image in enumerate(images)}
+    counts = np.array([features.get(image, 0) for image in images], float)
+    parent = list(range(len(images)))
+
+    def root(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    connected, neighbours = 0, {}
+    for pair, inliers in pairs:
+        a, b = index.get(pair // 2147483647), index.get(pair % 2147483647)
+        if a is None or b is None:
+            continue
+        if abs(a - b) == 1:
+            neighbours[min(a, b)] = int(inliers)
+        if inliers >= min_matches:
+            connected += 1
+            parent[root(a)] = root(b)
+    sizes = sorted(np.bincount([root(k) for k in range(len(images))]).tolist(), reverse=True)
+    sizes = [s for s in sizes if s]
+    adjacent = np.array([neighbours.get(k, 0) for k in range(len(images) - 1)], float)
+    return {
+        "images": len(images),
+        "features_per_image": {"min": int(counts.min()), "p10": float(np.percentile(counts, 10)),
+                               "median": float(np.median(counts)), "p90": float(np.percentile(counts, 90)),
+                               "max": int(counts.max())},
+        "images_without_features": int((counts == 0).sum()),
+        "images_under_50_features": int((counts < 50).sum()),
+        "pairs_matched": len(pairs),
+        "pairs_connected": connected,                       # verified inliers >= the mapper's minimum
+        "consecutive_inliers_median": float(np.median(adjacent)) if len(adjacent) else None,
+        "consecutive_pairs_connected": int((adjacent >= min_matches).sum()),
+        "components": {"count": len(sizes), "largest": sizes[:5], "single_images": int(sum(s == 1 for s in sizes))},
+    }
+
+
+def explain_refusal(summary: dict | None) -> str:
+    """One sentence on why too few views connected, from the database summary ('' if it does not say)."""
+    if not summary or not summary.get("images"):
+        return ""
+    features = summary["features_per_image"]["median"]
+    if features < 50:
+        return (f" The chosen segment shows almost no surface detail (a median of {features:.0f} image features per "
+                "view): it is either a plain surface or not the object that was meant")
+    share = summary["consecutive_pairs_connected"] / max(1, summary["images"] - 1)
+    if share < 0.5:
+        return (f" Only {100 * share:.0f} % of consecutive views share enough detail: the object turned too fast "
+                "between views, or was blurred or hidden")
+    return ""
+
+
+def continue_solve(work: Path, first: SfmResult, keep, *, config: SfmConfig | None = None, cancel=None,
+                   progress=None) -> SfmResult | None:
+    """A second pass of the pose solve in ``work``: the model of the views in ``keep`` (those the
+    outline consensus trusts) stays as it is, every other view is taken out of it, and the mapper
+    continues from there, registering the removed views again against the clean model. No feature
+    is detected or matched again, so it costs under a minute.
+
+    Why: the incremental mapper can attach a whole run of views wrongly (measured on the printed
+    fixture: the 98 views after the third regrip, 125 deg and 51 mm off, all with normal
+    reprojection error), and their wrong points then keep them there. Against the trusted model
+    alone the same views register at 0.9 deg and 4 mm. They are not as good as the trusted views
+    (0.3 deg, 1.5 mm), which is why the caller lets the outline consensus judge them again.
+
+    None when ``work`` does not hold the first pass's database and model (a solve read from a
+    cache made elsewhere), or when nothing was removed."""
+    config = config or SfmConfig()
+    work = Path(work)
+    database, sparse, images = work / "database.db", work / "sparse", work / "images"
+    folders = [p for p in sparse.iterdir() if (p / "images.bin").is_file()] if sparse.is_dir() else []
+    remove = sorted(set(first.poses) - set(keep))
+    if not database.is_file() or not folders or not remove or not images.is_dir():
+        return None
+    # The model the first pass returned: the one with the most views, the first of them by name, as run_sfm chose.
+    listed = first.stats.get("models") or []
+    chosen = max(listed, key=lambda m: m["frames"])["model"] if listed else None
+    source = next((p for p in sorted(folders) if p.name == chosen), None)
+    if source is None:
+        return None
+    names = {int(p.stem.split("_")[1]): p.name for p in images.iterdir()}
+    again = work / "again"
+    shutil.rmtree(again, ignore_errors=True)
+    for folder in ("kept", "model", "text"):
+        (again / folder).mkdir(parents=True)
+    (again / "remove.txt").write_text("\n".join(names[i] for i in remove) + "\n", encoding="utf-8")
+    colmap, env, log = str(colmap_executable()), tool_env(), work / "colmap.log"
+    if progress:
+        progress(0.2, "Registering the views that did not fit again")
+    run([colmap, "image_deleter", "--input_path", str(source), "--output_path", str(again / "kept"),
+         "--image_names_path", str(again / "remove.txt")], log, env=env, cancel=cancel)
+    run([colmap, "mapper", "--database_path", str(database), "--image_path", str(images),
+         "--input_path", str(again / "kept"), "--output_path", str(again / "model"),
+         "--Mapper.ba_refine_focal_length", "0", "--Mapper.ba_refine_principal_point", "0",
+         "--Mapper.ba_refine_extra_params", "0", "--Mapper.min_num_matches", str(config.min_num_matches),
+         "--Mapper.fix_existing_frames", "1", "--default_random_seed", str(config.seed)], log, env=env, cancel=cancel)
+    run([colmap, "model_converter", "--input_path", str(again / "model"), "--output_path", str(again / "text"),
+         "--output_type", "TXT"], log, env=env, cancel=cancel)
+    result = _read(again / "text", first.K, first.size)
+    if not set(keep) <= set(result.poses):                 # not a continuation of the trusted model: nothing to offer
+        return None
+    back = sorted(set(remove) & set(result.poses))
+    result.stats = {**first.stats, "frames_registered": len(result.poses),
+                    "unregistered": sorted(set(names) - set(result.poses)), "points": int(len(result.points)),
+                    "mean_reprojection_px": float(result.point_error_px.mean()) if len(result.points) else None,
+                    "observations_per_frame": float(np.mean([len(v[1]) for v in result.observations.values()])),
+                    "models": [{"model": "again", "frames": len(result.poses), "points": int(len(result.points))}],
+                    "second_pass": {"kept": len(set(keep) & set(result.poses)), "removed": len(remove),
+                                    "registered_again": len(back), "first_pass_models": listed}}
+    result.save(again / "sfm.npz")                         # beside the first pass's sfm.npz, which stays what it was
+    if progress:
+        progress(1.0, "Views registered again")
+    return result
 
 
 def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None = None, frame_ids=None,
@@ -269,28 +453,63 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
     shutil.rmtree(work / "sparse", ignore_errors=True)
     (work / "sparse").mkdir()
 
+    def colmap_run(args):
+        """One COLMAP step. The mapper of COLMAP 4 exits with an error when it builds no model at all
+        ("Failed to create any sparse model"; measured 2026-11-14 on suite case feature_covered, where it
+        stopped the run); that is a result here, no model, and the refusal below says why."""
+        try:
+            run([colmap, *args], log, env=env, cancel=cancel)
+        except ToolError as exc:
+            if args[0] != "mapper" or "Failed to create any sparse model" not in str(exc):
+                raise
+
+    def models_solved():
+        """(the largest model | None, a record of all of them) of the mapper run just made."""
+        best, models = None, []
+        shutil.rmtree(work / "text", ignore_errors=True)
+        for folder in sorted(p for p in (work / "sparse").iterdir() if p.is_dir()):
+            text = work / "text" / folder.name
+            text.mkdir(parents=True)
+            run([colmap, "model_converter", "--input_path", str(folder), "--output_path", str(text),
+                 "--output_type", "TXT"], log, env=env, cancel=cancel)
+            result = _read(text, K, size)
+            models.append({"model": folder.name, "frames": len(result.poses), "points": int(len(result.points))})
+            if best is None or len(result.poses) > len(best.poses):
+                best = result
+        return best, models
+
     for fraction, text, args in commands:
         if progress:
             progress(fraction, text)
-        run([colmap, *args], log, env=env, cancel=cancel)
-    best, models = None, []
-    for folder in sorted(p for p in (work / "sparse").iterdir() if p.is_dir()):
-        text = work / "text" / folder.name
-        shutil.rmtree(text, ignore_errors=True)
-        text.mkdir(parents=True)
-        run([colmap, "model_converter", "--input_path", str(folder), "--output_path", str(text),
-             "--output_type", "TXT"], log, env=env, cancel=cancel)
-        result = _read(text, K, size)
-        models.append({"model": folder.name, "frames": len(result.poses), "points": int(len(result.points))})
-        if best is None or len(result.poses) > len(best.poses):
-            best = result
+        colmap_run(args)
+    best, models = models_solved()
+    matched = "exhaustive" if commands[1][2][0] == "exhaustive_matcher" else "sequential"
+    if matched == "sequential" and (best is None or len(best.poses) < config.recover_fraction * len(kept)):
+        # Fewer pairs were not enough here (or the capture is a hard one): the pairs already matched stay
+        # in the database, the rest are added, and the views are mapped again from all of them.
+        first = models
+        if progress:
+            progress(0.75, "Matching all views")
+        run([colmap, *_matcher(str(work / "database.db"), config, exhaustive=True)], log, env=env, cancel=cancel)
+        shutil.rmtree(work / "sparse", ignore_errors=True)
+        (work / "sparse").mkdir()
+        if progress:
+            progress(0.9, "Solving camera poses again")
+        colmap_run(commands[2][2])
+        best, models = models_solved()
+        matched = {"first": "sequential", "then": "exhaustive", "models_from_sequential_pairs": first}
     if best is None or len(best.poses) < max(3, config.min_model_fraction * len(kept)):
+        summary = database_summary(work / "database.db", config.min_num_matches)
+        (work / "diagnosis.json").write_text(json.dumps(
+            {"segment": segment, "frames_used": len(kept), "models": models, "database": summary}, indent=1),
+            encoding="utf-8")
         raise NotReconstructable("The camera poses could not be solved: too few views of the chosen segment "
-                                 f"connect ({0 if best is None else len(best.poses)} of {len(kept)})")
+                                 f"connect ({0 if best is None else len(best.poses)} of {len(kept)})"
+                                 f"{explain_refusal(summary)}")
     best.stats = {
         "config": asdict(config), "segment": segment, "frames_selected": len(ids), "frames_used": len(kept),
         "frames_registered": len(best.poses), "unregistered": sorted(set(kept) - set(best.poses)),
-        "points": int(len(best.points)), "models": models,
+        "points": int(len(best.points)), "models": models, "pairs": matched,
         "mean_reprojection_px": float(best.point_error_px.mean()) if len(best.points) else None,
         "observations_per_frame": float(np.mean([len(v[1]) for v in best.observations.values()])),
     }

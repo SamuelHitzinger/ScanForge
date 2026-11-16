@@ -69,10 +69,11 @@ def test_crop_cameras_and_sparse_tracks_agree_with_projection(tmp_path, sfm_size
         expected_K = resize_transform((41, 31), (camera.width, camera.height)) @ crop_translation @ obs.K
         np.testing.assert_allclose(Kcrop, expected_K, atol=1e-12)
         expected_xy = projected(expected_K, sfm.poses[fid], sfm.points)
-        # The exported model uses corner coordinates; the returned K uses centres.
-        np.testing.assert_allclose(image.xys, expected_xy + 0.5, atol=1e-12)
+        # The exported model uses corner coordinates; the returned K uses centres. The text model is written
+        # to 7 significant digits (mvs._num), so it agrees to 1e-4 px, not exactly.
+        np.testing.assert_allclose(image.xys, expected_xy + 0.5, atol=1e-4)
         actual_projection, _ = model.project(image, sfm.points)
-        np.testing.assert_allclose(actual_projection, image.xys, atol=1e-12)
+        np.testing.assert_allclose(actual_projection, image.xys, atol=1e-4)
         np.testing.assert_array_equal(image.point3D_ids, [1, 2, 3])
         if max_side == 100:
             assert mask.shape == (31, 41)
@@ -144,6 +145,22 @@ def test_prepare_fingerprint_is_stable_and_changes_with_stereo_inputs(tmp_path, 
 
     original = fingerprint()
     assert fingerprint() == original
+    # Solving the same poses again differs by floating-point noise; that must not cost a stereo rerun.
+    clean_poses, clean_points = {k: v.copy() for k, v in sfm.poses.items()}, sfm.points.copy()
+    from scipy.spatial.transform import Rotation
+    tiny = Rotation.from_rotvec([5e-12, -4e-12, 3e-12]).as_matrix()
+    for T in sfm.poses.values():
+        T[:3, :3] = tiny @ T[:3, :3]
+        T[:3, 3] *= 1 + 5e-12
+    sfm.points[:] = sfm.points * (1 + 5e-12)
+    sfm.observations[2][0][:] = sfm.observations[2][0] * (1 + 5e-12)
+    assert fingerprint() == original
+    # A value on a rounding boundary flips its 7th digit under that noise; the file already written is kept.
+    assert M._num(0.1234567499999) != M._num(0.1234567499999 * (1 + 5e-12))
+    assert M._same_numbers("1 0.1234567 x\n", "1 0.1234568 x\n")
+    assert not M._same_numbers("1 0.1234567 x\n", "1 0.1234667 x\n") and not M._same_numbers("1 a\n", "1 b\n")
+    sfm.poses.update(clean_poses)
+    sfm.points[:] = clean_points
     # A subpixel observation change must invalidate the text model even when
     # the image pixels, masks, selected frames and poses are unchanged.
     sfm.observations[2][0][0, 1] += 0.125
@@ -153,3 +170,90 @@ def test_prepare_fingerprint_is_stable_and_changes_with_stereo_inputs(tmp_path, 
     # Cropped image content is also part of COLMAP's actual inputs.
     obs.rgb[10:20, 15:25] = 240
     assert fingerprint() != changed
+
+
+def test_interrupted_stereo_continues_where_it_stopped(tmp_path, monkeypatch):
+    """A crash, cancel or restart part way through patch_match_stereo keeps the finished views: the next run
+    with the same inputs skips the undistorter, removes a map the interruption cut short and lets COLMAP
+    (which skips views whose maps exist) do only the rest. COLMAP finishes every photometric map before any
+    geometric one, and a geometric map reads its partners' photometric maps: if a photometric map must be made
+    again, every geometric map is made again too. Other inputs start from scratch."""
+    names = [f"f_{fid:06d}.png" for fid in range(5)]
+    poses = {fid: np.eye(4) for fid in range(5)}
+    for fid, T in poses.items():
+        T[:3, 3] = [0.01 * fid, 0, 0.3]
+    points = np.random.default_rng(0).normal(0, 0.02, (50, 3))
+    sfm = SfmResult((40, 30), np.eye(3), poses, points, np.zeros(3), {})
+    obs = OddSizedObservations()
+    content = {"pixels": b"crop"}
+
+    def prepare(obs, sfm, poses, segment, work, config):
+        for folder in ("images", "sparse"):
+            (work / folder).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (work / "images" / name).write_bytes(content["pixels"])
+        (work / "sparse" / "images.txt").write_text("model")
+        return [(fid, name, np.eye(3), np.ones((3, 4), bool)) for fid, name in enumerate(names)]
+
+    stereo = tmp_path / "dense" / "stereo"
+    path = lambda folder, name, kind: stereo / folder / f"{name}.{kind}.bin"
+
+    def write_map(p):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"4&3&1&" + np.full((3, 4), 0.3, np.float32).tobytes(order="F"))
+
+    calls, crash = [], {"at": None}
+
+    def run(command, log, **kwargs):
+        calls.append(command[1])
+        if command[1] == "image_undistorter":
+            (stereo / "depth_maps").mkdir(parents=True, exist_ok=True)
+            (stereo / "patch-match.cfg").write_text("default")
+            return
+        for kind in ("photometric", "geometric"):            # all photometric maps first, as COLMAP does
+            for name in names:
+                depth, normal = path("depth_maps", name, kind), path("normal_maps", name, kind)
+                if depth.is_file() and normal.is_file():
+                    continue
+                if crash["at"] == (kind, name):
+                    write_map(depth)
+                    depth.write_bytes(depth.read_bytes()[:20])   # cut short, and no normal map yet
+                    raise M.ToolError("colmap.exe failed (exit 3221226505)")
+                write_map(depth)
+                write_map(normal)
+                calls.append(f"{kind[0]}:{name}")
+
+    monkeypatch.setattr(M, "prepare", prepare)
+    monkeypatch.setattr(M, "run", run)
+    monkeypatch.setattr(M, "tool_identity", lambda: ("fixed-colmap", 1, 2))
+    monkeypatch.setattr(M, "colmap_executable", lambda: "colmap.exe")
+    geometric = [f"g:{n}" for n in names]
+
+    # Interrupted in the geometric pass: the finished geometric maps are kept.
+    crash["at"] = ("geometric", names[2])
+    with pytest.raises(M.ToolError):
+        M.run_mvs(obs, sfm, poses, 1, tmp_path)
+    assert (tmp_path / "inputs.pending").is_file() and not (tmp_path / "inputs.sha256").exists()
+    assert calls == ["image_undistorter", "patch_match_stereo", *[f"p:{n}" for n in names], *geometric[:2]]
+    calls.clear(); crash["at"] = None
+    views = M.run_mvs(obs, sfm, poses, 1, tmp_path)
+    assert calls == ["patch_match_stereo", *geometric[2:]]                 # the cut-short view is redone
+    assert len(views) == 5 and all(np.allclose(v.depth, 0.3) for v in views)
+    assert (tmp_path / "inputs.sha256").is_file() and not (tmp_path / "inputs.pending").exists()
+    calls.clear()
+    assert len(M.run_mvs(obs, sfm, poses, 1, tmp_path)) == 5 and calls == []  # complete: reused
+
+    # A photometric map damaged after geometric maps were built on it (a run stopped and a file cut short):
+    # every geometric map is made again.
+    fingerprint = (tmp_path / "inputs.sha256").read_text()
+    (tmp_path / "inputs.sha256").unlink()
+    (tmp_path / "inputs.pending").write_text(fingerprint)
+    path("depth_maps", names[4], "photometric").write_bytes(b"4&3&1&")
+    calls.clear()
+    M.run_mvs(obs, sfm, poses, 1, tmp_path)
+    assert calls == ["patch_match_stereo", f"p:{names[4]}", *geometric]
+
+    calls.clear()
+    content["pixels"] = b"other crop"                       # other inputs: everything again
+    M.run_mvs(obs, sfm, poses, 1, tmp_path)
+    assert calls == ["image_undistorter", "patch_match_stereo", *[f"p:{n}" for n in names], *geometric]

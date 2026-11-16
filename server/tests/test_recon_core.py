@@ -4,6 +4,7 @@ A bumpy ellipsoid is rendered from known poses; masks, depth and "features" come
 renderer, so every expected value is known exactly.
 """
 
+import cv2
 import numpy as np
 import pytest
 import trimesh
@@ -213,6 +214,22 @@ def test_metric_scale_from_noisy_depth(scene):
     assert biased["metres_per_unit"] > metric["metres_per_unit"] * 1.005
 
 
+def test_a_solve_whose_frames_disagree_on_the_scale_is_refused(scene):
+    """Points that sit at the cameras in half of the views (a broken solve) make each such view's scale
+    millions of times larger: that is no unit, and no model may be carved from it."""
+    NotReconstructable = S.NotReconstructable                # the class scale raises (other tests reload modules)
+
+    sfm, _ = sparse_result(scene)
+    broken = dict(sfm.poses)
+    for i in list(broken)[::2]:                              # every other view: a million times farther off
+        T = broken[i].copy()
+        T[:3, 3] *= 1e6
+        broken[i] = T
+    sfm.poses = broken
+    with pytest.raises(NotReconstructable, match="disagree on the size"):
+        S.metric_scale(FakeObs(scene), sfm)
+
+
 def test_sample_depth_refuses_edges_and_holes():
     depth = np.full((10, 10), 0.3, np.float32)
     depth[:, 5:] = 0.5
@@ -407,6 +424,35 @@ def test_pipeline_end_to_end_on_the_analytic_scene(scene, tmp_path, monkeypatch,
     assert np.median(colours[:, 0]) > 150 and np.median(colours[:, 2]) < 90   # the orange survived as RGB
 
 
+def test_the_models_outline_shape_can_have_a_tighter_vote_than_the_consensus(scene, tmp_path, monkeypatch):
+    """``tight_outline`` carves the shape that becomes the model without the consensus's margin: the same views
+    are trusted, and the model stands less far outside the object."""
+    from scanforge_server.handheld.recon import evaluate, pipeline
+
+    vertices, faces, poses, _, _ = scene
+    sfm, _ = sparse_result(scene)
+
+    def fake_sfm(obs, segment, work, **kwargs):
+        sfm.stats = {"frames_used": len(poses), "frames_registered": len(poses)}
+        return sfm
+
+    monkeypatch.setattr(pipeline.F, "run_sfm", fake_sfm)
+    results = {}
+    for tight in (False, True):
+        config = pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0], use_stereo=False, tight_outline=tight,
+                                      affinegs=pipeline.affinegs.AffineGSConfig(enabled=False))
+        out = tmp_path / f"tight_{tight}"
+        report = pipeline.reconstruct(SceneObs(scene), out, config)
+        mv, mf, _, _, _, _ = evaluate.load_result(out)
+        results[tight] = (report, gt_eval.compare(mv, mf, vertices, faces, samples=20000), trimesh.Trimesh(mv, mf).volume)
+    (loose, loose_truth, loose_volume), (tight, tight_truth, tight_volume) = results[False], results[True]
+    assert tight["consensus"]["trusted"] == loose["consensus"]["trusted"] == len(poses)
+    assert tight["consensus"]["trusted_iou"] == loose["consensus"]["trusted_iou"]      # the consensus kept its own vote
+    assert tight_volume < 0.97 * loose_volume
+    assert tight_truth["accuracy"]["median_mm"] < 0.8 * loose_truth["accuracy"]["median_mm"]
+    assert tight_truth["completeness"]["p90_mm"] < 2.5                                 # and nothing of the object is lost
+
+
 def test_truncated_stereo_depth_file_is_an_error_not_a_hang(tmp_path):
     # The error class that read_colmap_array itself raises (other test files reload the package,
     # and a freshly imported class would be a different one).
@@ -503,3 +549,148 @@ def test_sensor_check_scales_with_distance_and_says_when_it_cannot_be_made(scene
     report = pipeline.reconstruct(SceneObs(scene), tmp_path / "blind", config)
     assert report["sensor_check"]["median_abs_mm"] is None
     assert any("could not be compared" in w for w in report["warnings"])
+
+
+def test_sequential_pairs_need_the_vocabulary_tree_and_fall_back_to_all_pairs(tmp_path, monkeypatch):
+    """Sequential pairs without loop closures split a full turn into several models, so they are
+    only asked for when the retrieval tree that finds the loops is at hand; a job never downloads it."""
+    from scanforge_server.handheld.recon import sfm as F
+
+    tree = tmp_path / "tree.bin"
+    monkeypatch.setenv("SCANFORGE_VOCAB_TREE", str(tree))
+    assert F.vocabulary_tree() is None
+    assert F._matcher("db", F.SfmConfig(pairs="sequential"))[0] == "exhaustive_matcher"
+    tree.write_bytes(b"tree")
+    command = F._matcher("db", F.SfmConfig(pairs="sequential", overlap=7))
+    assert command[0] == "sequential_matcher" and command[command.index("--SequentialMatching.overlap") + 1] == "7"
+    assert command[command.index("--SequentialMatching.loop_detection") + 1] == "1"
+    assert command[command.index("--SequentialMatching.vocab_tree_path") + 1] == str(tree)
+    # The default, and the recovery after too small a model, match every pair.
+    assert F._matcher("db", F.SfmConfig())[0] == "exhaustive_matcher"
+    assert F._matcher("db", F.SfmConfig(pairs="sequential"), exhaustive=True)[0] == "exhaustive_matcher"
+    assert F._commands(tmp_path, np.eye(3), F.SfmConfig(pairs="sequential"))[1][2][0] == "sequential_matcher"
+
+
+def test_uncertain_band_is_turned_back_into_the_outline_for_carving():
+    """In a view without a tracked hand the segmenter marks a band inside and outside the outline as
+    uncertain, and uncertain pixels abstain: the outline shape then stands a band's width outside the
+    object. For carving the band is read by its own geometry: deeper than its width from the nearest
+    definite background was object. A part thinner than the band comes back too."""
+    from scanforge_server.handheld import labels as L
+    from scanforge_server.handheld.recon.pipeline import carving_labels
+
+    true = np.zeros((80, 120), np.uint8)
+    true[20:60, 20:60] = 1                                          # a body
+    true[37:43, 60:100] = 1                                         # with an arm 6 px wide: thinner than the band
+    banded = L.widen_uncertain(true, 8.0)
+    assert not (banded[37:43, 70:100] == 1).any()                   # the band swallowed the arm whole
+    assert (banded == 1).sum() < 0.5 * (true == 1).sum()
+    back = carving_labels(banded, 1, 8.0)
+    assert not (back == 3).any()
+    agreement = ((back == 1) & (true == 1)).sum() / ((back == 1) | (true == 1)).sum()
+    assert agreement > 0.95
+    assert (back[38:42, 62:96] == 1).all()                          # the arm is there, to its end
+    assert not (back[:, 104:] == 1).any() and not (back[:30, 70:] == 1).any()
+    # Splitting the band by the nearer side would have cut the arm off: its far end is nearer to the
+    # background than to what is left of the body.
+    nearer = cv2.distanceTransform((banded != 1).astype(np.uint8), cv2.DIST_L2, 5)         <= cv2.distanceTransform(((banded == 1) | (banded == 3)).astype(np.uint8), cv2.DIST_L2, 5)
+    assert not nearer[40, 95]
+    # A view with a tracked hand has no such band: uncertain means the hand may hide the object, and the
+    # map is left exactly as it is.
+    held = banded.copy()
+    held[25:35, 62:80] = 2
+    assert carving_labels(held, 1, 8.0) is held
+    # Nothing to turn back, no object, or nothing but object and band: returned as it is.
+    assert carving_labels(true, 1, 8.0) is true
+    empty = np.full((60, 100), 3, np.uint8)
+    assert carving_labels(empty, 1, 8.0) is empty
+    # An uncertain region of another origin inside the object counts as the object (no carving, as before).
+    inner = banded.copy()
+    inner[35:45, 35:45] = 3
+    assert (carving_labels(inner, 1, 8.0)[35:45, 35:45] == 1).all()
+
+
+def test_stereo_partners_are_colmaps_choice_or_the_neighbours_in_time():
+    from scanforge_server.handheld.recon import mvs
+
+    names = [f"f_{i:06d}.png" for i in range(6)]
+    auto = mvs.partner_list(names, mvs.MvsConfig()).splitlines()
+    assert auto[0] == names[0] and auto[1] == "__auto__, 12" and len(auto) == 12
+    timed = mvs.partner_list(names, mvs.MvsConfig(partners="time", each_side=2)).splitlines()
+    assert timed[0::2] == names
+    assert timed[1] == f"{names[1]}, {names[2]}"                      # the first view has neighbours on one side only
+    assert timed[5] == f"{names[0]}, {names[1]}, {names[3]}, {names[4]}"
+    assert timed[11] == f"{names[3]}, {names[4]}"
+    with pytest.raises(ValueError):
+        mvs.partner_list(names, mvs.MvsConfig(partners="nearest"))
+
+
+def test_partners_in_time_see_the_object_from_another_direction():
+    """Neighbours in time that look from (nearly) the same direction give stereo no baseline. Walking away in
+    time, only views at least time_min_deg from the view and from each other are taken; a view without two
+    such partners gets COLMAP's choice; a steadily turned object keeps its plain neighbours."""
+    from scanforge_server.handheld.recon import mvs
+
+    def ring(degrees):
+        a = np.radians(np.asarray(degrees, float))
+        return np.stack([np.cos(a), np.sin(a), np.zeros_like(a)], axis=1)
+
+    config = mvs.MvsConfig(partners="time", each_side=3)
+    names = [f"f_{i:06d}.png" for i in range(40)]
+    steady = mvs.partner_list(names, config, ring(np.arange(40) * 8.0)).splitlines()   # 8 deg per frame
+    assert steady == mvs.partner_list(names, config).splitlines()
+
+    # The object rests for 30 frames (0.3 deg per frame), then turns 10 deg per frame.
+    resting = np.r_[np.arange(30) * 0.3, 9.0 + np.arange(1, 11) * 10.0]
+    lines = mvs.partner_list(names, config, ring(resting)).splitlines()
+    partners = {lines[2 * k]: lines[2 * k + 1] for k in range(len(names))}
+    first = partners[names[0]].split(", ")
+    assert names[1] not in first and len(first) == 3                                   # not the frame next to it
+    angles = sorted(resting[names.index(n)] for n in first)
+    assert angles[0] >= 3.0 and min(np.diff(angles)) >= 3.0                            # spread, not bunched
+    assert partners[names[15]].count(",") >= 1                                          # partners on both sides
+    rest_only = mvs.partner_list(names[:30], mvs.MvsConfig(partners="time", each_side=3, time_window=5),
+                                 ring(resting[:30])).splitlines()
+    assert rest_only[1] == "__auto__, 12"                                               # nothing within reach: COLMAP
+
+
+def test_stereo_may_carve_a_hidden_dent_but_not_the_outline():
+    """volume.keep_outline: a dent in the top face keeps its rim in every view and stays carved; a carve that
+    lowers the whole top takes the object out of the side views' outlines and is put back."""
+    voxel, n = 0.001, 40
+    lo = np.full(3, -n / 2 * voxel)
+    occupied = np.zeros((n, n, n), bool)
+    occupied[10:30, 10:30, 10:30] = True
+    hull_sdf = V.hull_field(occupied, voxel, 0.003)
+    points = np.argwhere(occupied) * voxel + lo
+    K = np.array([[600.0, 0, 160], [0, 600.0, 120], [0, 0, 1]])
+    views = []
+    eyes = [(0.3 * np.cos(a), 0.3 * np.sin(a), 0.0) for a in np.linspace(0, 2 * np.pi, 8, endpoint=False)]
+    for k, eye in enumerate(eyes + [(0.05, 0.0, 0.3)]):
+        T = look_at(np.array(eye), np.zeros(3))
+        cover = V._splat(points @ T[:3, :3].T + T[:3, 3], K, (240, 320))
+        views.append(H.HullView(k, K, T, np.where(cover, 1, 0).astype(np.uint8)))
+
+    dent = hull_sdf.copy()
+    dent[16:24, 16:24, 26:30] = 0.5                     # hidden by its rim from every view
+    kept, stats = V.keep_outline(dent, hull_sdf, lo, voxel, views)
+    assert (kept[16:24, 16:24, 26:30] >= 0).all() and stats["restored_share"] == 0
+
+    lowered = hull_sdf.copy()
+    lowered[10:30, 10:30, 26:30] = 0.5                  # the whole top 4 mm gone: side outlines lose a strip
+    kept, stats = V.keep_outline(lowered, hull_sdf, lo, voxel, views)
+    assert stats["outline_pixels_lost_before"] > 0
+    assert (kept[10:30, 10:30, 26:30] < 0).mean() > 0.95
+
+
+def test_stereo_keeps_the_outline_only_for_an_object_posed_from_itself():
+    """Judged by eye on the real ducks (2026-11-16): the restore made the duck turned in the hand the best model,
+    but left a standing duck rough and pitted, where the user preferred the clean outline shape."""
+    from scanforge_server.handheld.recon import pipeline
+
+    config = pipeline.ReconConfig()
+    assert config.tight_outline and config.stereo_keep_outline
+    assert pipeline.keeps_outline(config, {"used": "object"})
+    assert not pipeline.keeps_outline(config, {"used": "scene"})
+    assert not pipeline.keeps_outline(config, {"used": "board"})
+    assert not pipeline.keeps_outline(pipeline.ReconConfig(stereo_keep_outline=False), {"used": "object"})

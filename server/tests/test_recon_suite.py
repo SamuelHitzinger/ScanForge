@@ -527,3 +527,32 @@ def test_a_record_that_does_not_match_the_case_or_its_log_fails(tmp_path, damage
         paths["run"].write_text(json.dumps(record), encoding="utf-8")
     result = suite_tool.check_case(case, paths, no_compare)
     assert result["status"] == suite_tool.FAIL and message in result["outcome"]
+
+
+def test_generality_classes_judge_absolutely_and_do_not_pass_an_incomplete_or_locally_wrong_model():
+    """The generality runner's outcome classes: medians alone must not carry a model that misses much
+    of the object or is far off in places, and neither refusing everything nor delivering everything
+    passes."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "recon" / "run_generality.py"
+    spec = importlib.util.spec_from_file_location("recon_run_generality", path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+
+    def truth(add=0.8, accuracy=0.5, p90=2.0, completeness=0.7, scale=0.004):
+        return {"pose": {"add_mm": {"median": add}}, "scale_error": scale,
+                "surface": {"accuracy": {"median_mm": accuracy, "p90_mm": p90}, "completeness": {"median_mm": completeness}}}
+
+    assert tool.classify(truth(), None, False, "model")[0] == "good"
+    assert tool.classify(truth(completeness=4.0), None, False, "model")[0] == "degraded"          # right, but much is missing
+    assert tool.classify(truth(completeness=12.0), None, False, "model")[0] == "WRONG MODEL"
+    assert tool.classify(truth(p90=9.0), None, False, "model")[0] == "degraded"                   # a local defect
+    assert tool.classify(truth(p90=30.0), None, False, "model")[0] == "WRONG MODEL"
+    assert tool.classify(truth(add=9.0), None, False, "open")[0] == "WRONG MODEL"
+    assert tool.classify(truth(scale=-0.09), None, False, "model")[0] == "WRONG MODEL"
+    assert tool.classify(None, "too few views connect", False, "refusal")[0] == "correct refusal"
+    assert tool.classify(None, "too few views connect", False, "model")[0] == "INCORRECT REFUSAL"
+    assert tool.classify(None, None, True, "model")[0] == "CRASH"
+    # What passes: a model case needs a good model, a refusal case a refusal; an open case anything
+    # but a wrong model or a crash.
+    assert "INCORRECT REFUSAL" not in tool.ALLOWED["model"] and "good" not in tool.ALLOWED["refusal"]
+    assert not {"WRONG MODEL", "CRASH"} & set().union(*tool.ALLOWED.values())

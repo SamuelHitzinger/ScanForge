@@ -158,6 +158,55 @@ def agreement(poses: dict, rotations: dict, *, min_pairs: int = 10) -> dict | No
             "note": "camera rotations of the pose solve against the phone's gyro attitude; independent of the images"}
 
 
+def motion_windows(poses: dict, rotations: dict, times: dict, *, window_s: float = 3.0, turn_rate: float = 5.0,
+                   phone_rate: float = 2.0, max_gap_s: float = 1.0) -> dict | None:
+    """How the solved segment turned in the room over time, in windows of ``window_s`` seconds.
+
+    ``R_i = rotations[i] @ poses[i][:3, :3]`` is the segment's orientation in the gyro's reference
+    frame; between two posed frames it changes by the segment's own rotation in the room (or by an
+    error of the solve; the two cannot be told apart from this alone). Rates are in degrees per
+    second over the real time between the frames, so they do not depend on how densely the
+    recording was sampled; pairs more than ``max_gap_s`` apart are not compared. Each window is
+
+    ``turning``  the segment's orientation changes at ``turn_rate`` deg/s or more: it is turned in
+                 the room (in a hand), or the solve is wrong there;
+    ``still``    it keeps its orientation while the phone itself turns at ``phone_rate`` deg/s or
+                 more: solve and gyro agree about a rotation that was really there;
+    ``quiet``    neither turns: agreement that says nothing.
+
+    Measured on a real capture (a toy lying on a bed for 24 s, then turned in the hand): 0.5-1.5
+    deg/s while it lay there with the phone turning 3-22 deg/s, 27-40 deg/s in the hand. This is
+    about rotation only: an object that is moved without being turned looks ``still``, and a
+    position is never checked. A record of the capture, not a test that anything stood still.
+
+    None when no two consecutive posed frames carry an attitude and a time."""
+    ids = [i for i in sorted(poses) if i in rotations and times.get(i) is not None]
+    pairs = [(a, b) for a, b in zip(ids[:-1], ids[1:]) if 0 < times[b] - times[a] <= max_gap_s]
+    if not pairs:
+        return None
+    R = {i: rotations[i] @ np.asarray(poses[i], float)[:3, :3] for i in ids}
+    dt = np.array([times[b] - times[a] for a, b in pairs])
+    middle = np.array([(times[a] + times[b]) / 2 for a, b in pairs])
+    segment = angle_deg(np.stack([R[a].T @ R[b] for a, b in pairs])) / dt
+    phone = angle_deg(np.stack([rotations[a].T @ rotations[b] for a, b in pairs])) / dt
+    start = float(min(times[i] for i in ids))
+    windows, seconds = [], {"turning": 0.0, "still": 0.0, "quiet": 0.0}
+    for k in range(int(np.ceil((middle.max() - start) / window_s + 1e-9)) or 1):
+        inside = (middle >= start + k * window_s) & (middle < start + (k + 1) * window_s)
+        if inside.sum() < 2:
+            continue
+        rate, own = float(np.median(segment[inside])), float(np.median(phone[inside]))
+        state = "turning" if rate >= turn_rate else "still" if own >= phone_rate else "quiet"
+        seconds[state] += float(dt[inside].sum())
+        windows.append({"t0": round(k * window_s, 2), "t1": round((k + 1) * window_s, 2), "pairs": int(inside.sum()),
+                        "segment_deg_s": round(rate, 2), "phone_deg_s": round(own, 2), "state": state})
+    if not windows:
+        return None
+    return {"window_s": window_s, "seconds": {k: round(v, 1) for k, v in seconds.items()}, "windows": windows,
+            "note": "rotation of the solved segment in the room against the phone's own rotation, by time; "
+                    "rotation only, positions are not checked"}
+
+
 def up_direction(poses: dict, rotations: dict) -> np.ndarray | None:
     """Unit vector against gravity in the frame of a segment that stands still in the room (the
     median of the per-frame directions, so single wrong poses do not turn it). None without data."""

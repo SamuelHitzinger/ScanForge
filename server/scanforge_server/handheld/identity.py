@@ -57,6 +57,23 @@ IDENTITY_CONFIG = {
     # stopped at a part boundary (lid, handle) and rejects the doubling of an extent that a
     # merged hand, tabletop or neighbouring object produces.
     'seed_extent_ratio': 1.5,
+    # Seed, near miss. A tap beside the object lands on what surrounds it, and SAM's answer is then
+    # the scene (measured on a real capture: the tap 5 px beside the toy at 1024 px, in a notch of
+    # its outline, while the image drifted; the tapped region was the bedsheet, 78.5 % of the image
+    # and on all four borders; the detector's box held the toy at quality 0.99). A tapped region is
+    # scene-like from this share of the image, or when it reaches this many image borders, or when
+    # it is a lattice: an outline more ragged than an object's (outline length / sqrt(area): 4-12 for
+    # the tapped objects of six captures, 172 for the speckled lattice SAM returned for a tap 9 px
+    # farther out) made of more separate outlines than one object has (the toy 1, that lattice
+    # 6,874). Both must hold, so a comb or a branch (ragged, but one outline) stays an object; a
+    # lattice is never a seed. Only then may a single compact detector object whose mask lies within
+    # ``seed_near_miss`` (share of the image width: 2.5 % is 3-4 mm under the finger on the phone's
+    # screen) of the tap, covers at most ``seed_near_max_fraction`` and, where the depth sensor
+    # says, stands at least ``seed_near_min_step_m`` in front of the tapped region around it (the
+    # toy 55 mm in front of the sheet), take the seed. A neighbour at the same depth as a large
+    # tapped object, or behind it, is not what a tap at that object's edge meant.
+    'seed_scene_fraction': .6, 'seed_scene_borders': 3, 'seed_max_raggedness': 40., 'seed_max_outlines': 50,
+    'seed_near_miss': .025, 'seed_near_max_fraction': .35, 'seed_near_min_step_m': .01,
 }
 
 # Coarse silhouette grid for continuity only (an implementation resolution, not a threshold).

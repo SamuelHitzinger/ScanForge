@@ -66,6 +66,23 @@ class Frame:
         return bool(self.labels_working or self.labels_tracking)
 
 
+def capture_workflow(obs) -> str | None:
+    """What the person recording said they were doing: "static" (the object stands, the phone walks
+    round it) or "in_hand", from the recording's own manifest; None when the dataset does not say
+    (older builds, synthetic recordings). A statement, not a measurement: it may order or skip a
+    test, it never replaces one."""
+    root = getattr(obs, "job_dir", None)
+    if root is None:
+        return None
+    for path in sorted(Path(root).glob("bundle/*/manifest.json")) + sorted(Path(root).glob("bundle/manifest.json")):
+        try:
+            value = json.loads(path.read_text(encoding="utf-8")).get("workflow")
+        except (OSError, ValueError):
+            continue
+        return value if value in ("static", "in_hand") else None
+    return None
+
+
 class Observations:
     """One immutable dataset revision of a job."""
 

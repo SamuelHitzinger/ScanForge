@@ -48,6 +48,20 @@ def object_bounds(points: np.ndarray, *, margin: float = 1.5, quantile: float = 
     return centre - radius, centre + radius
 
 
+def apparent_size(views: list[H.HullView], centre, segment: int = 1, *, limit: int = 40, min_pixels: int = 50):
+    """How large the views show the segment to be, in the poses' unit: the diagonal of its outline's box in a
+    view, taken to the distance of ``centre`` (a point of the segment) from that view's camera; the median over
+    up to ``limit`` views spread over the recording. None when fewer than five views show enough of it."""
+    sizes = []
+    for view in views[:: max(1, len(views) // limit)]:
+        ys, xs = np.nonzero(view.labels == segment)
+        z = float((np.asarray(view.T_CO, float) @ np.append(np.asarray(centre, float), 1.0))[2])
+        if len(xs) < min_pixels or z <= 0:
+            continue
+        sizes.append(float(np.hypot(np.ptp(xs) + 1, np.ptp(ys) + 1)) * z / float(view.K[0, 0]))
+    return float(np.median(sizes)) if len(sizes) >= 5 else None
+
+
 def view_coverage(poses: dict, *, cone_deg: float = 30.0, samples: int = 4000) -> dict:
     """How much of the sphere of directions around the segment the views look from: the share
     of directions that have a view within ``cone_deg``, and the widest unseen cone.

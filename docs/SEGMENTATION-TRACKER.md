@@ -290,3 +290,83 @@ Measured:
 - Second recording: the path never ran (the object is never lost); 0.154 s/frame.
 
 Bound: it looks for at most 150 frames (~5-9 s) after the loss; longer absences need a review tap.
+
+## A tap beside the object (2026-11-12)
+
+The first real v2 scan (job 20261111-232015-9632bf) ended with "too few views connect (33 of
+292)". The object was never reconstructed: the focus label lay on the bedsheet it rested on (a
+median 81 % of the image) and the toy carried the background label in every frame. Reproduced
+with the job's own request:
+
+- The tap fell 5 px (1024 px image; 9 px at 1920) beside the toy, in a notch of its outline,
+  on a seed frame blurred by the moving phone. The same image coordinate had been on the toy
+  until 0.3 s earlier.
+- SAM's point hypotheses at the tap were a 0.16 % speck (score 0.004) and the sheet twice
+  (78.5 % at 0.89, 79.2 % at 0.34). The detector's "object" box held the toy and its box mask
+  was the toy (5.7 %, quality 0.99), but it did not contain the tap pixel and was discarded;
+  it would also have failed the extent rule, whose reference was the sheet.
+- The point fallback returned the sheet. No limit applied to it, the tracker's guard has a
+  minimum area and no maximum, and the report was `ok` with 1174 of 1200 frames tracking.
+
+Nothing was wrong with the toy: with the labels corrected the unchanged pose solve registers
+275 of 277 views, and its mask area, size in pixels, brightness and sharpness equal those of the
+duck that reconstructs.
+
+Now `Models.seed_mask` has a separate near-miss path (`_near_miss`), entered only when what the
+tap itself selects is scene-like (60 % of the image or more, or reaching three image borders), a
+lattice, or nothing. A tap inside an ordinary object is never moved, and the existing rules are
+unchanged. In that path a detector object takes the seed when its box-conditioned mask is
+
+- compact (at most 35 % of the image), of proposal quality, one significant region and
+  depth-plausible, as for any box mask;
+- within 2.5 % of the image width of every tap (3 to 4 mm under the finger on the phone's
+  screen; the tap need not lie inside it);
+- where the depth sensor covers both, at least 1 cm in front of the tapped region around it
+  (the toy: 69 mm in front of the sheet). A neighbour level with or behind a large tapped object
+  is another object, and the tap stays where it was. Without depth there is no veto.
+
+A candidate inside another is its part, and the whole is kept. Several separate candidates leave
+the target unresolved and the stage stops with "Couldn't identify the selected object ... Tap
+farther inside the object, or correct the highlighted region in review" (for the tracker after
+the hand beside the tap has been detected and removed, which may leave one candidate). A
+resolved near miss is recorded as event `seed_near_miss` with a warning naming the distance; a
+seed that stays scene-like is accepted, since a table or a very large object can be meant, with
+event `seed_scene_like` and a warning.
+
+A lattice is never a seed, from the point head or from a box. A tap 9 px farther out on the
+same frame gave SAM's best hypothesis as a speckled grid over 39 % of the image (score 0.94). It
+is told from an object by two measures that must both hold: outline length over the square root
+of the area above 40 (the tapped objects of six captures 4 to 12, that grid 172) and more than
+50 separate outlines (the toy 1, the grid 6,874). A comb or a branch is ragged but one outline
+and stays an object.
+
+Measured with the real models on the seed frame (`forensics/seed_check.json` in the experiment
+folder `anyobject-20261112`): the recorded tap and the tap 9 px farther out both give the toy
+(5.7 %, quality 0.99); taps on the toy are unchanged; taps far out on the sheet give the sheet
+with the scene-like warning. The rerun of the recording carries the warning "The tap on frame
+309 landed 5 px beside an object, on its surroundings (78 % of the image); the object beside the
+tap was taken."
+
+Bounds: one frame of one recording set the constants. A tap farther than 2.5 % of the width from
+the object still selects the surroundings (with the warning). A flat object level with its
+support, tapped beside, is not taken when depth is available. The app's on-device instance
+mask, which also found nothing at this tap, is not used as a witness; telling the user at once
+that the tap missed is an app change that has not been made.
+
+## A table is not a hand (2026-11-14)
+
+On a rendered recording of an object standing on a wooden table (suite case `camera_orbit`) the hand
+detector returned the whole table in every frame: 52 % of the frame in the median, up to 71 %, at two or
+three image borders. The table is skin coloured and stands in front of the dark room behind it, so it
+passed both existing gates (not the target; at least 5 cm in front of its surroundings) and became the
+occluder. Reconstruction then had no background round the object and refused the model.
+
+Hands in three real recordings (two hand-held ducks, one toy): 9 to 11 % of the frame in the median, at
+most 15 %, at one image border (two in 35 of 1200 frames, never three).
+
+Rule (`track_video.hand_is_scene`, settings `hand_scene_fraction` 0.35, `hand_scene_borders` 3,
+`hand_scene_border_fraction` 0.2): a single detection that covers 35 % of the frame, or 20 % while it
+reaches three borders, is scenery. It is dropped before the other gates and recorded as
+`hand_rejected_as_scene`. After it the recording has no hand label and gives a model 0.19 mm (median) from
+truth. Not covered: a hand track that starts on a real hand and grows onto a table of the same colour
+during propagation.

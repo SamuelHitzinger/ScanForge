@@ -201,6 +201,99 @@ def carve_with(volume: Volume, hull_sdf: np.ndarray, *, min_views: int = 3, soft
     return field.astype(np.float32), confidence
 
 
+def _splat(points_c: np.ndarray, K, shape) -> np.ndarray:
+    """Pixels covered by voxel centres in camera coordinates, dilated 3x3 so a voxel splat has no holes."""
+    from scipy import ndimage
+
+    h, w = shape
+    mask = np.zeros(shape, bool)
+    z = points_c[:, 2]
+    front = z > 1e-6
+    if front.any():
+        u = np.round(points_c[front, 0] / z[front] * K[0, 0] + K[0, 2]).astype(np.int64)
+        v = np.round(points_c[front, 1] / z[front] * K[1, 1] + K[1, 2]).astype(np.int64)
+        ok = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        mask[v[ok], u[ok]] = True
+    return ndimage.binary_dilation(mask, np.ones((3, 3), bool))
+
+
+def keep_outline(field: np.ndarray, hull_sdf: np.ndarray, origin, voxel: float, views, segment: int = 1, *,
+                 passes: int = 3, cancel=None):
+    """Undo stereo carving where it takes the object out of a view's outline.
+
+    Stereo may remove hull voxels, but a removed voxel that projects onto a pixel of a view's
+    object label which the hull covered and the carved shape no longer covers is put back
+    (hull field there). A true concavity keeps its rim in every view, so it stays carved;
+    erosion of the outline by view-consistent stereo errors (measured on a dark standing duck:
+    a group of farther views read 2-3 mm too deep between the solve's points, lowering the head
+    by 6.6 mm) is undone where it happens instead of every stereo measurement being dropped.
+    Coverage is compared hull vs carved with the same voxel splat, so splat holes cancel; a
+    solid's outline is its shell's, so only shell voxels are projected (and the removed ones,
+    to find what to put back). Surfaces moved by less than a voxel are not seen here; the
+    outline guard afterwards still judges the mesh. ``views`` are hull views (K, T_CO,
+    labels). Returns (field, stats)."""
+    from scipy import ndimage
+
+    occupied = hull_sdf < 0
+    field = field.copy()
+    removed_before = int((occupied & (field >= 0)).sum())
+    origin = np.asarray(origin, float)
+
+    def shell(solid):
+        return np.argwhere(solid & ~ndimage.binary_erosion(solid))
+
+    def camera(index, T):
+        return (index * voxel + origin) @ T[:3, :3].T + T[:3, 3]
+
+    hull_shell = shell(occupied)
+    hull_cover = {}
+    lost_first, passes_run = None, 0
+    for _ in range(passes):
+        passes_run += 1
+        solid = occupied & (field < 0)
+        gone = np.argwhere(occupied & ~solid)
+        if not len(gone):
+            lost_first = 0 if lost_first is None else lost_first
+            break
+        carved_shell = shell(solid)
+        back = np.zeros(len(gone), bool)
+        lost_total = 0
+        for view in views:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            K, T = np.asarray(view.K, float), np.asarray(view.T_CO, float)
+            mask = view.labels == segment
+            if view.id not in hull_cover:
+                hull_cover[view.id] = _splat(camera(hull_shell, T), K, mask.shape)
+            lost = hull_cover[view.id] & mask & ~_splat(camera(carved_shell, T), K, mask.shape)
+            count = int(lost.sum())
+            lost_total += count
+            if not count:
+                continue
+            lost = ndimage.binary_dilation(lost, np.ones((3, 3), bool))
+            p = camera(gone, T)
+            z = p[:, 2]
+            front = z > 1e-6
+            u = np.full(len(gone), -1, np.int64)
+            v = np.full(len(gone), -1, np.int64)
+            u[front] = np.round(p[front, 0] / z[front] * K[0, 0] + K[0, 2]).astype(np.int64)
+            v[front] = np.round(p[front, 1] / z[front] * K[1, 1] + K[1, 2]).astype(np.int64)
+            ok = front & (u >= 0) & (u < mask.shape[1]) & (v >= 0) & (v < mask.shape[0])
+            back[np.flatnonzero(ok)[lost[v[ok], u[ok]]]] = True
+        if lost_first is None:
+            lost_first = lost_total
+        if not back.any():
+            break
+        r = gone[back]
+        field[r[:, 0], r[:, 1], r[:, 2]] = np.minimum(hull_sdf[r[:, 0], r[:, 1], r[:, 2]], -1e-3)
+    removed_after = int((occupied & (field >= 0)).sum())
+    hull_voxels = int(occupied.sum())
+    return field, {"removed_share_before": removed_before / max(1, hull_voxels),
+                   "removed_share_after": removed_after / max(1, hull_voxels),
+                   "restored_share": (1 - removed_after / removed_before) if removed_before else 0.0,
+                   "outline_pixels_lost_before": int(lost_first or 0), "passes": passes_run, "views": len(views)}
+
+
 def measured_vertices(volume: Volume, origin, voxel: float, vertices, *, min_views: int = 3) -> np.ndarray:
     """Per vertex: did at least ``min_views`` views measure a surface right here? The count is
     read at the vertex's nearest voxel, so "here" means within the proximity band of

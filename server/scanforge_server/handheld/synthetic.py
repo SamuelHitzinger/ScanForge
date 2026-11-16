@@ -48,6 +48,8 @@ Raw format (metres; OpenCV camera; pixel (0, 0) is the centre of the top-left pi
   raw/hand.ply                optional: hand proxy of every grip in the object frame (vertex "grip")
   raw/hand_poses.json         optional: {"frames": [{"id", "hands": [{"hand", "grip", "T_OH": [16]}]}]}
                                Actual per-frame hand transforms, including release/approach.
+  raw/board.json              optional (``board``): {"T_WB": [16] fiducial board -> world, "spec": its BoardSpec};
+                              the board's true pose in a frame is inv(T_WC) @ T_WB (T_WC is in poses.json)
                                Apply T_OH(t) @ inverse(grips[grip].T_OH) to that grip's vertices.
 """
 from __future__ import annotations
@@ -538,7 +540,7 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
     # ground truth, next to the recording
     gt.mkdir(parents=True)
     shutil.copytree(raw / "labels", gt / "labels")
-    for name in ("poses.json", "object.ply", "hand.ply", "hand_poses.json"):
+    for name in ("poses.json", "object.ply", "hand.ply", "hand_poses.json", "board.json"):
         if (raw / name).exists():
             shutil.copy2(raw / name, gt / name)
     _json(gt / "meta.json", {
@@ -717,6 +719,14 @@ def _albedo(tex: dict, p: np.ndarray, face: np.ndarray) -> np.ndarray:
         out = (cols[0] * (1 - s[:, None]) + cols[1] * s[:, None]) * (0.75 + 0.45 * fine)
     elif kind == "solid":
         out = np.broadcast_to(cols[0], (len(p), 3))
+    elif kind == "board":  # printed fiducial board: paper, and ink where the module grid has it
+        ink = tex["ink"]
+        col = np.floor(p[:, 0] / tex["module"] + ink.shape[1] / 2).astype(int)
+        row = np.floor(ink.shape[0] / 2 - p[:, 1] / tex["module"]).astype(int)
+        on = (col >= 0) & (col < ink.shape[1]) & (row >= 0) & (row < ink.shape[0])
+        dark = np.zeros(len(p), bool)
+        dark[on] = ink[row[on], col[on]]
+        out = np.where(dark[:, None], cols[1], cols[0])
     else:                 # flat: low texture, conspicuous colour (hand proxy)
         out = cols[0] * (0.9 + 0.15 * _fbm(p * 40.0, seed))[:, None]
     return np.clip(out, 0.0, 1.0)
@@ -902,7 +912,18 @@ def render(prims: list[_Prim], poses: dict, T_WC: np.ndarray, K: np.ndarray, siz
         dW = d[m] @ T_WC[:3, :3].T
         nW[(nW * dW).sum(1) > 0] *= -1          # two-sided surfaces face the camera
         light = _AMBIENT + sum(I * np.clip(nW @ L, 0, None) for L, I in (lights if lights is not None else _LIGHTS))
-        rgb[m] = _albedo(pr.tex, p, f) * light[:, None]
+        if pr.tex["kind"] == "board":
+            # A printed pattern is located by its edges. The mean of 4 x 4 rays through the pixel puts
+            # them where they are; the centre ray alone would snap them to the pixel raster.
+            steps = (np.arange(4) + 0.5) / 4 - 0.5
+            albedo = np.zeros((len(D), 3))
+            for du in steps:
+                for dv in steps:
+                    Ds = (d[m] + [du / K[0, 0], dv / K[1, 1], 0.0]) @ R_PC.T
+                    albedo += _albedo(pr.tex, o - (o[2] / Ds[:, 2])[:, None] * Ds, f) / 16
+        else:
+            albedo = _albedo(pr.tex, p, f)
+        rgb[m] = albedo * light[:, None]
     z = np.where(np.isfinite(zbuf), zbuf, 0.0).astype(np.float32)
     return (np.clip(rgb, 0, 1) if shade else None), z, labels
 
@@ -949,6 +970,7 @@ class SceneSpec:
     border_cut: tuple[float, float, float] | None = None  # (t0, t1, fraction of the target width outside)
     exposure: tuple[tuple[float, float, float, float], ...] = ()   # (t0, t1, gain0, gain1) RGB gain ramps
     hand_color: tuple[float, float, float] | None = None   # None: the conspicuous magenta proxy
+    board: bool = False             # a printed fiducial board lies on the table (``_board_prim``); truth in board.json
 
 
 VISIBLE_FRACTION = 0.002            # target_visible / hand_visible: >= 0.2 % of the image
@@ -1087,6 +1109,31 @@ def _hand_prims(body: str, grip: str, half=BOX_HALF, color=None) -> list[_Prim]:
     return out
 
 
+BOARD_SHEET_M = 0.015               # white paper round the printed board
+BOARD_LIFT_M = 0.0002               # the sheet's printed side above the table top
+
+
+def _board_pose(board) -> np.ndarray:
+    """T_WB of the fiducial board (board frame of recon/fiducial.py: origin at an outer corner, x and
+    y along the print, z out of the printed side): flat on the table, its middle under the place
+    where the target stands or is held, turned 15 deg about the vertical so that it is aligned
+    with nothing."""
+    R = _rot([0, 0, 1], 15.0)
+    width, height = board.size_m
+    return _T(R, np.array([0.0, 0.0, BOARD_LIFT_M]) - R @ [width / 2, height / 2, 0.0])
+
+
+def _board_prim() -> _Prim:
+    """A sheet of paper with the default fiducial board, printed side up; labelled as table."""
+    from .recon import fiducial
+    board = fiducial.DEFAULT_BOARD
+    width, height = board.size_m
+    tex = {"kind": "board", "colors": [(0.92, 0.92, 0.9), (0.06, 0.06, 0.07)], "ink": fiducial.modules(board),
+           "module": board.square_m / board.modules_per_square}
+    return _Prim("rect", (width / 2 + BOARD_SHEET_M, height / 2 + BOARD_SHEET_M), "world",
+                 _board_pose(board) @ _T(t=[width / 2, height / 2, 0.0]), 5, tex)
+
+
 def _static_prims(spec: SceneSpec) -> list[_Prim]:
     s = spec.seed + 31 * _variant(spec)
     prims = [_Prim("dome", (1.6,), "world", _T(), 0, {"kind": "noise", "colors": [(0.55, 0.6, 0.65), (0.8, 0.75, 0.65)],
@@ -1094,6 +1141,8 @@ def _static_prims(spec: SceneSpec) -> list[_Prim]:
              _Prim("rect", (0.45, 0.35), "world", _T(t=[0, 0.05, 0]), 5,
                    {"kind": "wood", "colors": [(0.45, 0.28, 0.14), (0.7, 0.5, 0.3)], "seed": s + 102})]
     prims.extend(_target_prims(spec))
+    if spec.board:
+        prims.append(_board_prim())
     if spec.scenario == "clutter":
         similar = [_FACE_COLORS[i] for i in (1, 0, 3, 2, 4, 5)]   # same palette, other faces / motifs
         prims.append(_Prim("box", _half(spec), "world", _T(_rot([0, 0, 1], 35 + _variant(spec) % 40), [0.12, 0.13, _half(spec)[2]]), 3,
@@ -1536,6 +1585,10 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         for hnd in frame["hands"]:
             hnd["grip"] = grip_ids[(hnd["hand"], hnd.pop("name"))]
     _json(raw / "hand_poses.json", {"frames": hand_poses})
+    if spec.board:
+        from .recon import fiducial
+        _json(raw / "board.json", {"T_WB": [float(x) for x in _board_pose(fiducial.DEFAULT_BOARD).ravel()],
+                                   "spec": dataclasses.asdict(fiducial.DEFAULT_BOARD)})
     write_ply(raw / "object.ply", *_target_mesh(spec))
     if grips:
         verts, faces, tags, offset = [], [], [], 0
@@ -1620,6 +1673,8 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--hand-hidden", type=lambda s: _floats(s, 2), default=(), metavar="T0:T1,...")
     m.add_argument("--border-cut", type=lambda s: _floats(s, 3)[0], default=None, metavar="T0:T1:FRACTION")
     m.add_argument("--exposure", type=lambda s: _floats(s, 4), default=(), metavar="T0:T1:G0:G1,...")
+    m.add_argument("--board", action="store_true", help="lay the printed fiducial board on the table; its true "
+                   "pose goes to gt/board.json")
     for q in (p, m):
         q.add_argument("--noise", choices=sorted(NOISE_PRESETS), default="iphone_lidar")
         q.add_argument("--drop-depth", type=int, default=0, metavar="N", help="drop the depth of every Nth frame")
@@ -1637,7 +1692,7 @@ def main(argv: list[str] | None = None) -> int:
                   "mirrored": "mirrored", "prompt": "prompt", "noise": "noise", "drop_depth": "drop_depth_every",
                   "gap": "gap_s", "segment_seconds": "segment_seconds", "seed": "seed", "confidence": "confidence",
                   "split": "split", "variant": "variant", "target_hidden": "target_hidden",
-                  "hand_hidden": "hand_hidden", "border_cut": "border_cut", "exposure": "exposure"}
+                  "hand_hidden": "hand_hidden", "border_cut": "border_cut", "exposure": "exposure", "board": "board"}
         convert = {"size": tuple, "depth_size": tuple, "front": lambda x: "front" if x else "back"}
         given = {dest: v for dest, v in vars(a).items() if dest in fields
                  and (a.edge_case is None or v != m.get_default(dest))}

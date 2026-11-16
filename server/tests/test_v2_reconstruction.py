@@ -179,6 +179,66 @@ def test_publish_pointer_last_prunes_work_and_reuses_identical_revision(scan, pi
     assert pipeline["calls"] == ["focus"] and store.get(job_id)["model"] == job["model"]
 
 
+def test_refusal_keeps_what_explains_it(scan, pipeline):
+    """The staging folder goes; the logs, the solved cameras and the pose solve's diagnosis stay."""
+    store, root, job_id, worker, _ = scan
+    error = M("handheld.recon.errors").NotReconstructable("too few views connect (2 of 40)")
+
+    def fail(cancel):
+        staging, = (root / "reconstruction").glob(".building-*")
+        for name, data in {"sfm/colmap.log": b"mapper log", "sfm/diagnosis.json": b"{}", "sfm/scene/sfm.npz": b"poses",
+                           "sfm/database.db": b"large", "sfm/images/f_000000.jpg": b"image"}.items():
+            (staging / name).parent.mkdir(parents=True, exist_ok=True)
+            (staging / name).write_bytes(data)
+        raise error
+
+    pipeline["fail"] = fail
+    worker._process(job_id)
+    assert store.get(job_id)["model"] == {"status": "unavailable", "reason": str(error)}
+    assert list((root / "reconstruction").iterdir()) == []
+    kept = root / "diagnostics/reconstruction"
+    assert sorted(p.relative_to(kept).as_posix() for p in kept.rglob("*") if p.is_file()) == [
+        "refusal.json", "sfm/colmap.log", "sfm/diagnosis.json", "sfm/scene/sfm.npz"]
+    record = json.loads((kept / "refusal.json").read_text())
+    assert record["reason"] == str(error) and record["segment"] == "focus"
+    # A later attempt replaces the record instead of piling up.
+    store.request_model(job_id)
+    worker._process(job_id, only="reconstruction")
+    assert len(list(kept.rglob("refusal.json"))) == 1
+
+
+def test_database_summary_tells_no_detail_from_no_overlap(tmp_path):
+    import sqlite3
+
+    sfm = M("handheld.recon.sfm")
+
+    def database(name, features, pairs):
+        path = tmp_path / name
+        con = sqlite3.connect(path)
+        con.execute("create table images (image_id integer primary key, name text)")
+        con.execute("create table keypoints (image_id integer primary key, rows integer)")
+        con.execute("create table two_view_geometries (pair_id integer primary key, rows integer)")
+        for k, count in enumerate(features, start=1):
+            con.execute("insert into images values (?, ?)", (k, f"f_{k:06d}.jpg"))
+            con.execute("insert into keypoints values (?, ?)", (k, count))
+        for (a, b), inliers in pairs.items():
+            con.execute("insert into two_view_geometries values (?, ?)", (a * 2147483647 + b, inliers))
+        con.commit()
+        con.close()
+        return path
+
+    plain = sfm.database_summary(database("plain.db", [0, 2, 1, 3, 0, 200], {(5, 6): 4}))
+    assert plain["images"] == 6 and plain["images_without_features"] == 2 and plain["pairs_connected"] == 0
+    assert plain["components"] == {"count": 6, "largest": [1, 1, 1, 1, 1], "single_images": 6}
+    assert "almost no surface detail" in sfm.explain_refusal(plain)
+    fast = sfm.database_summary(database("fast.db", [400] * 6, {(1, 2): 90, (2, 3): 3, (3, 4): 5, (4, 5): 80, (5, 6): 2}))
+    assert fast["components"]["largest"][:2] == [2, 2] and fast["consecutive_pairs_connected"] == 2
+    assert "consecutive views" in sfm.explain_refusal(fast)
+    joined = sfm.database_summary(database("joined.db", [400] * 4, {(1, 2): 90, (2, 3): 70, (3, 4): 60, (1, 4): 30}))
+    assert joined["components"]["count"] == 1 and sfm.explain_refusal(joined) == ""
+    assert sfm.database_summary(tmp_path / "missing.db") is None and sfm.explain_refusal(None) == ""
+
+
 @pytest.mark.parametrize("victim", ["model.glb", "registration.npz", "surface_object.ply", "report.json"])
 def test_modified_revision_is_refused_not_reused(scan, victim):
     """Deliverables, the evidence behind them and the report itself: none may change in place."""

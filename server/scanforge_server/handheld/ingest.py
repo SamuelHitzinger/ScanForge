@@ -181,7 +181,7 @@ def _analyse(bundle, cam, sp, ctx, warnings):
             ]
         sharpness = float(cv2.Laplacian(crop, cv2.CV_64F).var()) if crop.size else 0.0
         transitions = []
-        difference, flow_px = 0.0, 0.0
+        difference, flow_px, flow_object_px = 0.0, 0.0, None
         if previous is not None:
             difference = float(np.mean(cv2.absdiff(gray, previous)) / 255)
             if (roi is None) != (previous_row.get("roi") is None):
@@ -193,6 +193,19 @@ def _analyse(bundle, cam, sp, ctx, warnings):
             )
             magnitude = np.linalg.norm(flow, axis=2)
             flow_px = float(np.percentile(magnitude, 90))
+            box = previous_row.get("roi") or roi
+            if box:
+                # The object's own motion: it covers a few percent of the frame, so the whole-image
+                # figure hardly sees it, and it is the object that must be sharp. The flow field is
+                # given at the PREVIOUS frame's pixels, so it is read where the object was then.
+                x0, y0, x1, y1 = box
+                h, w = gray.shape
+                inside = magnitude[
+                    max(0, int(y0 * h)) : min(h, max(int(y0 * h) + 1, int(y1 * h))),
+                    max(0, int(x0 * w)) : min(w, max(int(x0 * w) + 1, int(x1 * w))),
+                ]
+                if inside.size:
+                    flow_object_px = float(np.percentile(inside, 90))
             dt = max(float(f["t_rgb"] - previous_row["t"]), 1e-6)
             if flow_px / max(gray.shape) / dt > 0.8 or (
                 roi is not None
@@ -213,6 +226,7 @@ def _analyse(bundle, cam, sp, ctx, warnings):
             transitions=transitions,
             frame_difference=difference,
             flow_px=flow_px,
+            flow_object_px=flow_object_px,
         )
         result.append(row)
         previous, previous_row = gray, row

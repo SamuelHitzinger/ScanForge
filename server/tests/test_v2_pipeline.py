@@ -477,6 +477,29 @@ def test_v2_frame_selection_keeps_rgb_without_depth_and_has_no_tracking_rate_gat
     assert budget["route"] == "v2"
 
 
+def test_working_frames_come_from_the_scan_phase_and_prefer_the_steadiest():
+    """Pre-roll (aiming, focus lock, countdown) is tracked but gets none of the reconstruction budget,
+    except the tapped frame; inside the scan each time bin gives its frame with the least motion."""
+    cfg = SimpleNamespace(hh_track_hard_cap=200, hh_max_pose_frames=20)
+    fs = [{"id": i, "t": i / 30, "depth": None, "phase": None if i < 40 else "settle" if i < 60 else "scan",
+           "flow_px": 0.5 if i % 6 == 3 else 4.0, "sharpness": 10.0} for i in range(180)]
+    rows, budget = adapter.select_route_frames(fs, 45, cfg)
+    working = [r["id"] for r in rows if r["use"]["pose"]]
+    assert budget["track"] == 180 and budget["pose"] == len(working) == 20
+    assert working[0] == 45 and all(i >= 60 for i in working[1:])          # the tap, then the scan only
+    assert all(i % 6 == 3 for i in working[1:])                            # the steady frame of each bin of six
+    assert max(b - a for a, b in zip(working[1:], working[2:])) <= 12       # still spread over the whole scan
+    # The object's own motion decides where the phone's tracking box gives it: the frame in which the
+    # object is steady wins over the frame in which only the background is.
+    moving = [dict(f, flow_object_px=0.2 if f["id"] % 6 == 1 else 6.0) for f in fs]
+    rows, _ = adapter.select_route_frames(moving, 45, cfg)
+    assert all(r["id"] % 6 == 1 for r in rows if r["use"]["pose"] and r["id"] >= 60)
+    # A recording without phases (older bundles) keeps the even spread over everything.
+    plain, _ = adapter.select_route_frames([{k: v for k, v in f.items() if k != "phase"} for f in fs], 45, cfg)
+    spread = [r["id"] for r in plain if r["use"]["pose"]]
+    assert len(spread) == 20 and spread[0] < 10 and spread[-1] > 170
+
+
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("SCANFORGE_INSPECTOR_ONLY", "1")

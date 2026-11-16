@@ -263,6 +263,24 @@ def test_a_hand_box_over_the_target_never_becomes_the_hand_object(tmp_path):
     assert report['counts'] == {'tracking': 3}
 
 
+def test_a_hand_as_large_as_the_scene_never_becomes_the_hand_object(tmp_path):
+    """A skin-coloured table: one detection over most of the frame is scenery, not a hand."""
+    req, image, whole = duck_job(tmp_path, count=3, seed=0)
+    table = np.zeros((80, 100), bool)
+    table[:, 40:] = True                                      # 60 % of the frame, at three borders
+    table &= ~whole
+    models = FakeTracker(image, whole, hand=table)
+    report = run_tracker(tmp_path, req, models)
+    assert all(2 not in objs for _, _, objs in models.prompts)
+    events = [json.loads(line) for line in (tmp_path / req['staging'] / 'events.jsonl').read_text().splitlines()]
+    assert any(e['event'] == 'hand_rejected_as_scene' and e['borders'] == 3 for e in events)
+    assert report['counts'] == {'tracking': 3}
+    from scanforge_server.handheld.track_video import TRACKER_CONFIG, hand_is_scene
+    arm = np.zeros((80, 100), bool)
+    arm[50:, 60:] = True                                      # a hand and forearm from a corner: 12 %, two borders
+    assert not hand_is_scene(arm, TRACKER_CONFIG)
+
+
 def test_unresolvable_seed_tap_is_refused(tmp_path):
     req, image, whole = duck_job(tmp_path, count=3, seed=0)
     with pytest.raises(ValueError, match='seed tap'):

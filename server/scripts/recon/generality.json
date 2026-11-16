@@ -1,0 +1,20 @@
+{
+ "note": "Recordings with exact ground truth that the reconstruction was not tuned on. 'scene' is the key in ROOT/prepared.json. expect: model | refusal | open (see run_generality.py). The 15 scenes are the Blender renders of experiments/final-bench-20261028/scenes (1280x960, 226 frames, a speckled block with a tab, an articulated hand).",
+ "cases": [
+  {"name": "turntable_hand", "scene": "dev_turntable_hand_v0_r0", "expect": "model", "exercises": "control: object turned in the hand, phone on a stand"},
+  {"name": "both", "scene": "dev_both_v0_r0", "expect": "model", "exercises": "object turned in the hand while the phone also turns 34 deg"},
+  {"name": "camera_orbit", "scene": "dev_camera_orbit_v0_r0", "expect": "model", "exercises": "object standing, phone walks round it (154 deg)"},
+  {"name": "setdown", "scene": "dev_setdown_v0_r0", "expect": "open", "exercises": "turned in the hand, put down while the phone moves 54 deg, picked up again"},
+  {"name": "release_recontact", "scene": "dev_release_recontact_v0_r0", "expect": "open", "exercises": "released and gripped again"},
+  {"name": "regrip", "scene": "dev_regrip_v0_r0", "expect": "model", "exercises": "two hands, grip changes"},
+  {"name": "exit_reentry", "scene": "dev_exit_reentry_v0_r0", "expect": "open", "exercises": "object leaves the frame and returns"},
+  {"name": "underside", "scene": "dev_underside_v0_r0", "expect": "model", "exercises": "underside shown"},
+  {"name": "feature_covered", "scene": "dev_feature_covered_v0_r0", "expect": "open", "exercises": "the distinguishing mark is covered for half the scan"},
+  {"name": "clutter", "scene": "dev_clutter_v0_r0", "expect": "model", "exercises": "clutter crossing behind the object"},
+  {"name": "foreground_crossing", "scene": "dev_foreground_crossing_v0_r0", "expect": "open", "exercises": "something crosses in front of the object"},
+  {"name": "same_depth_distractor", "scene": "dev_same_depth_distractor_v0_r0", "expect": "open", "exercises": "a second object at the same distance"},
+  {"name": "support_contact", "scene": "dev_support_contact_v0_r0", "expect": "open", "exercises": "object touching its support"},
+  {"name": "locally_symmetric", "scene": "dev_locally_symmetric_v0_r0", "expect": "open", "exercises": "plain cylinder with one tab: nearly symmetric, feature-poor"},
+  {"name": "co_motion", "scene": "dev_co_motion_v0_r0", "expect": "refusal", "exercises": "object and phone move together: no relative view change, nothing to reconstruct from"}
+ ]
+}

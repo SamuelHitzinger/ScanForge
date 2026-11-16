@@ -30,6 +30,9 @@ SEGMENTS = ("focus", "background", "occluder")
 # COLMAP workspaces are gigabytes; the solved cameras and the logs are what explain a result.
 WORK_DIRS = ("sfm", "mvs")
 KEEP_WORK = ("sfm.npz",)
+# A reconstruction that ends without a model leaves these (and the logs) outside the stage's own folder.
+DIAGNOSTICS = "diagnostics/reconstruction"
+KEEP_DIAGNOSTICS = ("sfm.npz", "diagnosis.json")
 _REVISION = re.compile(r"[0-9a-f]{16}")
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
@@ -191,13 +194,42 @@ def model_from_current(job_dir) -> dict | None:
             "warnings": [str(w) for w in report.get("warnings") or []]}
 
 
+def keep_diagnostics(staging: Path, job_dir: Path, *, revision: str, segment: str, reason: str) -> None:
+    """What explains a reconstruction that did not end in a model, kept outside the staging folder that
+    is about to be deleted: the tool logs, the solved cameras and the pose solve's own diagnosis
+    (features per view, connected pairs), under ``diagnostics/reconstruction``. One attempt is kept:
+    the latest. Never raises; a failure to keep evidence must not replace the reason for the refusal."""
+    try:
+        target = Path(job_dir) / DIAGNOSTICS
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir(parents=True)
+        kept = []
+        for path in sorted(Path(staging).rglob("*")):
+            if path.is_file() and (path.suffix == ".log" or path.name in KEEP_DIAGNOSTICS):
+                relative = path.relative_to(staging)
+                (target / relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target / relative)
+                kept.append(relative.as_posix())
+        atomic_json(target / "refusal.json", {"revision": revision, "segment": segment, "reason": reason,
+                                               "files": kept})
+    except OSError:
+        pass
+
+
 def _build(ctx, obs, segment: str, parent: Path, target: Path) -> None:
     from . import pipeline  # torch, open3d, COLMAP: loaded only when a model is computed
 
     staging = Path(tempfile.mkdtemp(prefix=".building-", dir=parent))
     try:
-        report = pipeline.reconstruct(obs, staging, pipeline.ReconConfig(segment=segment),
-                                      progress=ctx.progress, cancel=ctx.cancel)
+        try:
+            report = pipeline.reconstruct(obs, staging, pipeline.ReconConfig(segment=segment),
+                                          progress=ctx.progress, cancel=ctx.cancel)
+        except Cancelled:
+            raise
+        except Exception as exc:                             # a refusal or a tool failure: keep what explains it
+            keep_diagnostics(staging, parent.parent, revision=target.name, segment=segment,
+                             reason=str(exc) or type(exc).__name__)
+            raise
         if ctx.cancel.is_set():
             raise Cancelled()
         if not isinstance(report, dict) or report.get("dataset_revision") != obs.revision:

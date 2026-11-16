@@ -240,6 +240,751 @@ unchanged from the preceding accuracy-fix baseline. This demonstrates regression
 not a capture-level accuracy improvement. `suite-final.md` and `comparison.json` contain the
 full results; the new outputs are under `recon-20261110/work/*_affinegs_final_20261111`.
 
+## Robustness work after the first refused scan (2026-11-12)
+
+The first real v2 scan (job 20261111-232015-9632bf: a toy lying on a bed for 24 s, then turned
+in the hand; 78 s, 2343 frames) ended with "too few views of the chosen segment connect (33 of
+292)". What was measured, and what changed. The experiment folder is
+`~/ScanForgeServer/data/experiments/anyobject-20261112/` (`notes/`, `forensics/`, `suite/`,
+`acceptance/`).
+
+### What had gone wrong
+
+- **Not the object and not the poses.** The focus label lay on the bedsheet (a median 81 % of
+  the image): the tap had fallen 5 px beside the toy and the segmenter took its surroundings
+  ([SEGMENTATION-TRACKER.md](SEGMENTATION-TRACKER.md), "A tap beside the object"). The "object
+  solve" was a solve of a white sheet: a median of 2 image features per view, 247 of 292 views
+  without a connected partner. With the labels corrected the unchanged solve registers 275 of
+  277 views (11,102 points, 1.50 px). The toy is no smaller, darker or less sharp than the duck
+  that reconstructs (mask 6.6 % against 6.0 % of the image, mean grey 53 against 50).
+- **Frames from before the scan.** Ingest spread the 300 working frames evenly over the whole
+  recording; 62 of the 292 pose frames lay before the scan phase (aiming, focus lock,
+  countdown). They lifted the phone's turn from 26 deg (scan only) to 54 deg, across the 30 deg
+  limit, so the capture was tried as a standing object first.
+- **The rejected scene solve was a good object solve.** Its points lay on the toy (10,630 of
+  12,259); it agreed with the gyro to 0.2 deg per step while the toy lay still and differed by
+  8.7 deg once the toy was turned, which is what turning looks like. The whole-recording gyro
+  check could only reject it.
+- **Nothing was left to look at.** A refused reconstruction deleted its COLMAP logs with its
+  staging folder.
+
+### What changed
+
+| Change | Where | Effect |
+|---|---|---|
+| A tap beside the object resolves to the object, or stops with a message | `segment_video.py` | the same recording now segments the toy |
+| Reconstruction reads the scan phase only; ingest spends its 300 full-size frames on the scan and takes the steadiest frame of each time bin (motion inside the phone's tracking box) | `sfm.scan_frames`, `adapter.working_frames` | 290 of 290 scan views registered; phone turn 26 deg; frames 0.2 s apart instead of 0.27 s |
+| A refusal keeps the tool logs, the solved cameras and a diagnosis (features per view, connected pairs), and its message names a segment without surface detail or views that follow each other too fast | `stage.keep_diagnostics`, `sfm.database_summary` | `<job>/diagnostics/reconstruction/` |
+| The report records, per three seconds, whether the object kept its orientation in the room while the phone turned, or was turned | `attitude.motion_windows` | on the rerun: 6 s still, 51 s turning |
+| A scene solve is only taken for a standing object if its own tracks say so, and a scene solve refused at any later step gets the object's own solve | `stationary.track_spans`, `pipeline.reconstruct` | see below |
+
+The rerun of the recording with these changes (`acceptance/`): 290 of 290 views registered,
+282 trusted (outline agreement 0.946), views from 99 % of the directions, scale spread 1.2 %,
+29 % of the vertices stereo-measured, sensor 4.6 mm (alarm at 8.4 mm). Against the 2026-11-09
+reference duck (the toy is that duck): size -1.1 %, 0.91 / 3.57 mm (median / 90th percentile,
+model to reference), 0.71 / 2.09 mm back, F-score at 2 mm 0.82. The in-hand duck of the suite
+has 0.92 / 4.67 mm and 0.78. The reference is an estimate made with the same phone, so this is
+agreement, not accuracy.
+
+### Did the object stand still? The solve's own tracks say
+
+A solve of scene and object together that agrees with the gyro shows where the camera was. It
+does not show that the object stood still: on a ground-truth recording of an object turned in
+the hand while the phone moved round it by 30 deg, such a solve agreed with the gyro to 0.02
+deg per step (the room carried it), the object's outlines did not object either, and the model
+ended 84 mm from the depth sensor. What tells the two apart is how long the solve could follow
+its points: a point on a body that stands still is seen from view to view for as long as it
+faces the camera; a point on an object that moves fits the room's solve only between a few
+neighbouring views.
+
+| Solve of scene and object together | Median track span, object points | ... room points | Ratio |
+|---|---:|---:|---:|
+| object standing, phone walks round (synthetic, exact truth) | 45 views | 13 | 3.5 |
+| real duck standing on a cloth (`cap8`) | 54 | 15 | 3.6 |
+| object turned in the hand, phone moves 30 deg (synthetic) | 11 | 57 | 0.19 |
+
+Below a ratio of 0.5 (`scene_min_track_ratio`) the scene's poses are not used and the object is
+posed from its own pixels. Three recordings set that limit. What the test does not see: with
+fewer than 50 tracked points on the object or on the room there is nothing to compare and the
+scene's poses pass as before; a span runs from a point's first to its last sighting, so an
+object that is lifted and put back where it stood looks followed all the way; and room pixels
+that carry the focus label by mistake count as object points and lengthen its tracks. As a second line, a capture posed
+from the scene that is refused at any later step (sensor, stereo, coverage), not only by the
+outline consensus, is solved again from the object's own pixels before the refusal stands.
+
+### Measured and not adopted
+
+- **Fewer matching pairs.** COLMAP's sequential matching (10 following views, views 2, 4, 8 ...
+  apart, loop closures by vocabulary tree) needs 3,300 pairs instead of 45,000 and one minute
+  instead of 7 to 33. On the printed fixture it registers 300 of 300 views within 0.3 deg
+  (median) of the exhaustive solve. On the real duck it registers 299 of 299 views at poses up
+  to 175 deg from the exhaustive solve (median 5.8 deg), on the toy 269 of 275 at a median 2.5
+  deg; with loop closures for every view and 29 % of all pairs the toy is still up to 38 deg
+  off. Registered is not right, again. `SfmConfig.pairs` exists and stays "exhaustive".
+- **Feature detection on object crops.** On 36 consecutive in-hand views of the toy, a crop
+  enlarged 2.1 times gives 936 instead of 475 features on the object and 499 instead of 291
+  verified matches between neighbours (1,664 and 674 with local contrast equalisation); 34 to 36
+  of 36 views register either way. On 36 views spread over the recording (2.2 s apart) 19 to 24
+  register in every variant. More features did not connect more views; closer views did. The
+  budget of 8,192 features is not what limits detection (about 700 are found on a whole frame).
+- **Full-resolution masks from object crops** (`refine_masks.py`, off): SAM's image head on a
+  crop of the 1920 px image, prompted by the tracked mask's box. Against true labels the tracked
+  outline is already 0.5 to 0.6 tracking pixels from truth away from the hand; the refined one is
+  not consistently nearer (held out: 1.25 to 1.33 px on one fixture, 0.69 to 0.59 px on a
+  synthetic scene; point prompts made it worse). The +-2 px of the nearest-neighbour upsample is
+  not the outline error that costs accuracy; the uncertain band, the hand contact and an inward
+  bias of 0.3 to 0.8 px are the candidates, untested.
+- **The background as the camera's reference** (`room.background_track`, not wired in): a sparse
+  solve of the background label (100 views, checked against the gyro, scaled by the sensor). On
+  the real recording the background is a plain sheet: a median of 6 features per view, 47 of
+  4,950 pairs verified, 9 of 100 views in the largest model. No track. The relation of an object
+  solve to a reference track (`room.relate`: one similarity per time window between the two
+  solves' cameras, static only when rotation and camera position both fit) is tested on analytic
+  trajectories; on real data it has only been run against a 33-view solve of that sheet.
+- **Reusing a gyro-rejected scene solve as the object's** (`scene_object_share`, off): saves one
+  pose solve on mixed captures; no ground-truth comparison of the two routes exists yet.
+- **Taking the static scene out of the focus label** (`stationary.StaticOnFocus`,
+  `clean_static_focus`, off): when the object moved in a room whose solve is sound, a point the
+  room's solve followed through most of the recording is the room, wherever it lies. Against
+  true labels on the recording with the identical neighbour it removes part of the leak (focus
+  pixels on other things: 26 % to 16 % at the 90th percentile), not all of it; on a recording
+  where the object itself lay still for most of the time the same rule would erase 89 % of the
+  object, and only the track test keeps it from running there.
+- **AffineGS** is unchanged and still changes nothing measurable (not used on the rerun).
+
+### A generality suite beside the regression suite
+
+`run_suite.py` asks whether a case stayed within bounds of its own earlier result. It cannot
+say that a delivered model is wrong. `server/scripts/recon/run_generality.py` (cases in
+`generality.json`) judges recordings with exact truth absolutely: every case ends as *good*,
+*degraded*, *WRONG MODEL*, *correct refusal*, *INCORRECT REFUSAL* or *CRASH*, from pose error
+(ADD), surface error (median and 90th percentile), completeness and scale against limits fixed
+before the first run, and scores whether the focus label is the right object at all. Refusing
+everything fails every case that should give a model; delivering everything fails at the first
+wrong one.
+
+```powershell
+& $py server/scripts/recon/run_generality.py --root <folder with prepared.json and jobs/> --report generality.md
+```
+
+The cases are 15 Blender recordings (1280x960, 226 frames: a speckled block with a tab, an
+articulated hand, clutter) that the reconstruction was not tuned on. First results:
+
+| Case | Outcome | Pose ADD median | Surface median / p90 | Completeness median | Focus label vs truth |
+|---|---|---:|---:|---:|---:|
+| turned in the hand, phone on a stand | good | 0.34 mm | 0.10 / 0.47 mm | 0.14 mm | 0.98 |
+| turned in the hand, put down while the phone moves 54 deg, picked up again | good | 0.20 mm | 0.12 / 1.85 mm | 0.52 mm | 0.86 |
+| object and phone move together (nothing to reconstruct from) | correct refusal | | | | 0.67 |
+| turned in the hand while the phone moves 30 deg | first run: INCORRECT REFUSAL; with the track test: WRONG MODEL | 11.0 mm | 5.8 / 16.0 mm | 5.8 mm | 0.75 |
+| standing, phone walks round (154 deg) | INCORRECT REFUSAL | | | | 0.98, then 0.56 to 0.81 |
+
+The other ten cases had not finished when this was written (`generality.md` in the experiment folder).
+
+The two failures have one cause behind them, reached by different ways. *Turned in the hand
+while the phone moves*: in the first run the scene's poses were taken for a standing object (see
+above). With the track test the object is posed from its own pixels, 159 of 159 views register,
+132 are trusted, and the model is wrong (poses 9 deg and 11 mm off): a second block of the same
+look stands on the table, the tracker takes it into the focus label whenever the target passes
+it (label agreement 0.75), and its features, which do not move with the target, enter the
+object's pose solve. Stereo contradicted the outlines (a warning) and the sensor stayed under its
+alarm (10.2 against 11.9 mm), so the model was delivered. This is the one WRONG MODEL the suite
+has found. With the true labels in place of the machine's, the same recording gives poses 0.14
+deg and 0.31 mm from truth, a surface 0.08 mm from it (F-score at 1 mm 0.85) and a scale error of
+-0.04 %: routing and pose solve are right, the labels are the cause. *Standing, phone walks round*: the poses are right (0.13 mm ADD against truth from the scene
+solve), but a second block of the same look stands beside the target and the tracker takes both
+for the target from frame 180 on (label agreement 0.56 to 0.81); the model then misses the
+sensor by 53 mm and is refused. That is a segmentation limit (an identical neighbour), not
+fixed.
+
+### Views attached wrongly, and a second pass for them
+
+The regression suite's printed fixture, solved on the scan-phase frames only (264 instead of 300
+views), registered every view and lost 98 of them to the outline consensus: the whole last hold
+after the third regrip, one unbroken run of views, 125 deg and 51 mm from truth, all with normal
+reprojection error. Nothing wrong was delivered (the trusted 166 views are 1.5 mm from truth),
+but a third of the recording was gone and the pose error rose from 0.55 to 1.5 mm. The earlier
+solve of the same recording with 36 more views had attached that run correctly.
+
+The matches for the right attachment exist: against the trusted views' points alone, the first
+dropped view finds 209 inliers at a pose 5 deg from its neighbour in time. `sfm.continue_solve`
+uses that: the trusted views' model is kept, the others are taken out, and COLMAP's mapper
+continues from there. No feature is detected or matched again. Measured offline on that solve:
+all 98 views register again in 20 s at 0.9 deg and 4.1 mm (median; trusted views 0.3 deg and 1.5
+mm). Moving the run back as one rigid piece was tried first and reaches only 12 mm: the run is
+not a displaced copy of the truth. In the pipeline (`second_pass`) the outline consensus judges
+the second solve, which is taken only if every view that was trusted before is still trusted
+and more are; the second solve is kept beside the first as `sfm/again/sfm.npz`. End to end on that
+recording, against truth:
+
+| Printed fixture, scan-phase frames | Views trusted | Pose ADD median | Scale error | Surface median / p90 | Completeness median / p90 | F-score @1 / @2 mm | Directions seen |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| first pass only | 166 of 264 | 1.52 mm | +0.80 % | 0.52 / 1.78 mm | 0.69 / 4.24 mm | 0.686 / 0.841 | 55 % |
+| with the second pass | 264 of 264 | 0.66 mm | +0.01 % | 0.39 / 2.03 mm | 0.38 / 1.93 mm | 0.756 / 0.902 | 75 % |
+| the earlier solve of 300 views, which had not gone wrong | 297 of 300 | 0.55 mm | +0.13 % | 0.35 / 1.88 mm | 0.40 / 2.33 mm | 0.748 / 0.884 | 75 % |
+
+The registered-again views do better in the finished model than their first poses suggested: the
+consensus trusts all of them and the model is back at what the undisturbed solve gave. This is
+one recording; the switch is `second_pass`.
+
+### A printed board as the static reference
+
+What stands still behind or under the object tells where the camera was, independently of the
+object. Real backgrounds have been too plain for that (above); a printed board is the same idea
+made reliable. `fiducial.py` detects a ChArUco board (9 by 12 squares of 20 mm on A4;
+`scripts/recon/make_board.py` writes the PDF with a 100 mm check line) and poses the camera from
+its known size: in metres, without the object's surface and without the depth sensor. Simulated
+on 1920 px renders it is good to 0.03 mm and 0.01 deg at 0.2 to 0.4 m and 0 to 70 deg off the
+normal, holds up to 10 px of motion blur, and takes 11 to 14 ms per frame. No real print has
+been measured; a print 0.5 % off scale is 1.5 mm at 30 cm, and a bent sheet loses frames.
+
+`board.py` decides what the board is worth for the object (`ReconConfig.board`, off):
+
+- The object's own solve says that it kept one rigid relation to the board (`room.relate`: it
+  stands on the board, or is fixed to a plate turned in the hand with it). Then every view the
+  board poses is posed, also those the object solve did not register, and the similarity between
+  the two solves' cameras gives the scale in metres.
+- The object cannot be posed from its own pixels at all. Then it is assumed to be rigid to the
+  board, the model is built in the board's frame from the outlines alone (search volume from the
+  rays through the segment, no stereo), and the outline consensus is the only check of the
+  assumption. On the analytic test scene: 1.5 mm median to the true shape or better.
+- The object is turned in the hand in front of a board that lies still: the board poses the
+  camera in the room, not the object, and nothing is taken from it.
+
+For an object fixed to a carrier the plate must be stiff and the fixing mechanical; holding both
+in one hand is not rigid, and a slip of a smooth symmetric object cannot be seen in the images.
+Against truth, on a ray-cast recording of the textured box standing on the board while the
+phone walks round it (1280x960, 180 views, the close-range depth noise preset; the board is
+found in all 180 views at 0.06 px, and the object's solve says it kept one rigid relation to it
+for the whole recording):
+
+| Standing on the board | Pose ADD median | Rotation median | Scale error | Surface median / p90 | Completeness median | F-score @1 / @2 mm |
+|---|---:|---:|---:|---:|---:|---:|
+| board not used (poses from scene and object, scale from the depth sensor) | 2.01 mm | 0.096 deg | +0.76 % | 0.43 / 1.81 mm | 0.45 mm | 0.771 / 0.890 |
+| board used | 0.01 mm | 0.006 deg | 0.00 % | 0.22 / 1.87 mm | 0.25 mm | 0.773 / 0.882 |
+
+Nearly all of the 2 mm were scale: the depth sensor's unit was 0.8 % off, the board's is its
+printed size. This is the best case a board can have (rendered flat, sharp and exactly to size);
+it shows what the route removes, not what a print on a desk will reach.
+
+The same recording with the object's own solve made to fail, so that the board alone poses it:
+180 of 180 views trusted (outline agreement 0.99), poses 0.01 mm from truth as before, no
+stereo. The outline-only surface was 4.41 mm from truth (F-score at 1 mm 0.00), which led to the
+next section. The recordings with the object put down on the board and picked up again, and
+turned in the hand in front of it, were still being evaluated when this was written
+(`board-synth/results.json` in the experiment folder).
+
+### The uncertain band made every outline shape too fat
+
+Where no hand is tracked, segmentation marks every pixel within 8 tracking pixels of the
+object's outline, inside and outside, as *uncertain* (`labels.widen_uncertain`: an untracked
+hand next to the object must not count as object). Uncertain pixels abstain from carving. The
+outline shape therefore stood a band's width outside the object in every such view: 16 to 17 px
+at 960 px width, measured, 4 mm at 30 cm. Stereo carves that away where the surface has
+texture; everywhere else it stays. On the recording posed exactly by the board, the outline-only
+model against truth:
+
+| Labels read for carving | Surface median / p90 | F-score @1 / @2 mm |
+|---|---:|---:|
+| the dataset's, band abstaining | 4.33 / 6.31 mm | 0.000 / 0.003 |
+| band turned back into the outline (`carving_labels`) | 2.01 / 4.33 mm | 0.208 / 0.503 |
+| true labels | 2.08 / 4.33 mm | 0.173 / 0.472 |
+
+The band's own geometry says where the outline was: every background pixel within the band's
+width of the object became uncertain, so an uncertain pixel deeper than that width from the
+nearest definite background was object. Read that way the labels agree with the true ones to
+0.991 and the model is what the true labels give. (Dividing the band by which side is nearer
+gives the same numbers here, 1.98 mm, and would cut off any part thinner than the band, which
+the band swallows whole; the depth rule keeps it.) The 2 mm that remain are what outlines seen from above
+cannot carve from a box. Counting the band beyond a few pixels as background without giving the
+inner half back to the object scores better still (0.85 mm) for the wrong reason: the object is
+then 8 px too small in every view, which cancels part of the outline shape's own excess.
+A view with any occluder label is left exactly as it is: the band is made only in frames
+without a tracked hand, and beside a hand uncertain means that the hand may hide the object.
+Uncertain regions of another origin in a hand-free view are read by the same rule, their rim
+towards the background as background and the rest as object. `split_outline_band` is on. Whole
+reconstructions, with poses and stereo depth taken unchanged from the runs before (made with
+the first version of the rule, the division by the nearer side):
+
+| Recording | Before | Band split |
+|---|---|---|
+| synthetic box standing on the board, truth (stereo on 85 %) | 0.43 / 1.81 mm, completeness 0.45 mm, F@2 0.890 | 0.40 / 1.77 mm, 0.40 mm, 0.899 |
+| synthetic box turned in the hand, truth (hand tracked) | 0.10 / 0.47 mm, F@1 0.879 | the same |
+| printed fixture, truth (hand tracked) | 0.39 / 2.03 mm, F@1 0.756 | 0.39 / 2.04 mm, 0.756 |
+| real duck in the hand, reference (hand tracked) | size +0.2 %, F@2 0.82 | the same |
+| real duck standing (`cap8`), reference | size -2.1 %, 1.70 / 3.88 mm, F@2 0.633 | size +2.5 %, 0.59 / 2.49 mm, F@2 0.853 |
+| real duck standing, second recording, reference | size -0.9 %, 1.50 / 3.83 mm, F@2 0.680 | size +1.8 %, 0.60 / 2.20 mm, F@2 0.862 |
+
+The captures with a tracked hand did not change in these runs (single frames in which the hand
+is not tracked carry the band and are read by the rule). The two standing recordings
+come 2.5 to 3 times closer to the reference duck (which is an estimate, built in part from
+these recordings by another method: agreement, not accuracy), and the distance that the
+section "A standing object" reported between standing and in-hand models of the same duck is
+gone. One thing changed with it that is not understood yet: on both standing recordings the
+stereo guard now discards the stereo carve (outline agreement 0.955 to 0.911 and 0.953 to 0.915,
+90th percentile of the per-view loss 0.060 and 0.051 against a limit of 0.05), so those two
+models are outline-only. The guard's limit was set while the band hid a few pixels of
+disagreement at every outline; whether stereo really cuts into the standing duck's outline or
+the limit has to move is open. On the ground-truth standing recording stereo is kept.
+
+## Two real scans with a printed sheet, and what the background can give (2026-11-13)
+
+Two recordings of the same toy duck, both with the printed board sheet in view, and the work they led to.
+Scripts and results: `ScanForgeServer/data/experiments/anyobject-20261112/scan2/`, `placements/`, `distractor/`.
+The reference duck used below is itself a phone scan (2026-11-09, standing, with its underside added): the
+figures are agreement between scans, not accuracy.
+
+| | standing on the sheet (job `20261112-220806-1f903a`) | sheet lying still, duck turned in the hand (`20261112-221207-2a4ad0`) |
+|---|---|---|
+| pose source | scene (phone turned 158 deg, 0.09 deg off the gyro) | object's own pixels (phone turned 16 deg) |
+| registered / trusted views | 291 / 229 | 297 / 258 (second pass adopted, 254 -> 258) |
+| surface points of the solve | 29,734, most of them on sheet and table | 9,175 |
+| stereo | refused by the outline guard (0.946 -> 0.868) | used, 10 % of each view filled |
+| model -> reference, median / p90 | 0.60 / 1.93 mm | 0.84 / 3.93 mm |
+| size against the reference | +2.6 % | +2.1 % |
+| coverage | underside open (20 %) | 98 % of directions, closed |
+| time | 63 min | 68 min |
+
+### Changes these scans forced
+
+- **The track test is not asked when the recording says the object stands.** The app's manifest carries the
+  workflow (`dataset.capture_workflow`: "static", "in_hand"). On the standing scan the ratio of track spans was
+  0.26, below the 0.5 limit, because a richly printed sheet lengthens the room's tracks (39 views against 10 on
+  the duck): the object would have been called "moved". With workflow "static" the test is skipped; outlines
+  and the depth sensor still judge. The test's other gaps stay (few points, an object lifted and put back, room
+  pixels labelled as object).
+- **A real print poses the camera far less exactly than a render.** Corners were found to 1.6 px (median; 0.1 px
+  on renders), 14 per view; a 1 px limit on the pose's reprojection error kept no frame. The limits are now
+  3 px and 8 corners, and such a track is only *recorded*: poses and scale are taken from a board only when its
+  track is render-like (`BoardConfig.precise_rms_px` 0.5, `precise_corners` 20, `max_scale_spread` 0.5 %). On
+  this scan the board's rotations scatter 0.8 deg against the gyro where the scene solve, reading thousands of
+  points off the same sheet, scatters 0.1 deg; its scale is 4 % below the depth sensor's (0.0598 against 0.0622
+  m per unit), with 1 % between stretches. Which of the two is right is open: the printed 100 mm line has not
+  been measured.
+- **`background_reference` (on): the background's own camera track as a record.** For an object posed from its
+  own pixels, `room.background_track` (100 frames, background pixels only, checked against the gyro) and
+  `room.relate` are run and written to `pose_source["background"]`; nothing is taken from them. Nine minutes.
+
+### What a camera track in the room can and cannot give a hand-turned object
+
+Asked by the user: any static background pixels should fix the camera and help place the object. Measured on
+the hand-turned scan, and argued independently by a second model given only the problem:
+
+- The background did place the camera: 95 of 100 frames, 490 points, 0.38 deg per step off the gyro (tilt
+  3.9 deg median, 16 deg at the 90th percentile), 0.30 m of travel at 0.72 m.
+- It placed nothing of the object. With object-to-camera = (room-to-camera) x (object-in-room), a known camera
+  in the room leaves the object's pose in the room free in every frame as long as the object moves: there is no
+  geometric constraint, only priors (a smooth path, limited speed) and outlier flags. The duck turned in all 20
+  three-second windows (15 to 56 deg each); zero seconds static. The gyro alone already says that.
+- The depth sensor's scale is the same from background points and from the duck's (0.0632 against 0.0622 on
+  the standing scan, within 1 % of each other from 0.15 to 0.4 m): the background does not correct the size.
+- It is decisive while the object rests: one object-in-room transform per placement, the camera from the room.
+  That is the standing route, and it is what a recording of "put down, walk round, turn over, walk round"
+  would use twice.
+
+**Placements, measured on ground truth (`placements/`, re-checked independently).** Three synthetic recordings
+with a rest of 4 to 10 s, object solve already 0.15-0.20 mm on the resting frames:
+
+- The fit `room.relate` / `room.fill` make today (camera centres laid on each other, a scale fitted per
+  interval) is *worse* than the object's own solve even with the true camera track: 17 % and 68 % worse in
+  median ADD on hidden frames and hidden 2 s blocks (set-down recording, gauge taken from the moving frames
+  only). Rotation is 1.6 to 10 times better; the loss is a constant 0.2-0.3 mm in where the object is put, and
+  a fitted scale that is 0.6 % off after 142 mm of camera travel.
+- Anchoring the placement at the object (the object's centre carried into the room by each frame's pair of
+  poses, median) and keeping the depth sensor's scale is 1.3 to 3 times better than the object's solve with the
+  true camera track. That fit was chosen after the fact from six, on two recordings of one object in one
+  resting pose. With the one estimated track on disk it is better on interleaved hidden frames (0.14 against
+  0.19-0.24 mm) and worse on every hidden 2 s block (0.22-0.36 against 0.16-0.20 mm).
+- No moving frame was ever called static (three recordings).
+- Decision: `fill` stays what it is, a pose for frames the object solve did not register, inside static
+  intervals. Replacing registered frames needs the object-anchored fit, a background-only track on these
+  recordings and a recording with two placements; none of that exists yet.
+
+### The room's solve can say what is not the object (`room_on_focus`, off)
+
+The suite's one wrong model (`both`): a second block of the same look stands on the table and is taken into the
+focus label from the frame in which the two touch in the image (92 of 159 frames; 11 % of the focus pixels and
+of the pose solve's observations, up to 31 % in a frame). `stationary.RoomOnFocus` asks, for every stretch of a
+track that the room's solve followed on the focus label while the object demonstrably turned, whether the
+room's cameras or the object's own explain it, keeps a room sighting only where the depth sensor agrees with the
+room point's depth, and makes the focus pixels nearest to such sightings uncertain; the object is then solved
+once more (`stationary.clean_focus`). Detection on ground truth: 91 % of the absorbed pixels and 88 % of its
+observations removed at 98 % precision, 0.07 % of the target lost; nothing touched with true labels and on a
+recording in which the object rests for 40 % of the frames. An independent re-run reproduced the figures and
+qualified them: thresholds and controls were looked at on the same recordings, recall falls from 0.97 to 0.76
+over the scan, the controls stay untouched for every setting with ratio 2 but not with 1.5, and the rule exists
+only when a scene solve does (this recording qualifies by 0.01 deg of phone turn). Rules that do not work, also
+measured: track lifetime (`clean_static_focus`: any share that catches the look-alike erases a resting object,
+32 % at 0.5), keeping the largest blob (the label is one blob), "stays put after the gyro's rotation is removed"
+(nothing stays put while the phone orbits), and the depth sensor alone (works here only because the look-alike
+stands 17 cm behind).
+
+**The model that results** (`suite/work/both_room2`, the same recording end to end with the switch on; 89 views
+cleaned, the object solved again with 2,471 points instead of 3,737):
+
+| labels | pose ADD median / p90 | rotation median | scale error | surface accuracy median / p90 | F@1 mm |
+|---|---|---|---|---|---|
+| from the tracker (the wrong model) | 11.04 / 25.59 mm | 8.97 deg | +2.43 % | 5.83 / 15.99 mm | 0.07 |
+| from the tracker, `room_on_focus` | 0.40 / 0.93 mm | 0.20 deg | -0.02 % | 0.35 / 13.13 mm | 0.69 |
+| true labels | 0.31 / 0.86 mm | 0.14 deg | -0.04 % | 0.08 / 0.69 mm | 0.85 |
+
+The poses are those of true labels, and 156 of 159 views are trusted (132 before). The surface is not that of
+true labels: at the end the hand held, ridges of the fingers remain where true labels leave clean cut-outs (9 %
+of the tracker's focus pixels lie on the hand; the rule does not address that), which is the 13 mm at the 90th
+percentile. The switch stays off until the generality suite has run with it.
+
+Three faults found by a cross-model review of the first version and fixed before this run: (1) the band rule
+(`carving_labels`) read the pixels the rule had made uncertain as an outline band and turned them into
+background or object again (126,758 pixels to background on this recording; only 113 views were trusted then).
+`hull_views` now turns the band back on the labels as they were and keeps what the hook took out uncertain
+(`RoomOnFocus.removed_pixels`, `plain`). (2) `_triangulate` returned a point after three undamped steps with
+no check; cameras that see a point from one direction (a roll about the optical axis) gave a point behind the
+cameras, which counted against the object. It now takes a step only if it fits better, and returns None
+(no opinion) for a point behind a camera or seen under less than 2 deg of parallax. (3) The retry after a late
+refusal of scene poses (`reconstruct` with `forced`) solved the object without the cleaning.
+
+### Why stereo is refused or thin on these scans
+
+`scan2/stereo_guard.py` rebuilds hull, stereo merge and guard of a finished revision from its files and a
+folder of depth maps (it reproduces the pipeline's three guard figures to three decimals).
+
+- **The outline shape is fat.** The pose solve's own surface points on the duck lie a median 1.5 mm (standing)
+  and 1.3 mm (in hand) *inside* the outline shape; a quarter of them lie on it. Stereo depth lies 2.4 to 3.6 mm
+  (standing) and 1.5 to 1.8 mm (in hand) inside it. This is most of the "2 to 3 % too large".
+- **Standing scan: stereo is rightly refused.** The depth maps agree with their neighbours (0.25 mm scatter), but
+  at the pixels where the solve has a surface point they differ from it by 1.3 mm (0.2 mm on the hand-turned
+  scan), pixel by pixel, not view by view; merged, they put 60 % of those points more than 0.5 mm outside the
+  model, take 26 % of the hull's volume and make the model worse against the reference (0.82 -> 1.77 mm). A
+  median instead of a mean, a wider solid band, six agreeing views: none repairs it. The duck is dark in this
+  recording (median grey 20 of 255 inside the mask, 48 in the hand-turned one): the white sheet filled the frame
+  under evening light.
+- **Hand-turned scan: stereo is thin because its views are far apart.** `mvs.select_views` spreads 120 views as
+  far apart as possible; over a full sphere that is 15 deg between a view and its partners (7 deg on the
+  standing scan). Before the cross-view check 90 % of the depth is noise, not a common shift: matching fails, the
+  poses are not the cause (per-view offsets against the solve's points 0.10 mm).
+- **Not the hand.** Surface that the hand's label dominates is 0.7 % of the model's area and 1 % of the area
+  more than 3 mm from the reference; the error sits in hollows (neck, under beak and tail) and on the base.
+
+**Dense stereo for hand-turned objects (`stereo_dense`, off).** Every trusted view, each compared with its six
+neighbours before and after in time (`MvsConfig.partners="time"`), and a view claims solid space 3 mm behind its
+surface instead of 1 mm. On the hand-turned duck (258 views, 59 instead of 30 minutes of stereo):
+
+| merge | fill | outline agreement (guard) | solve's points outside by > 0.5 mm | size vs reference | model -> ref | ref -> model |
+|---|---|---|---|---|---|---|
+| outline shape alone | | 0.944 | 12 % | +3.7 % | 1.06 / 4.11 | 0.91 / 2.92 |
+| pipeline: 120 spread views, 1 mm | 10 % | 0.937 (passes) | 25 % | +2.0 % | 0.83 / 3.93 | 0.66 / 2.17 |
+| dense, 1 mm behind | 18 % | 0.905 (refused) | 41 % | -1.0 % | 0.84 / 3.44 | 0.59 / 1.73 |
+| dense, 3 mm behind | 18 % | 0.928 (passes) | 29 % | -0.3 % | 0.79 / 3.58 | 0.53 / 1.58 |
+| dense, 3 mm, six views, median | 18 % | 0.933 (passes) | 28 % | +0.4 % | 0.72 / 3.34 | 0.52 / 1.51 |
+
+(mm, median / p90; closed meshes including the base.) Density and partners were changed together, so their
+shares are not separated; one recording; the ground-truth suite has not run with it.
+
+### Why the outline shape is fat: its vote, not the labels (2026-11-14)
+
+The first guess was the labels. It was wrong. Scripts in `anyobject-20261112/scan2/`.
+
+**The labels sit on the image's edge** (`outline_vs_edge.py`: along the outline that carving reads, the steepest
+grey step across it, about 45 views and 22,000 outline samples per scan, away from the hand). The edge lies a
+median 0.75 px (standing) and 0.5 px (in hand) of the 1920 px image *outside* the label, 0.09 and 0.06 mm at the
+duck: the label is a hair thin, not fat. Medians per view: -2.0 to +1.0 px and -1.5 to 0 px.
+
+**The vote keeps what few views contradict** (`hull_votes.py`, `hull_rules.py`: voxels of ground-truth runs by
+their true distance outside the object). One pixel of the outline maps (960 px wide) is 0.45 mm at the object
+in the suite's recordings and 0.25 mm on the real ducks at 17 cm. A voxel 1 to 2 mm outside the true surface is
+seen outside the outline by a median 3 to 4 % of the views, and by 2 to 3 px; the vote allows 4 % and counts
+only more than 1 px, so half of those voxels survive. Beyond 2 mm, 62 to 84 % of the surviving voxels have no
+contradicting view at all: that part is what outlines cannot carve. A rule that counts views which see the
+voxel *far* outside separately (`hull_far.py`) gains nothing: the views that contradict the excess do so by a
+little, like the views that are a little wrong.
+
+Outline shape alone against truth (`hull_truth.py`; median distance outside truth, F-score at 1 mm, share of
+the surface cut more than 0.3 mm into truth). `turntable_hand` and `setdown` have the tracker's labels, `both`
+the true ones; `setdown`'s cut is its unseen underside in every row.
+
+| margin, allowed share | turntable_hand | setdown | both (true labels) |
+|---|---|---|---|
+| 1 px, 4 % (the consensus's vote) | 1.94 mm, 0.29, 0.5 % | 1.54, 0.21, 21.7 % | 2.23, 0.20, 0 % |
+| 1 px, 2 % | 1.10, 0.47, 1.2 % | 1.06, 0.29, 22.7 % | 1.53, 0.30, 0 % |
+| none, 4 % | 1.50, 0.40, 3.9 % | 1.16, 0.28, 23.9 % | 1.83, 0.32, 0.6 % |
+| none, 2 % | 0.68, 0.61, 6.9 % | 0.66, 0.41, 25.3 % | 1.10, 0.50, 1.5 % |
+| none, 1 % | 0.40, 0.64, 14.1 % | 0.53, 0.45, 25.2 % | 0.82, 0.59, 1.9 % |
+| none, none | -0.20, 0.58, 44 % | 0.13, 0.52, 29.9 % | 0.28, 0.65, 4.7 % |
+
+The two real ducks, outline shape alone against the reference duck (`hull_real.py`; size, reference to model
+median / p90 in mm):
+
+| margin, allowed share | standing | in hand |
+|---|---|---|
+| 1 px, 4 % | +3.3 %, 0.69 / 2.68 | +3.7 %, 0.91 / 2.92 |
+| 1 px, 2 % | +2.1 %, 0.57 / 2.36 | +1.7 %, 0.62 / 2.06 |
+| none, 4 % | +2.0 %, 0.54 / 2.40 | +2.5 %, 0.66 / 2.32 |
+| none, 2 % | +0.9 %, 0.55 / 2.25 | +0.5 %, 0.54 / 1.96 |
+| none, 1 % | -0.4 %, 0.66 / 2.51 | -1.2 %, 0.67 / 2.34 |
+
+With no margin and 2 % the hand-turned duck's outline shape alone is as near to the reference as its dense
+stereo model (0.53 / 1.58). With 1 % both ducks are carved too small.
+
+**`tight_outline` (off).** The shape that becomes the model (step 4) is carved with no margin and 2 %
+(`tight_outline_margin_px`, `tight_outline_tolerance`); the consensus keeps its own vote, so the trusted views
+do not change. The 4 % and the pixel were set as a safe bound for stereo, which can only take volume away; as
+the model itself the bound is 1 to 2 mm too far out. Not measured yet: what stereo makes of the tighter bound
+(a dent the outlines cut cannot be filled again) and thin parts. `queue4.py` runs the ground-truth cases and
+both real scans through the whole pipeline with it after the suites of `queue3.py`.
+
+### The key ground-truth cases with these defaults, and two defects they showed (2026-11-14)
+
+`queue3.py`, first step (`generality-v3-key.md`; the code of 2026-11-14 08:00, frozen in `code_snapshot_20261114`):
+
+| case | outcome | pose ADD | surface median / p90 | views trusted |
+|---|---|---|---|---|
+| turntable_hand | good | 0.34 mm | 0.10 / 0.46 mm | 159 / 159 |
+| both | degraded | 0.96 mm | 0.74 / 12.74 mm | 120 / 159 |
+| camera_orbit | refused wrongly (as on 2026-11-12) | | | |
+| setdown | stopped with an error (good on 2026-11-12) | | | |
+| co_motion | refused rightly | | | |
+
+**setdown: scene poses for an object that was carried about.** The object is turned in the hand, put down and
+picked up again while the phone moves 54 deg. The gyro confirms the scene's solve, and the track test passes it
+(the object's points are followed over a median 18 views, the room's over 30: 0.6 against a limit of 0.5; on
+2026-11-12 another solve of the same recording had failed that test). The object's surface points under those
+poses are triangulated wherever their short tracks meet: their box is 3.2 m for an object 0.16 m across, and
+carving a box of that size is refused by `hull.carve` with an error nobody caught. Now (`check_views`): scene
+poses are refused for the object when the box of its points is more than 4 times (`scene_max_spread`) the size
+the views show (`verify.apparent_size`: the diagonal of the outline's box at the distance of the points'
+median, median over views), and the object is posed from its own pixels as after any other refusal of the
+scene's poses. The ratio is 20.5 on this recording, 2.6 on camera_orbit, 1.6 on the real standing duck. The
+voxel of both carvings is also never smaller than the box's side / 800, so that no box can be too large to
+carve.
+
+**camera_orbit: the table was the hand.** The tracker's hand detector returned the rendered wooden table (skin
+coloured) in every frame: 52 % of the frame in the median, up to 71 %, at two or three image borders. It stands
+in front of the dark room behind it and so passed the depth test for occluders. As an occluder it abstains from
+carving and is no background: the outline shape had nothing round the object to be carved by, and the model was
+refused 53 mm from the depth sensor on both pose sources. Real hands in three recordings cover 9 to 11 % of the
+frame in the median, at most 15 %, at one border (two in 35 of 1200 frames, never three). Now
+(`track_video.hand_is_scene`): one detection that covers 35 % of the frame, or 20 % while reaching three
+borders, is scenery and never becomes the hand (event `hand_rejected_as_scene`). Segmented again, the recording
+has no hand label, and with unchanged reconstruction settings it gives a model: all 151 views registered, 105
+trusted, pose ADD 0.14 mm, surface 0.19 / 1.75 mm, F-score at 1 mm 0.81 (`suite2/work/camera_orbit_fix`). The
+46 views not trusted are the last part of the recording, where the tracker takes a second box of the same
+pattern into the focus label (the defect of case `both`; `room_on_focus` is the switch for it).
+
+**The same cases with `stereo_dense` and `room_on_focus` on** (`generality-v3x-key.md`, same code and labels):
+
+| case | outcome | pose ADD | surface median / p90 | views trusted | time |
+|---|---|---|---|---|---|
+| turntable_hand | good | 0.34 mm | 0.12 / 0.33 mm | 159 / 159 | 1988 s (1014 s without) |
+| both | degraded | 0.40 mm (0.96) | 0.22 / 13.20 mm (0.74 / 12.74) | 156 / 159 (120) | 2548 s (1760 s) |
+| camera_orbit | refused wrongly (old labels) | | | | |
+| setdown | good | 0.21 mm | 0.16 / 1.25 mm | 156 / 159 | 1834 s |
+| co_motion | refused rightly | | | | |
+
+setdown ran through here because this solve of the scene failed the track test (the same recording passed it
+in the run above): the test sits on its limit for this recording, which is why the spread test was added.
+
+**both: what is left is the hand, inside the focus label.** `room_on_focus` repairs the poses (0.96 -> 0.40
+mm) and the views (120 -> 156 trusted), and the object's own surface is on truth (median 0.22 mm). The 90 %
+figure is one mass at the held end, up to 28 mm outside truth, 24 % of the model's surface: the fingers
+(`scan2/where_wrong.py`, `both_v3x_wrong.png`). The recording has no hand label at all. The detector did find
+the hand (frames 21 to 23 and 174), and each time the tracker dropped it as "the target" (`hand_is_target`:
+more than 20 % of the detection lies on the target), because the mask that the tap gave already held the
+fingers, which lie in front of the box. A hand that never changes its grip is rigid with the object; only
+the label can take it out, and with the true labels the same recording gives 0.08 / 0.70 mm. Not changed: the
+rule exists because a part of a real toy was detected as a hand, the fingers here are magenta ellipsoids
+that no skin test knows, and on the real hand-held recordings the hand is labelled (9 to 11 % of the frame).
+Open: tell a hand lying on the object from a part of the object (skin colour of the detection against the
+rest of the mask; SAM's part masks at the tap).
+
+**The regression suite with the same code** (`regression-v3.md`, results `*anyobject3_20261113`; bounds of
+2026-11-10). It fails, in three kinds:
+
+- *View counts, by construction:* poses now use the scan phase's frames only (120 of 150, 264 of 297, 233 of
+  299 ...), and every case's count is below its bound. The bounds need a new baseline.
+- *Small:* `turn_a` with true masks F-score at 1 mm 0.733 (bound 0.741, baseline 0.771; all its other figures
+  pass); `fixture_b` rotation 0.58 deg (bound 0.56; pose ADD 0.66 mm passes); `fixture_a` is refused as it
+  should be, but by the depth sensor (16 mm) instead of by the outlines.
+- *The two real standing ducks, size and stereo:* the model is far nearer to the reference (model to reference
+  1.65 -> 0.60 mm and 1.53 -> 0.60 mm in the median, F-score at 2 mm 0.65 -> 0.85 and 0.67 -> 0.86), but
+  stereo is thrown away by the outline guard (0 % of the vertices measured, 38 % and 34 % before), so the
+  model is the outline shape and too large: +2.6 % and +2.1 % against the reference (-1.1 % and +0.3 % before).
+  This is what `tight_outline` is for; `queue4.py` runs the suite once more with it (`suite_tight.json`,
+  `regression-v4t.md`).
+
+The hand-turned real duck is slightly better on every figure (size +1.1 %, model to reference 0.90 / 4.46 mm).
+
+**The other ten ground-truth cases, defaults** (`generality-v3-rest.md`, first eight): release_recontact,
+regrip, underside good; foreground_crossing degraded but within its expectation; two stopped with an error
+and one degraded:
+
+- *exit_reentry (object leaves the frame and comes back): a broken solve was given a unit.* The object's own
+  solve registers 130 of 131 views at 0.73 px, but in two thirds of them its points sit practically at the
+  camera: the depth sensor's scale per frame differs by eight orders of magnitude between frames (median
+  absolute deviation 100 % of the scale), the median of them is 5.7 million metres per unit, and the carving
+  box of 1.2e8 m stopped the run. Now `scale.metric_scale` refuses when the frames disagree by more than 25 %
+  (`MAX_RELATIVE_MAD`): all 99 finished runs on record are at most 2.4 %, median 0.8 %. A refusal is what the
+  case allows ("open").
+- *feature_covered (the distinguishing mark covered for half the scan): COLMAP built no model.* COLMAP 4's
+  mapper exits with an error when it builds no model at all ("Failed to create any sparse model"); `run_sfm`
+  expected an empty result and the error stopped the run before the refusal "too few views connect" with its
+  diagnosis. Now an empty mapper result is that refusal; any other failure of a COLMAP step is still an error.
+- *clutter (clutter crossing behind the object): degraded by the hand, not the clutter.* Surface 0.53 / 14.6
+  mm; 27 % of the model is more than 3 mm outside truth, all of it at the held end (up to 33 mm), and the
+  recording has no hand label: the same grip and the same cause as `both` below (the fingers are in the
+  focus label). The clutter behind the object did not enter the label.
+
+- *same_depth_distractor (a box of the same pattern at the same depth): WRONG MODEL*, pose ADD 4.37 mm,
+  surface 2.89 / 15.6 mm, 80 of 144 views trusted. The phone stood still (0 deg), so the object is posed from
+  its own pixels and there is no room solve, and `room_on_focus` cannot act. From about frame 130 to 180 the
+  tracker takes the standing box into the focus label (IoU against truth 0.94 -> 0.40, the label more than
+  doubles); here the hand is labelled. *A 2D shortcut does not work* (`scan2/still_focus.py`: focus points
+  tracked by optical flow against the background's image motion, a homography of the background label): the
+  turned object often pauses (in a median frame 47 % of its true points move with the background within 1 px,
+  in some frames all of them), and what stands in the room does not move with the background either (median
+  2.9 px off: the background's motion is the table plane's, and anything standing up from it has parallax as
+  soon as the phone moves at all). Telling a resting look-alike from a resting object needs the room's 3D
+  solve, which needs the phone to move. Open: the tracker side (a second region of the same appearance that
+  joins the mask between frames).
+- *locally_symmetric (plain cylinder with one tab)* stopped the same way as feature_covered (COLMAP built no
+  model); with the fix it is the refusal "too few views connect". exit_reentry's labels follow the wrong
+  object after it comes back (focus IoU 0.47), which is where its broken solve comes from.
+- *support_contact* had not been segmented: its preparation on 2026-11-12 failed with an error that no longer
+  exists (`seed_problem` undefined); prepared again 2026-11-14 (job `20261114-180105-660c8c`).
+
+**The same ten cases with `stereo_dense` and `room_on_focus` on** (`generality-v3x-rest.md`): release_recontact,
+regrip, underside good as before (underside surface median 0.39 -> 0.27 mm); exit_reentry refused instead of
+stopped; clutter better on every figure (surface median 0.53 -> 0.37 mm, F-score at 1 mm 0.675 -> 0.729) but
+classed WRONG MODEL because its 90 % figure, the fingers, is 15.2 mm against a limit of 15; same_depth_distractor
+pose ADD 4.37 -> 0.67 mm but surface p90 15.6 -> 22.3 mm; `room_on_focus` did not act on any of them (the phone
+turned less than 30 deg). One real regression, from `stereo_dense`:
+
+- *foreground_crossing: degraded (0.20 / 1.31 mm) -> WRONG MODEL (0.23 / 20.3 mm).* COLMAP wrote depth maps for
+  all 146 views, and 138 of them were empty inside the mask: the views were compared with their six neighbours
+  in time, and in this recording the object rests for long stretches, so consecutive views differ by a median
+  0.5 deg and the six neighbours spanned 2.5 deg (same_depth_distractor: 0.3 deg per view; the real hand-turned
+  duck 7.9, turntable_hand 2.3). Without baseline there is no depth; 38 % of the model stayed outline shape
+  (8 % before) and bulged up to 41 mm. Now (`mvs.partner_list` with the views' directions, `MvsConfig.
+  time_min_deg` 3, `time_max_deg` 60, `time_window` 90): walking away in time, a view takes only views at least
+  3 deg from it and from the partners already taken; with fewer than two it gets COLMAP's choice. A steadily
+  turned object keeps its plain neighbours (test). `queue5.py` reruns both cases and the real duck with it.
+
+`queue4.py` reruns the four cases that stopped or were refused wrongly first (`generality-v4-fixed.md`).
+
+`suite/prepared.json` now points camera_orbit at the new segmentation (the old one is kept under
+`dev_camera_orbit_v0_r0_table_as_hand`); results `_v3` and `_v3x` of that case are from the old labels.
+`queue4.py` reruns both cases with the fixes first (`generality-v4-fixed.md`).
+
+### Open after these scans
+
+- A length of the duck measured with a caliper, or a printed benchmark object: outline shape, solve's points,
+  stereo and reference differ by 1 to 3 mm and no real measurement says which is right. The same for the 4 %
+  between board and depth sensor.
+- More light on the object for standing scans on a bright surface (or exposure metered on the object).
+- `tight_outline` through the whole pipeline (queue4); if stereo models lose surface to it, use the tight shape
+  only where stereo measured nothing.
+- Placements with an object-anchored fit and a background-only track; a recording with two placements.
+- `room_on_focus` on a look-alike at the target's distance and on real recordings.
+
+## Defaults chosen by eye, a texture trial, and stereo that resumes (2026-11-15/16)
+
+Experiments in `data/experiments/anyobject-20261112/` (queues 4 to 8, each from a frozen copy of the code).
+
+### The reference duck is not ground truth
+
+Until now the real ducks were scored against `data/reference_duck/2026-11-09-stationary-121357/
+reference_with_bottom/duck_reference_neutral.glb`. That model is itself a phone scan: a silhouette-led shape
+from the two standing recordings `cap8` and `baseline` (the same recordings as the regression suite's standing
+duck cases), scaled by the same phone's depth sensor, with a partial underside from the in-hand recording. Its
+own report calls it "an estimated development reference, not verified physical ground truth", with an outward
+bias of the silhouette envelope and several millimetres of disagreement with the depth sensor. Projected into
+the photos with our solves (placed by each run's fitted rigid transform) it does follow the outlines closely,
+which is exactly what it was built from; that cannot show its hollows or its scale. The user ruled it out on
+2026-11-16. Distances to it (`against_reference.json`, the regression suite's real-duck rows) measure agreement
+between two phone-derived shapes, not accuracy, and no decision below rests on them. (Found on the way: in the
+reference package as it stands, the cap8 masks and poses no longer reproduce its own silhouette check, IoU 0.07
+instead of 0.94; the package's world-frame mesh was rewritten after that check. Not pursued.)
+
+Real accuracy needs a caliper measurement of the duck or a printed benchmark object with known geometry
+(docs/PRINT-BENCHMARK.md); the synthetic suites keep their exact ground truth.
+
+### Judged by eye
+
+Every model of the two real board scans (2026-11-12) and of the older standing recording `cap8` was rendered
+the same way (neutral shading, five views, one coloured; `fusion/clean/render.py`, placed only to face the same
+way) and shown side by side:
+
+| letter | settings | standing duck | duck turned in the hand |
+|---|---|---|---|
+| A | defaults before 2026-11-16 | outline shape, stereo refused | stereo used, ~10 % per view |
+| B | `tight_outline` | **cleanest and best overall** (user) | |
+| C | `tight_outline` + `stereo_keep_outline` | most correct overall shape, but rough and pitted | **best of five** (user) |
+| D | `tight_outline` + `stereo_dense` (old time partners) | | |
+| E | `stereo_dense` (partners with the 3-60 deg rule) | | more detail, noisier than C |
+
+What the label-free figures said agrees with that. On the standing duck C's carving goes 1.2 mm deeper than the
+depth sensor in the signed median (B: 0.0 mm), the error of a group of farther views that read 2-3 mm too deep
+between the solve's points (`fusion/CONCLUSION.md`). In the regression suite (`regression-v6k.md` against
+`regression-v4t.md`) the ground-truth cases were about neutral with `stereo_keep_outline` (one printed partial
+turn worse at the 90 % figure, 10.8 against 6.5 mm), and so were the key generality cases (`generality-v6k-key.md`).
+`tight_outline` alone was about neutral on every ground-truth case (`regression-v4t.md`, `generality-v4t-*`).
+
+**Cleaning C on standing objects did not work.** Four attempts on CPU from the saved depth, each checked by an
+independent reviewer (`fusion/clean/{mesh_post,displacement,field_smooth,strict_votes}`): cleaning C's mesh
+(pits filled, shards removed, smoothed), moving B toward C's low-pass displacement, smoothing the fused field
+before meshing, and carving only where many distance-weighted views agree over a patch. All four were cleaner
+than C and left the in-hand duck practically unchanged (except the displacement method, which stays at B
+there); on the standing ducks all four landed between B and C, and the user still preferred B. The far views'
+error is in the depth itself, so no filter can tell it from a real hollow; better standing stereo needs a better
+capture (light on the dark glossy object, closer views).
+
+**Now the defaults:** `tight_outline` on; `stereo_keep_outline` on, but only for an object posed from its own
+pixels (`pipeline.keeps_outline`: `pose_source["used"] == "object"`, the hand-turned case). A standing object
+posed from the room keeps the all-or-nothing guard (`report.stereo.kept_outline.skipped` says so); on the real
+standing ducks that guard refuses stereo, which gives B. `stereo_dense` stays off; C with dense stereo is being
+judged (`real/scan2_keep_dense`, queue8). The regression bounds were rebaselined with these defaults (queue9,
+`suite.json`).
+
+### Texture: vertex colours stay
+
+The user had found the early static scans better looking; that early result was Apple Object Capture, and our
+models carry one colour per vertex (a trimmed mean of the views that see it), no texture atlas. Trial
+(`texture/`, `RESULTS.md`): render the coloured model into every 8th trusted frame that was not used for
+colouring and compare with the photo (mean absolute error, SSIM, gradient correlation, sharpness). OpenMVS 2.4
+TextureMesh on the CPU (`--cuda-device -2`; its global seam levelling crashes with 0xC0000409, local levelling
+corrupts the atlas) was unusable; a native best-view atlas (Potts labelling, charts, shelf packing) was sharper
+but had seams and baked highlights; a hybrid (vertex colour plus clamped high-pass of the best view, gain 0.6)
+trailed vertex colours by only 0.0015 SSIM on both scans. Vertex colours won on error and SSIM. Parked: what
+limits sharpness is the capture (the glossy dark duck about 270 px across, motion blur), not the colouring.
+
+### Stereo time, reuse and resume
+
+PatchMatch stereo is 85-95 % of a run. Measured on 2026-11-16:
+
+- **Reuse missed on floating-point noise.** Solving the same poses again changes them by up to 5e-12 relative;
+  the stereo cache hashes the COLMAP text model, so 10-30 minutes of depth were recomputed for nothing. `mvs.
+  prepare` now writes that model with 7 significant digits (`mvs._num`: under 0.001 px, about 10 nm at scan
+  distance), and keeps a model file already written when the new one says the same up to 1e-6 relative or 1e-9
+  absolute (`_same_numbers`), since a value on a rounding boundary still flips its last digit (Sol's review).
+  Every existing stamp misses once. Also `_fingerprint` no longer includes the time-partner settings unless
+  `partners == "time"`.
+- **Interrupted stereo resumes.** COLMAP's patch_match_stereo skips a view whose depth and normal maps exist (one
+  missing view of 260 took 8 s instead of the whole two-hour pass). `run_mvs` now writes `inputs.pending` once
+  the partner list is in place; a later run with the same fingerprint skips the undistorter, removes maps an
+  interruption cut short (`_drop_incomplete_maps`) and lets COLMAP do the rest. COLMAP makes every photometric
+  map before any geometric one, and a geometric map reads its partners' photometric maps, so if any photometric
+  map has to be made again, all geometric maps are made again too. Test:
+  `test_interrupted_stereo_continues_where_it_stopped`.
+- **The GPU is busy, not idle.** It draws about 60 of 400 W at "100 %": PatchMatch keeps one small image in
+  flight. Three workers in one process (`gpu_index 0,0,0`) were slower (388 against 221 s for 24 views) and two
+  processes only take turns, so neither helps. What saves time is not recomputing: fusion-only experiments
+  replay saved depth on the CPU (`fusion/replay/replay.py`).
+
+### Open
+
+- A caliper length and two widths of the duck, or a printed benchmark object: the only way to measure accuracy
+  on real captures.
+- Better standing-object stereo through the capture (light, distance, sharper frames).
+- Fingers in the focus label (`both`, `clutter`) and the resting look-alike (`same_depth_distractor`).
+
 ## The static scene
 
 A room is not an object with an outline, so this
@@ -708,8 +1453,14 @@ outline audit (`research/cue_audit/report.md`). Each of those rests on one recor
 
 Kept here so they are not rediscovered from scratch; each needs a ground-truth win first.
 
-- More object features (crops or a higher detection budget), and matching fewer pairs.
-- Re-registering dropped views by tracking the outline from trusted neighbours.
+- More object features (crops or a higher detection budget), and matching fewer pairs: both measured on
+  2026-11-12 and not adopted (see "Measured and not adopted").
+- Re-registering dropped views: done from their own matches against the trusted model (`second_pass`);
+  tracking the outline from trusted neighbours is still open.
+- Keeping static scene out of the focus label of a hand-held object: built as `room_on_focus` (off), see
+  "The room's solve can say what is not the object".
+- Posing a resting object from the room (placements): measured, not adopted, see "What a camera track in the
+  room can and cannot give a hand-turned object".
 - Using the combined solve for the scene path too when the phone walked (the background-only
   solve registers 245 views with a travel ratio of 0.26, the combined one 297 with 1.92); needs
   the scene path's own held-out measure. - Calibrating the constant camera-to-sensor rotation

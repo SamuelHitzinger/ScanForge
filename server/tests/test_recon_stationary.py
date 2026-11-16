@@ -237,6 +237,64 @@ def config(**changes):
     return module("pipeline").ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0], **changes)
 
 
+# --------------------------------------------------------------------------- motion by time window
+
+def test_motion_windows_tell_lying_still_from_turned_in_the_hand():
+    """Rotation of the solved object in the room, by time: still while the phone walks, turning in the
+    hand, and quiet when nothing turns. Rates are per second, so the frame spacing does not matter."""
+    def axis(deg, about="z"):
+        return Rotation.from_euler(about, deg, degrees=True).as_matrix()
+
+    def recording(step_s):
+        rotations, poses, times = {}, {}, {}
+        for i, t in enumerate(np.arange(0.0, 30.0, step_s)):
+            phone = axis(10.0 * min(t, 10.0))                                   # walks 10 deg/s for 10 s, then rests
+            turned = axis(30.0 * min(max(t - 10.0, 0.0), 10.0), "x")            # the hand turns the object 30 deg/s, 10..20 s
+            T = np.eye(4)
+            T[:3, :3] = phone.T @ turned                                        # object -> camera
+            rotations[i], poses[i], times[i] = phone, T, 100.0 + t
+        return poses, rotations, times
+
+    for step_s in (0.2, 0.5):
+        motion = A.motion_windows(*recording(step_s), window_s=5.0)
+        assert [w["state"] for w in motion["windows"]] == ["still", "still", "turning", "turning", "quiet", "quiet"]
+        assert motion["windows"][0]["phone_deg_s"] == pytest.approx(10.0, abs=0.2)
+        assert motion["windows"][2]["segment_deg_s"] == pytest.approx(30.0, abs=0.5)
+        assert motion["seconds"]["still"] == pytest.approx(10.0, abs=1.0)
+        assert motion["seconds"]["turning"] == pytest.approx(10.0, abs=1.0)
+    # Frames without an attitude or a time are left out, a gap in the recording is not bridged, and
+    # with nothing to compare there is no record.
+    poses, rotations, times = recording(0.2)
+    gap = {i: t for i, t in times.items() if not 105.0 <= t < 107.0}
+    states = [w["state"] for w in A.motion_windows(poses, rotations, gap, window_s=5.0)["windows"]]
+    assert states == ["still", "still", "turning", "turning", "quiet", "quiet"]
+    assert A.motion_windows(poses, {}, times) is None and A.motion_windows(poses, rotations, {}) is None
+
+
+# --------------------------------------------------------------------------- frames of the scan phase
+
+def test_pose_frames_are_the_scan_phase_only():
+    """Aiming, focus lock and countdown precede the scan in every recording; they are not views of it."""
+    def frames(phases):
+        rows = [SimpleNamespace(id=i, rgb_working="w.jpg", phase=p) for i, p in enumerate(phases)]
+        return SimpleNamespace(usable=lambda segment=1: rows)
+
+    recording = [None] * 30 + ["settle"] * 10 + ["upright"] * 8 + ["scan"] * 100
+    assert F.select_frames(frames(recording), 1, F.SfmConfig()) == list(range(48, 148))
+    thinned = F.select_frames(frames(recording), 1, F.SfmConfig(max_frames=10))
+    assert len(thinned) == 10 and thinned[0] == 48 and thinned[-1] == 147
+    # With several labels the same rule holds; without phases, or with too short a scan, every frame is kept.
+    assert F.select_frames(frames(recording), (0, 1), F.SfmConfig()) == list(range(48, 148))
+    # A small full-size budget: the tapped frame (before the scan) and 19 scan frames have working images.
+    # The scan phase is chosen first, so the tap's frame does not come back through the size preference.
+    rows = [SimpleNamespace(id=i, rgb_working="w.jpg" if i == 5 or (i >= 48 and i % 5 == 0 and i < 143) else None,
+                            phase=p) for i, p in enumerate(recording)]
+    picked = F.select_frames(SimpleNamespace(usable=lambda segment=1: rows), 1, F.SfmConfig())
+    assert 5 not in picked and picked == list(range(48, 148))
+    assert F.select_frames(frames([None] * 40), 1, F.SfmConfig()) == list(range(40))
+    assert F.select_frames(frames(["settle"] * 30 + ["scan"] * 19), 1, F.SfmConfig()) == list(range(49))
+
+
 # --------------------------------------------------------------------------- masks of several labels
 
 def test_mask_of_several_labels_keeps_every_outline_out():
@@ -275,6 +333,40 @@ def test_one_label_keeps_its_identity_in_the_pose_problem(tmp_path, monkeypatch)
         with pytest.raises(Stop):
             sfm.run_sfm(None, segment, tmp_path, frame_ids=[0, 1, 2])
     assert seen == [1, 1, (0, 1), 0] and [type(s) for s in seen] == [int, int, tuple, int]
+
+
+def test_a_mapper_that_builds_no_model_is_a_refusal_not_a_crash(tmp_path, monkeypatch):
+    """COLMAP 4's mapper exits with an error when it builds no model at all; that is "too few views
+    connect", with the diagnosis written, and any other failure of a COLMAP step is still an error."""
+    sfm = module("sfm")
+    errors = module("errors")
+    from scanforge_server.tools import ToolError
+
+    obs = SimpleNamespace(K_for=lambda size: K, revision="r")
+    def prepare(obs, ids, segment, work, config):
+        for folder in ("images", "masks"):
+            (Path(work) / folder).mkdir(parents=True, exist_ok=True)
+        return list(ids), SIZE
+
+    monkeypatch.setattr(sfm, "prepare", prepare)
+    fake_colmap = tmp_path / "colmap.exe"
+    fake_colmap.write_bytes(b"not a program")                # the cache fingerprint reads the executable
+    monkeypatch.setattr(sfm, "colmap_executable", lambda: fake_colmap)
+    monkeypatch.setattr(sfm, "database_summary", lambda *a, **k: None)
+    failing = {"step": "mapper"}
+
+    def run(command, log, **kwargs):
+        if command[1] == failing["step"]:
+            raise ToolError("colmap.exe failed (exit 1): E20261114 16:44:27 sfm.cc:310] Failed to create any sparse model; "
+                            "see colmap.log" if failing["step"] == "mapper" else "colmap.exe failed (exit 1): out of memory")
+
+    monkeypatch.setattr(sfm, "run", run)
+    with pytest.raises(errors.NotReconstructable, match="too few views of the chosen segment connect \\(0 of 12\\)"):
+        sfm.run_sfm(obs, 1, tmp_path / "a", frame_ids=range(12), reuse=False)
+    assert (tmp_path / "a" / "diagnosis.json").is_file()
+    failing["step"] = "exhaustive_matcher"
+    with pytest.raises(ToolError, match="out of memory"):
+        sfm.run_sfm(obs, 1, tmp_path / "b", frame_ids=range(12), reuse=False)
 
 
 # --------------------------------------------------------------------------- the gyro
@@ -509,6 +601,132 @@ def test_scene_that_cannot_pose_the_object_falls_back_to_its_own_pixels(tmp_path
     assert "posed from its own pixels" in record["reason"]
 
 
+@pytest.mark.parametrize("share", [0.9, 0.2, "switched off"])
+def test_solve_of_scene_and_object_that_follows_the_object_is_used_as_the_objects(tmp_path, monkeypatch, share):
+    """The phone walks and the object is turned in the hand as well (the first real v2 scan). The solve
+    of both labels then follows the object, which carries nearly all the detail, and the gyro rejects
+    it: not a standing object. It is still the object's solve and is not made a second time, unless
+    the room carries most of its points (then its frame may be the room's) or the reuse is off."""
+    capture = Capture(walk(), turn())
+
+    def solver(obs, segment, work, **kwargs):
+        capture.calls.append((segment, Path(work).name))
+        result = capture.object_solve()                     # the object's frame, whichever labels were asked for
+        if segment == (0, 1) and share == 0.2:              # pad with points that are seen on the table only
+            table = to_scene(gt_eval.sample_surface(capture.table.vertices, capture.table.faces, 2400, seed=4))
+            padded = capture._solve(np.concatenate([table, result.points / UNITS_PER_METRE]), capture.cameras)
+            padded.poses = result.poses
+            return padded
+        return result
+
+    patch_solver(monkeypatch, capture, solver)
+    # The stand-in solve also lists surface points that no view shows, so the object's share of it is lower
+    # than in a real solve (0.42 where every tracked point is the object's): the limit is set below that.
+    settings = config(scene_object_share=0.0 if share == "switched off" else 0.3)
+    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", settings, reuse=True)
+    assert record["used"] == "object" and "disagree with the phone's gyro" in record["scene"]["rejected"]
+    if share == 0.9:
+        assert capture.calls == [((0, 1), "scene")] and record["reused_scene"]
+        assert record["scene"]["object_point_share"] > 0.3 and "the object's own solve" in record["reason"]
+        assert len(solved.points) >= 200
+        # If the object's outlines then refuse it, the record says so and the object is solved alone.
+        after = module("stationary").outlines_rejected(record, "Only 9 of 36 views agree")
+        assert "reused_scene" not in after and "object_frame" not in after["scene"] and after["used"] == "object"
+    else:
+        assert capture.calls == [((0, 1), "scene"), (1, "sfm")] and "reused_scene" not in record
+        assert "posed from its own pixels" in record["reason"]
+
+
+def test_tracks_tell_an_object_that_stood_still_from_one_that_moved(tmp_path, monkeypatch):
+    """The gyro vouches for the camera only. Points on a standing object are followed as long as the
+    room's; points on an object that was turned fit the room's solve only between neighbouring views."""
+    stationary = module("stationary")
+
+    def solve_with_tracks(capture, object_views):
+        """The capture's true scene poses with hand-made tracks: 100 room points seen in every view,
+        200 object points each seen in ``object_views`` consecutive views (pixels on the right label)."""
+        solved = capture.scene_solve()
+        ids = sorted(solved.poses)
+        observations = {}
+        for k, fid in enumerate(ids):
+            label = capture.label[fid]
+            inside, outside = np.argwhere(label > 0)[:, ::-1], np.argwhere(label == 0)[:, ::-1]
+            mine = np.array([p for p in range(200) if (k - p) % len(ids) < object_views], int)
+            xy = np.concatenate([outside[np.linspace(0, len(outside) - 1, 100).astype(int)],
+                                 inside[np.linspace(0, len(inside) - 1, len(mine)).astype(int)]]).astype(float)
+            observations[fid] = (xy, np.concatenate([np.arange(100), 100 + mine]))
+        solved.observations = observations
+        solved.points, solved.point_error_px = solved.points[:300], solved.point_error_px[:300]
+        return solved
+
+    still = Capture(walk())
+    spans = stationary.track_spans(solve_with_tracks(still, 30), still, 1)
+    assert spans["object_points"] == 200 and spans["room_points"] == 100 and spans["room_span_views"] == 36
+    assert spans["object_span_views"] >= 30 and spans["ratio"] > 0.5      # tracks that wrap round count as longer
+    moved = Capture(walk())
+    spans = stationary.track_spans(solve_with_tracks(moved, 4), moved, 1)
+    assert spans["object_span_views"] == 4 and spans["ratio"] < 0.5
+    # In the decision: the scene's poses agree with the gyro, and are still not taken.
+    patch_solver(monkeypatch, moved, lambda obs, segment, work, **kw: (
+        moved.calls.append((segment, Path(work).name)) or (solve_with_tracks(moved, 4) if segment == (0, 1) else moved.object_solve())))
+    _, record = stationary.solve_poses(moved, 1, tmp_path / "sfm", config(), reuse=True)
+    assert record["used"] == "object" and "did not stand still" in record["scene"]["rejected"]
+    assert [c[0] for c in moved.calls] == [(0, 1), 1] and record["scene"]["tracks"]["ratio"] < 0.5
+    # The same solve with long object tracks is taken as the standing object it then is.
+    patch_solver(monkeypatch, still, lambda obs, segment, work, **kw: solve_with_tracks(still, 30))
+    _, record = stationary.solve_poses(still, 1, tmp_path / "still", config(), reuse=True)
+    assert record["used"] == "scene" and record["scene"]["tracks"]["ratio"] > 0.5
+    # Too few points of either kind: nothing to compare, and the track test says nothing.
+    few = solve_with_tracks(still, 30)
+    few.observations = {fid: (xy[index >= 100], index[index >= 100]) for fid, (xy, index) in few.observations.items()}
+    assert stationary.track_spans(few, still, 1) is None
+
+
+def test_scene_poses_refused_at_a_later_step_get_the_objects_own_solve(tmp_path, monkeypatch):
+    """Not only the outline consensus can refuse scene poses: the depth sensor and stereo can, steps
+    later. Whatever refuses them, the object is then solved from its own pixels, once."""
+    pipeline, errors = module("pipeline"), module("errors")
+    attempts = []
+
+    def attempt(obs, out, config, *, progress=None, cancel=None, reuse_sfm=True, state=None, forced=None):
+        attempts.append(forced)
+        if forced is None:
+            state["pose_source"] = {"used": "scene", "phone_turn": {"turn_deg": 34.0}, "scene": {"gyro": {}}, "reason": "walked"}
+            raise errors.NotReconstructable("The object could not be posed reliably: the depth sensor is a median 84 mm away")
+        if forced.get("fail"):
+            raise errors.NotReconstructable("Only 9 of 36 views agree on the object's outline")
+        return {"pose_source": forced}
+
+    monkeypatch.setattr(pipeline, "_reconstruct", attempt)
+    report = pipeline.reconstruct(None, tmp_path, config())
+    assert len(attempts) == 2 and attempts[0] is None and report["pose_source"]["used"] == "object"
+    assert "84 mm" in report["pose_source"]["scene"]["rejected"] and "own pixels" in report["pose_source"]["reason"]
+
+    # The second refusal is final and says what was tried; an object-posed capture is never retried.
+    def twice(obs, out, config, *, state=None, forced=None, **kw):
+        attempts.append(forced)
+        if forced is None:
+            state["pose_source"] = {"used": "scene", "phone_turn": {"turn_deg": 34.0}, "scene": {"gyro": {}}, "reason": "walked"}
+        raise errors.NotReconstructable("Only 9 of 36 views agree on the object's outline")
+
+    attempts.clear()
+    monkeypatch.setattr(pipeline, "_reconstruct", twice)
+    with pytest.raises(errors.NotReconstructable) as caught:
+        pipeline.reconstruct(None, tmp_path, config())
+    assert len(attempts) == 2 and "Pose source: the phone turned 34 deg" in str(caught.value)
+
+    def held(obs, out, config, *, state=None, forced=None, **kw):
+        attempts.append(forced)
+        state["pose_source"] = {"used": "object", "phone_turn": {"turn_deg": 5.0}, "scene": None, "reason": "in hand"}
+        raise errors.NotReconstructable("too few views connect (3 of 40)")
+
+    attempts.clear()
+    monkeypatch.setattr(pipeline, "_reconstruct", held)
+    with pytest.raises(errors.NotReconstructable):
+        pipeline.reconstruct(None, tmp_path, config())
+    assert len(attempts) == 1
+
+
 def test_refusal_after_a_walk_says_which_pose_source_was_tried(tmp_path, monkeypatch):
     """A refused capture writes no report; what was decided about the pose source goes into the refusal."""
     capture = Capture(walk())
@@ -612,6 +830,36 @@ def test_object_moved_while_the_phone_walked_is_posed_from_its_own_pixels(tmp_pa
     assert scores["accuracy"]["median_mm"] < 0.5
 
 
+def test_object_points_scattered_under_scene_poses_send_the_object_to_its_own_pixels(tmp_path, monkeypatch):
+    """Scene poses that the gyro confirms, and some of the object's surface points metres away from the rest:
+    it was carried about, and its tracks were triangulated wherever they met. The box of such points must
+    not be carved (it stopped a run); the views say how large the object is, and the object is posed from
+    its own pixels."""
+    pipeline, verify = module("pipeline"), module("verify")
+    capture = Capture(walk(), slide())
+
+    def solver(obs, segment, work, **kwargs):
+        capture.calls.append((segment, Path(work).name, sorted(kwargs)))
+        if segment != (0, 1):
+            return capture.object_solve()
+        solved = capture.scene_solve()                       # the object's 600 points come last
+        solved.points[-60:] += np.random.default_rng(5).normal(0, 1.5 * UNITS_PER_METRE, (60, 3))
+        return solved
+
+    patch_solver(monkeypatch, capture, solver)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    carved = []
+    consensus = verify.consensus
+    monkeypatch.setattr(verify, "consensus", lambda views, lo, hi, **k: carved.append(float((hi - lo).max())) or consensus(views, lo, hi, **k))
+    report = pipeline.reconstruct(capture, tmp_path / "out", config())
+    source = report["pose_source"]
+    assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "sfm")]
+    assert source["used"] == "object" and "spread over" in source["scene"]["rejected"] and "did not stand still" in source["scene"]["rejected"]
+    assert source["object_spread"]["points_box_m"] > 4 * source["object_spread"]["shown_size_m"] > 0.2
+    assert len(carved) == 1 and carved[0] < 0.5              # only the object's own box was ever carved
+    assert report["consensus"]["trusted"] == 36
+
+
 def test_symmetric_object_that_turns_while_the_phone_walks_passes_both_checks(tmp_path, monkeypatch):
     """A known limit, pinned down: what gyro and outlines cannot see. A solid of revolution turns
     about its axis while the phone walks round it: the room's poses agree with the gyro and the
@@ -662,3 +910,126 @@ def test_in_hand_capture_runs_as_before_and_says_why(tmp_path, monkeypatch):
     assert "segment's own frame" in report["frames"]["object"] and "guess" in report["frames"]["display"]
     assert not any("underside" in w for w in report["warnings"])
     assert report["consensus"]["trusted"] == 36 and set(report["timings_s"]) >= {"sfm", "scale", "verify", "hull"}
+
+
+# --------------------------------------------------------------------------- a printed board in view
+
+def board_track(capture, kind="room_fixed"):
+    """The board lies in the scene frame's origin plane: its poses are the capture's true cameras."""
+    from scanforge_server.handheld.recon.reference import ReferenceTrack
+
+    return ReferenceTrack("board", {i: np.array(T, float) for i, T in capture.cameras.items()}, True,
+                          stats={"static": {"static": kind == "room_fixed"}}, kind=kind)
+
+
+def with_times(capture, spacing=0.2):
+    capture.frames = [SimpleNamespace(id=i, t=10.0 + spacing * i) for i in capture.cameras]
+    return capture
+
+
+def test_object_without_usable_detail_is_posed_by_the_board_alone(tmp_path, monkeypatch):
+    """The object's own solve finds nothing to hold on to; a board is in view. The model is then built
+    in the board's frame from the outlines, in metres from the board, without stereo."""
+    capture = with_times(Capture(walk()))
+    pipeline, board, errors = module("pipeline"), module("board"), module("errors")
+
+    def no_solve(obs, segment, work, **kwargs):
+        raise errors.NotReconstructable("The camera poses could not be solved: too few views of the chosen segment connect (3 of 36)")
+
+    patch_solver(monkeypatch, capture, no_solve)
+    monkeypatch.setattr(board, "find", lambda obs, ids, rotations, cfg, **kw: board_track(capture))
+    monkeypatch.setattr(module("mvs"), "run_mvs", lambda *a, **k: pytest.fail("stereo must not run without surface points"))
+    report = pipeline.reconstruct(capture, tmp_path / "out", config(board=board.BoardConfig(enabled=True)))
+    source = report["pose_source"]
+    assert source["used"] == "board" and "rigid to the board" in source["reason"]
+    assert report["scale"]["metres_per_unit"] == 1.0 and "board" in report["scale"]["source"]
+    assert not report["stereo"]["used"] and any("outlines only" in w for w in report["warnings"])
+    assert report["consensus"]["trusted"] >= 30
+    # The right shape and size without any depth sensor or surface point, in the board's own frame:
+    # an outline shape of views from above, so it may only be a little fatter than the object.
+    vertices, faces, _, _, _, _ = module("evaluate").load_result(tmp_path / "out")
+    scores = gt_eval.compare(vertices, faces, to_scene(capture.object.vertices), capture.object.faces, samples=20000)
+    assert scores["accuracy"]["median_mm"] < 1.5 and scores["accuracy"]["p90_mm"] < 5.0
+    assert scores["completeness"]["median_mm"] < 1.5
+    # Without a board the same capture has no model, as before.
+    monkeypatch.setattr(board, "find", lambda *a, **k: None)
+    with pytest.raises(errors.NotReconstructable):
+        pipeline.reconstruct(capture, tmp_path / "none", config(board=board.BoardConfig(enabled=True)))
+
+
+def test_board_gives_the_scale_and_the_poses_of_an_object_standing_on_it(tmp_path, monkeypatch):
+    """An object with surface detail standing on the board: its own solve says how it sits on the
+    board, the board then poses every view and gives the metres."""
+    capture = with_times(Capture(walk()))
+    board, stationary = module("board"), module("stationary")
+    solved = capture.object_solve()
+    lost = sorted(solved.poses)[5:9]                         # views the object solve did not register
+    for fid in lost:
+        del solved.poses[fid], solved.observations[fid]
+    taken, record = board.with_object(capture, solved, board_track(capture), board.BoardConfig(enabled=True))
+    assert record["used"] and record["added"] == len(lost) and record["replaced"] == len(solved.poses)
+    assert record["metres_per_unit"] == pytest.approx(1 / UNITS_PER_METRE, rel=0.005)
+    for fid in lost:                                         # the filled poses are the true ones, in the solve's units
+        truth = capture.cameras[fid] @ capture.object_in_scene(fid)
+        assert A.angle_deg(taken.poses[fid][:3, :3].T @ truth[:3, :3]) < 0.5
+        assert np.linalg.norm(taken.poses[fid][:3, 3] / UNITS_PER_METRE - truth[:3, 3]) < 0.002
+    # An object turned in the hand in front of a board that lies still: nothing is taken from the board.
+    turned = with_times(Capture(hold(), turn()))
+    kept, record = board.with_object(turned, turned.object_solve(), board_track(turned), board.BoardConfig(enabled=True))
+    assert not record["used"] and "poses the camera in the room" in record["why"] and kept.poses.keys() == turned.cameras.keys()
+
+
+# --------------------------------------------------------------------------- a second pass for dropped views
+
+@pytest.mark.parametrize("repair", ["right", "still wrong", "nothing to continue from", "wins some, loses others"])
+def test_views_attached_wrongly_get_a_second_pass_and_the_consensus_decides(tmp_path, monkeypatch, repair):
+    """A run of views that the solve attached wrongly is dropped by the outline consensus. Registered
+    again against the trusted views' model they come back, if the consensus then trusts more views;
+    a second pass that brings nothing leaves the first solve as it was."""
+    capture = with_times(Capture(hold(), turn()))
+    pipeline = module("pipeline")
+    wrong = sorted(capture.cameras)[20:32]
+
+    def first(obs, segment, work, **kwargs):
+        solved = capture.object_solve()
+        twist = np.eye(4)
+        twist[:3, :3] = Rotation.from_euler("y", 125, degrees=True).as_matrix()
+        for fid in wrong:                                    # one block, off by one rigid turn about the object
+            solved.poses[fid] = solved.poses[fid] @ twist
+        return solved
+
+    asked = []
+
+    def again(work, solved, keep, **kwargs):
+        asked.append(sorted(keep))
+        if repair == "nothing to continue from":
+            return None
+        result = capture.object_solve() if repair != "still wrong" else first(None, 1, work)
+        if repair == "wins some, loses others":              # the run comes back, three trusted views go wrong
+            twist = np.eye(4)
+            twist[:3, :3] = Rotation.from_euler("y", 125, degrees=True).as_matrix()
+            for fid in sorted(capture.cameras)[:3]:
+                result.poses[fid] = result.poses[fid] @ twist
+        result.stats = {**result.stats, "second_pass": {"kept": len(keep), "removed": len(wrong), "registered_again": len(wrong)}}
+        return result
+
+    patch_solver(monkeypatch, capture, first)
+    monkeypatch.setattr(module("sfm"), "continue_solve", again)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    report = pipeline.reconstruct(capture, tmp_path / "out", config())
+    record = report["pose_source"]["second_pass"]
+    assert len(asked) == 1 and not set(asked[0]) & set(wrong) and record["trusted_before"] == len(capture.cameras) - len(wrong)
+    if repair == "right":
+        assert record["adopted"] and record["trusted_after"] == len(capture.cameras) == report["consensus"]["trusted"]
+        assert record["trusted_lost"] == 0
+    elif repair == "wins some, loses others":
+        # More views agree than before, but views that were trusted no longer are: not taken.
+        assert record["trusted_after"] > record["trusted_before"] and record["trusted_lost"] == 3
+        assert not record["adopted"] and report["consensus"]["trusted"] == len(capture.cameras) - len(wrong)
+    else:
+        assert not record["adopted"] and report["consensus"]["trusted"] == len(capture.cameras) - len(wrong)
+    # Switched off, or with too few views dropped, nothing is asked.
+    asked.clear()
+    assert "second_pass" not in pipeline.reconstruct(capture, tmp_path / "off", config(second_pass=False))["pose_source"]
+    pipeline.reconstruct(capture, tmp_path / "few", config(second_pass_min_views=20))
+    assert not asked

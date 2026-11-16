@@ -287,6 +287,140 @@ def test_seed_box_mask_with_a_second_significant_region_is_rejected():
     assert not (mask & blob).any() and mask[50, 35]
 
 
+def scene_with_hole(obj, shape=(100, 120)):
+    """What SAM returns for a tap on the surroundings: everything but the object."""
+    return ~obj & np.ones(shape, bool)
+
+
+def test_seed_tap_beside_the_object_takes_the_object_not_the_scene():
+    """The first real v2 scan: the tap fell 5 px beside the toy, in a notch of its outline, and the
+    bedsheet (79 % of the image, on every border) became the focus although the detector held the toy."""
+    obj = rect((30, 70), (40, 80)) & ~rect((45, 55), (40, 50))        # an object with a notch on its left side
+    sheet, box = scene_with_hole(obj), (38, 28, 82, 72)
+    model = seed_model([(rect((48, 52), (42, 46)), .004), (sheet, .89), (sheet, .34)], {box: (obj, .99)}, [list(box)])
+    note = {}
+    mask, quality = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[49, 50]], point_labels=[1],
+                                    hand_mask=np.zeros_like(obj), diagnostics=note)
+    assert np.array_equal(mask, obj) and quality == .99 and not mask[50, 49]     # the tap itself stays off the object
+    assert note['resolved'] == 'near_miss' and note['distance_px'] <= 1.5 and note['borders'] == 4
+    # Farther away than the near-miss distance (2.5 % of the width) nothing is moved: the scene was tapped.
+    far = {}
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[10, 50]], point_labels=[1],
+                              hand_mask=np.zeros_like(obj), diagnostics=far)
+    assert np.array_equal(mask, sheet) and far['scene_like'] and far['candidates'] == 0 and 'resolved' not in far
+
+
+def test_seed_near_miss_with_two_objects_beside_the_tap_is_unresolved():
+    left, right = rect((30, 70), (20, 59)), rect((30, 70), (60, 100))
+    sheet = scene_with_hole(left | right)
+    boxes = {(18, 28, 60, 72): (left, .97), (59, 28, 102, 72): (right, .96)}
+    model = seed_model([(sheet, .9)], boxes, [list(b) for b in boxes])
+    note = {}
+    mask, quality = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[59, 50]], point_labels=[1],
+                                    hand_mask=np.zeros_like(left), diagnostics=note)
+    assert not mask.any() and quality == 0. and note['unresolved'] == 'several' and note['candidates'] == 2
+
+
+def test_seed_ragged_lattice_is_never_a_seed():
+    """A tap 9 px farther out on the same real frame: SAM's best answer was a speckled lattice over
+    the sheet (39 % of the image). The object beside the tap takes the seed; with none, no seed."""
+    obj = rect((30, 70), (40, 80))
+    lattice = np.zeros((100, 120), bool)
+    for dy in (0, 1):
+        for dx in (0, 1):
+            lattice[dy::4, dx::4] = True                      # 2x2 specks every 4 px
+    lattice[40:60, 20:38] = True                              # holds the tap as one region
+    lattice &= ~obj
+    box = (38, 28, 82, 72)
+    model = seed_model([(lattice, .94)], {box: (obj, .99)}, [list(box)])
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[37, 50]], point_labels=[1],
+                              hand_mask=np.zeros_like(obj))
+    assert np.array_equal(mask, obj)
+    note = {}
+    mask, quality = seed_model([(lattice, .94)], {}, []).seed_mask(
+        np.zeros((100, 120, 3), np.uint8), points=[[37, 50]], point_labels=[1], hand_mask=np.zeros_like(obj),
+        diagnostics=note)
+    assert not mask.any() and quality == 0. and note['unresolved'] == 'ragged'
+
+
+@pytest.mark.parametrize('neighbour_depth, moved', [(.25, True), (.40, False), (.55, False), (None, True)])
+def test_seed_at_the_edge_of_a_large_object_is_only_moved_to_what_stands_in_front(neighbour_depth, moved):
+    """A deliberate tap at the edge of a large object (most of the frame, three borders) with a small
+    detected object two pixels away. The depth sensor tells a toy lying on a sheet (in front of what
+    was tapped) from a neighbour beside or behind a large object; without depth nothing vetoes."""
+    large, small = rect((0, 100), (0, 85)), rect((30, 70), (86, 110))
+    box = (84, 28, 112, 72)
+    model = seed_model([(large, .95)], {box: (small, .98)}, [list(box)])
+    depth = None
+    if neighbour_depth is not None:
+        depth = np.where(small, neighbour_depth, .40).astype(np.float32)
+    note = {}
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[84, 50]], point_labels=[1],
+                              hand_mask=np.zeros_like(large), depth=depth,
+                              valid=None if depth is None else depth > 0, diagnostics=note)
+    assert np.array_equal(mask, small if moved else large)
+    if neighbour_depth is not None:
+        assert note['depth_steps_m'] == [pytest.approx(.40 - neighbour_depth, abs=1e-4)]
+
+
+def test_seed_lattice_from_a_detector_box_is_rejected_and_a_comb_is_kept():
+    """A connected grid that SAM returns for a box is no more an object than a speckled one; a comb
+    is ragged too, but one outline, and stays the object that was tapped."""
+    grid = np.zeros((100, 120), bool)
+    grid[10:90:4, 10:110] = True
+    grid[10:90, 10:110:4] = True                             # one connected piece, hundreds of holes
+    patch, box = rect((10, 11), (10, 30)), (8, 8, 112, 92)
+    model = seed_model([(patch, .99), (grid, .5)], {box: (grid, .97)}, [list(box)])
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[20, 10]], point_labels=[1],
+                              hand_mask=np.zeros_like(grid))
+    assert np.array_equal(mask, patch)                       # the box mask is refused; the point fallback holds the tap
+    comb = rect((20, 26), (10, 110))
+    for x in range(10, 110, 4):
+        comb[26:85, x:x + 2] = True                          # 25 teeth on a spine
+    from scanforge_server.handheld.segment_video import _lattice, _raggedness
+    assert _raggedness(comb) > model.config['seed_max_raggedness'] and not _lattice(comb, model.config)
+    assert _lattice(grid, model.config)
+    alone = seed_model([(comb, .9)], {}, [])
+    mask, _ = alone.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[60, 22]], point_labels=[1],
+                              hand_mask=np.zeros_like(comb))
+    assert np.array_equal(mask, comb)
+
+
+def test_seed_near_miss_keeps_the_whole_object_when_a_part_also_qualifies():
+    obj, part = rect((30, 70), (40, 80)), rect((30, 50), (40, 60))
+    sheet = scene_with_hole(obj)
+    boxes = {(38, 28, 82, 72): (obj, .95), (38, 28, 62, 52): (part, .99)}
+    model = seed_model([(sheet, .9)], boxes, [list(b) for b in boxes])
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[[39, 40]], point_labels=[1],
+                              hand_mask=np.zeros_like(obj))
+    assert np.array_equal(mask, obj)
+
+
+@pytest.mark.parametrize('case', ['large_object', 'low_quality', 'too_large', 'second_region', 'depth'])
+def test_seed_near_miss_never_moves_a_tap_without_grounds(case):
+    """A tap inside an ordinary or a large object stays there; a beside-the-tap candidate must be
+    compact, of proposal quality, one region and depth-plausible."""
+    obj = rect((30, 70), (40, 80))
+    sheet, box, tap = scene_with_hole(obj), (38, 28, 82, 72), [39, 50]
+    candidate, quality, depth = obj, .99, None
+    if case == 'large_object':                               # half the frame, two borders: an object, not a scene
+        sheet, tap = rect((0, 100), (10, 59)), [58, 50]
+        candidate, box = rect((30, 70), (59, 100)), (57, 28, 102, 72)
+    elif case == 'low_quality':
+        quality = .5
+    elif case == 'too_large':
+        candidate, box = rect((5, 95), (40, 115)), (38, 3, 117, 97)
+        sheet = scene_with_hole(candidate)
+    elif case == 'second_region':
+        candidate = obj | rect((80, 95), (90, 110))
+    elif case == 'depth':
+        depth = np.where(rect((30, 70), (40, 60)), .3, 1.2).astype(np.float32)
+    model = seed_model([(sheet, .9)], {box: (candidate, quality)}, [list(box)])
+    mask, _ = model.seed_mask(np.zeros((100, 120, 3), np.uint8), points=[tap], point_labels=[1],
+                              hand_mask=np.zeros_like(obj), depth=depth, valid=None if depth is None else depth > 0)
+    assert np.array_equal(mask, sheet)
+
+
 def test_seed_fallback_must_contain_the_tap_or_return_no_seed():
     obj, hand = rect((30, 70), (30, 70)), rect((40, 60), (40, 60))
     model = seed_model([(obj, .9)], {}, [])

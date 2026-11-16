@@ -134,7 +134,75 @@ class Models:
             diagnostics['route'] = 'geometry' if box_iou < agreement else 'box_and_point'
         return quality, float(mask.sum() / alternative_area) if alternative_area else None
 
-    def seed_mask(self, image, *, points, point_labels, hand_mask, prompt='', depth=None, valid=None):
+    def _near_miss(self, image, xy, signs, positives, hand_mask, boxes, fallback, depth, valid):
+        """(mask, quality, record) for a tap that landed on the scene beside an object, else None.
+
+        Entered only when what the tap itself selects is scene-like (most of the image, a
+        region reaching three image borders, or a ragged lattice no object has) or nothing: a
+        tap inside an ordinary object is never moved. Candidates are detector objects whose box-conditioned mask is compact, of
+        proposal quality, one significant region, depth-plausible, and within the near-miss
+        distance of every tap (a tap in a notch of the outline is nearer still). One candidate
+        is the object; a candidate inside another is its part, and the whole is kept. Several
+        separate candidates leave the target's identity unresolved, and so does a ragged
+        lattice with no object beside the tap: record['unresolved'] ('several' / 'ragged').
+        """
+        cfg = self.config
+        h, w = image.shape[:2]
+        record = {'region_fraction': float(fallback.mean()), 'borders': _borders(fallback),
+                  'raggedness': _raggedness(fallback)}
+        ragged = _lattice(fallback, cfg)
+        scene_like = (not fallback.any() or not all(_at(fallback, positives)) or ragged
+                      or record['region_fraction'] >= cfg['seed_scene_fraction']
+                      or record['borders'] >= cfg['seed_scene_borders'])
+        if not scene_like:
+            return None
+        record['scene_like'] = True
+        reach = cfg['seed_near_miss'] * w
+        found = []
+        for box in sorted(boxes, key=lambda b: (b[2]-b[0])*(b[3]-b[1])):
+            if not all(box[0]-reach <= x <= box[2]+reach and box[1]-reach <= y <= box[3]+reach for x, y in positives):
+                continue
+            mask, quality = self.image_mask(image, points=xy, point_labels=signs, box=box)
+            mask = mask & ~hand_mask
+            if not (cfg['min_visible_fraction'] <= mask.mean() <= cfg['seed_near_max_fraction']
+                    and quality >= cfg['proposal_min_quality'] and not _lattice(mask, cfg)):
+                continue
+            mask, distance = _near_region(mask, positives, reach, cfg['min_visible_fraction'] * h * w,
+                                          hand_mask, cfg['contact_band_px'] + 2)
+            if mask is None:
+                continue
+            if depth is not None:
+                near, spread = depth_statistics(mask, depth, valid, cfg)
+                if spread is not None and spread > cfg['depth_max_spread_m']:
+                    continue
+                # Figure and ground: the object meant by a tap on its surroundings stands in front of
+                # them. A neighbour level with (or behind) what was tapped is another object beside a
+                # large one, and the tap stays where it is. Without depth on both there is no veto.
+                width = int(round(max(2 * reach, 4 * cfg['contact_band_px'])))
+                around = cv2.dilate(mask.astype(np.uint8), np.ones((2 * width + 1,) * 2, np.uint8)).astype(bool)
+                behind, _ = depth_statistics(around & fallback & ~mask, depth, valid, cfg)
+                if near is not None and behind is not None:
+                    record.setdefault('depth_steps_m', []).append(round(behind - near, 4))
+                    if behind - near < cfg['seed_near_min_step_m']:
+                        continue
+            found.append((mask, float(quality), distance))
+        # The same object from two boxes, or a part of it, is one candidate: keep the larger.
+        kept = []
+        for mask, quality, distance in sorted(found, key=lambda c: -int(c[0].sum())):
+            if not any((mask & other).sum() >= .8 * mask.sum() for other, _, _ in kept):
+                kept.append((mask, quality, distance))
+        record['candidates'] = len(kept)
+        if len(kept) != 1 and (kept or ragged):
+            record['unresolved'] = 'several' if kept else 'ragged'
+            return np.zeros((h, w), bool), 0., record
+        if not kept:
+            return None, 0., record
+        mask, quality, distance = kept[0]
+        record.update(resolved='near_miss', distance_px=distance, fraction=float(mask.mean()))
+        return mask, quality, record
+
+    def seed_mask(self, image, *, points, point_labels, hand_mask, prompt='', depth=None, valid=None,
+                  diagnostics=None):
         """Resolve the tap at object level, rather than SAM's most confident part.
 
         Always condition on the tap and explicit negatives, including the detected hand's
@@ -150,6 +218,10 @@ class Models:
         remove, never beyond it), and passes the depth-spread veto. Otherwise the point-only
         mask is the conservative fallback, only if it still contains every tap; else no
         seed is returned and the frame needs review. No unverified region is grown.
+
+        A tap that selects the scene instead of an object (``_near_miss``) is resolved to the
+        single compact detector object beside it, or left unresolved when several qualify;
+        ``diagnostics`` (a dict) then says what was done, so that the caller can tell the user.
         """
         cfg = self.config
         hand_mask = np.asarray(hand_mask, bool)
@@ -193,8 +265,9 @@ class Models:
         for text in dict.fromkeys([prompt, 'object']):
             if text:
                 boxes += [box for box in self.detect(image, text) if box not in boxes]
-        boxes = [box for box in boxes if (box[2]-box[0])*(box[3]-box[1])/(w*h) <= cfg['proposal_max_fraction']
-                 and all(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in positives)]
+        boxes = [box for box in boxes if (box[2]-box[0])*(box[3]-box[1])/(w*h) <= cfg['proposal_max_fraction']]
+        detected = boxes
+        boxes = [box for box in boxes if all(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in positives)]
         # Without a point hypothesis holding every tap no box mask can be checked: point fallback.
         for box in sorted(boxes, key=lambda b: (b[2]-b[0])*(b[3]-b[1])) if extent is not None else ():
             mask, quality = self.image_mask(image, points=xy, point_labels=signs, box=box)
@@ -204,7 +277,7 @@ class Models:
                 continue
             mask = _tap_region(mask, positives, cfg['min_visible_fraction'] * h * w,
                                hand_mask, cfg['contact_band_px'] + 2)
-            if mask is None:
+            if mask is None or _lattice(mask, cfg):
                 continue
             sides = _bbox_sides(mask)
             # With no detected hand nothing removes hand pixels: never beyond the tap's object.
@@ -216,6 +289,13 @@ class Models:
                 if spread is not None and spread > cfg['depth_max_spread_m']:
                     continue
             return mask, quality
+        near = self._near_miss(image, xy, signs, positives, hand_mask, detected, point, depth, valid) if positives else None
+        if near is not None:
+            mask, quality, record = near
+            if diagnostics is not None:
+                diagnostics.update(record)
+            if record.get('unresolved') or record.get('resolved'):
+                return mask, quality
         if not point.any() or not all(_at(point, positives)):
             return np.zeros((h, w), bool), 0.
         return point, point_quality
@@ -389,6 +469,78 @@ def _tap_region(mask, points, min_px, occluder=None, bridge_px=0.):
     if any(sizes[k] >= min_px for k in range(1, count) if k != keep):
         return None
     return mask & (components == keep)
+
+
+def _raggedness(mask):
+    """Outline length over the square root of the area, holes included: 3.5 for a disc, about 4 to 15
+    for solid objects, hundreds for the speckled lattice SAM sometimes returns for a box it cannot
+    resolve (measured on a real seed frame: the toy 6, a lattice over the bedsheet 150)."""
+    area = float(mask.sum())
+    if not area:
+        return 0.
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+    return float(sum(cv2.arcLength(c, True) for c in contours) / np.sqrt(area))
+
+
+def _lattice(mask, cfg):
+    """A speckled lattice instead of a shape: more ragged than an object and made of more separate
+    outlines (pieces and holes) than one object has. Both together, so that a comb, a branch or a
+    wire frame, which are ragged but one piece, stay objects."""
+    if _raggedness(mask) <= cfg['seed_max_raggedness']:
+        return False
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    return len(contours) > cfg['seed_max_outlines']
+
+
+def seed_problem(note):
+    """The error text for a tap whose target could not be identified (``seed_mask`` diagnostics), or None."""
+    if not note or not note.get('unresolved'):
+        return None
+    why = (f"the tap landed on the surroundings and {note['candidates']} objects lie beside it"
+           if note['unresolved'] == 'several' else 'the tapped region is not one solid shape')
+    return (f"Couldn't identify the selected object: {why}. Tap farther inside the object, or correct the "
+            'highlighted region in review')
+
+
+def _borders(mask):
+    """How many of the four image borders the mask reaches."""
+    return int(mask[0].any()) + int(mask[-1].any()) + int(mask[:, 0].any()) + int(mask[:, -1].any())
+
+
+def _near_region(mask, points, reach, min_px, occluder=None, bridge_px=0.):
+    """(the connected region within ``reach`` pixels of every tap, largest distance) or (None, None).
+
+    The near-miss counterpart of ``_tap_region``: the taps need not lie inside the region, only
+    beside it, and all of them beside the same one; another significant region still rejects
+    the mask, and pieces split by the detected hand are joined through it in the same way.
+    """
+    joined = mask.copy()
+    if occluder is not None and occluder.any():
+        joined |= cv2.distanceTransform((~occluder).astype(np.uint8), cv2.DIST_L2, 5) <= bridge_px
+    count, components = cv2.connectedComponents(joined.astype(np.uint8), connectivity=8)
+    if count < 2 or not len(points):
+        return None, None
+    h, w = mask.shape
+    ids, worst = set(), 0.
+    for x, y in points:
+        best = None
+        for k in range(1, count):
+            distance = cv2.distanceTransform((components != k).astype(np.uint8), cv2.DIST_L2, 5)
+            d = float(distance[int(np.clip(round(y), 0, h-1)), int(np.clip(round(x), 0, w-1))])
+            if d <= reach and (best is None or d < best[1]):
+                best = (k, d)
+        if best is None:
+            return None, None
+        ids.add(best[0])
+        worst = max(worst, best[1])
+    if len(ids) != 1:
+        return None, None
+    keep = ids.pop()
+    sizes = np.bincount(components[mask], minlength=count)
+    if any(sizes[k] >= min_px for k in range(1, count) if k != keep):
+        return None, None
+    region = mask & (components == keep)
+    return (region, worst) if region.any() else (None, None)
 
 
 def _verified_hull(points, shape):
@@ -628,10 +780,18 @@ def run_masks(job_dir, request, models, *, proposal_observer=None):
             # view: it never enters the gallery, whichever branch accepts it.
             blocked = {'route': 'blocked', 'reason': 'hand_target_conflict'} if conflict.any() else None
             if anchor:
+                note = {}
                 obj, quality = models.seed_mask(rgb, points=[p[:2] for p in prompts],
                                                 point_labels=[int(p[2] == 'object') for p in prompts],
                                                 hand_mask=hand, prompt=request.get('prompt', ''),
-                                                depth=depth_args.get('depth'), valid=depth_args.get('valid'))
+                                                depth=depth_args.get('depth'), valid=depth_args.get('valid'),
+                                                diagnostics=note)
+                if seed_problem(note) and fid == int(seed['frame_id']):
+                    raise ValueError(seed_problem(note))
+                if note.get('resolved') == 'near_miss':
+                    events.append({'event': 'seed_near_miss', 'id': fid, 'distance_px': round(note['distance_px'], 1)})
+                    warnings.append(f"The tap on frame {fid} landed {note['distance_px']:.0f} px beside an object, on "
+                                    'its surroundings; the object beside the tap was taken. Check it in review.')
                 if unresolved.any() and tracker.status == 'tracking':
                     unresolved = resolve_tracking(unresolved, obj)
                     occluded = hand | unresolved

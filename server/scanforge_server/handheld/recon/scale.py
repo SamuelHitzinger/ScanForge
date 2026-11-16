@@ -37,8 +37,17 @@ def sample_depth(depth: np.ndarray, K_depth, xy, K_image, *, max_spread: float =
     return np.where(ok, out, np.nan)
 
 
-def metric_scale(obs: Observations, sfm: SfmResult, *, min_points: int = 15, max_error_px: float = 2.0) -> dict:
-    """Metres per SfM unit, with its spread over frames. Raises NotReconstructable without enough depth."""
+# The frames' own scales of a sound solve agree: the median absolute deviation over frames was at most 2.4 %
+# of the scale in all 99 finished runs on record (2026-11-14; median 0.8 %). A solve whose points sit at the
+# cameras in some frames gives scales that differ by eight orders of magnitude (suite case exit_reentry: 100 %,
+# 5.7 million metres per unit, and a box of 1.2e8 m that stopped the run). Ten times the worst sound run.
+MAX_RELATIVE_MAD = 0.25
+
+
+def metric_scale(obs: Observations, sfm: SfmResult, *, min_points: int = 15, max_error_px: float = 2.0,
+                 max_relative_mad: float = MAX_RELATIVE_MAD) -> dict:
+    """Metres per SfM unit, with its spread over frames. Raises NotReconstructable without enough depth,
+    and when the frames disagree on it by more than ``max_relative_mad``: then the solve is no shape."""
     good_point = sfm.point_error_px <= max_error_px
     per_frame, distance, samples = {}, {}, 0
     for fid, T in sfm.poses.items():
@@ -63,6 +72,11 @@ def metric_scale(obs: Observations, sfm: SfmResult, *, min_points: int = 15, max
     values = np.array([per_frame[i] for i in ids])
     scale = float(np.median(values))
     mad = float(np.median(np.abs(values - scale)))
+    if not np.isfinite(scale) or scale <= 0 or mad > max_relative_mad * scale:
+        raise NotReconstructable(
+            f"The views disagree on the size of the reconstructed surface (the depth sensor's scale differs by "
+            f"{100 * mad / scale if scale > 0 else float('inf'):.0f} % between frames, at most "
+            f"{100 * max_relative_mad:.0f} % is expected): the camera poses do not describe one rigid shape")
     # Neighbouring frames share pose and sensor errors, so the uncertainty of the median is
     # estimated by resampling blocks of consecutive frames, not single frames.
     block = max(1, min(len(ids) // 5, 15))
