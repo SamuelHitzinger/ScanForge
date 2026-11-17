@@ -9,12 +9,17 @@ import numpy as np
 import pytest
 import trimesh
 
-from scanforge_server.handheld.recon import gt_eval, hull as H, scale as S, silhouette, support, verify, volume as V
+from scanforge_server.handheld.recon import gt_eval, hull as H, scale as S, support, verify, volume as V
 from scanforge_server.handheld.recon.mvs import _qvec, read_colmap_array, select_views
 from scanforge_server.handheld.recon.preview import look_at
 from scanforge_server.handheld.recon.render import MeshRenderer
 from scanforge_server.handheld.recon.sfm import SfmResult, segment_mask
 from scanforge_server.pipeline.colmap_model import qvec_to_rotmat
+
+
+def _exp(w):
+    """Rotation of the rotation vector ``w`` (Rodrigues)."""
+    return cv2.Rodrigues(np.asarray(w, float).reshape(3, 1))[0]
 
 SIZE = (160, 120)
 K = np.array([[420.0, 0, 79.5], [0, 420.0, 59.5], [0, 0, 1]])
@@ -238,37 +243,10 @@ def test_sample_depth_refuses_edges_and_holes():
     assert np.isclose(z[0], 0.3) and np.isnan(z[1]) and np.isnan(z[2]) and np.isclose(z[3], 0.5)
 
 
-def test_outline_resection_pulls_a_perturbed_pose_back(scene):
-    vertices, faces, poses, _, _ = scene
-    sfm, points = sparse_result(scene, units_per_metre=1.0)
-    rng = np.random.default_rng(3)
-    perturbed, error_before = {}, []
-    for i, T in poses.items():
-        w = rng.normal(size=3)
-        w *= np.radians(4.0) / np.linalg.norm(w)
-        M = T.copy()
-        M[:3, :3] = silhouette._exp(w) @ T[:3, :3]
-        M[:3, 3] = T[:3, 3] + rng.normal(0, 0.0015, 3)
-        perturbed[i] = M
-        error_before.append(np.linalg.norm(gt_eval.apply(M, vertices) - gt_eval.apply(T, vertices), axis=1).mean())
-    views = views_of(scene, perturbed)
-    features = {i: (points[idx], xy) for i, (xy, idx) in sfm.observations.items()}
-    # Outline only: the bump breaks the symmetry, so the outline alone must already help.
-    alone = silhouette.refine_poses(views, vertices, faces)
-    both = silhouette.refine_poses(views, vertices, faces, features=features, feature_K=K)
-
-    def add(result):
-        return np.median([np.linalg.norm(gt_eval.apply(result["poses"][i], vertices)
-                                         - gt_eval.apply(poses[i], vertices), axis=1).mean() for i in poses])
-
-    assert add(alone) < 0.6 * np.median(error_before)
-    assert add(both) < 0.25 * np.median(error_before)
-
-
 def test_pose_gauge_is_exact_and_ignores_a_few_bad_frames(scene):
     vertices, _, poses, _, _ = scene
     A = np.eye(4)
-    A[:3, :3] = silhouette._exp(np.array([0.3, -0.2, 0.5]))
+    A[:3, :3] = _exp(np.array([0.3, -0.2, 0.5]))
     A[:3, 3] = [0.01, -0.02, 0.03]
     est = {i: T @ np.linalg.inv(A) for i, T in poses.items()}     # same poses, object frame moved by A
     est[5] = look_at([0.3, 0.1, 0.0], [0.0, 0.02, 0.0]) @ np.linalg.inv(A)
@@ -289,7 +267,7 @@ def test_mesh_scores_know_units(scene):
 
 
 def test_small_helpers(tmp_path):
-    R = silhouette._exp(np.array([0.4, -1.1, 0.7]))
+    R = _exp(np.array([0.4, -1.1, 0.7]))
     assert np.allclose(qvec_to_rotmat(_qvec(R)), R, atol=1e-12)
     data = np.arange(24, dtype=np.float32).reshape(4, 6)          # h=4, w=6
     path = tmp_path / "depth.bin"
@@ -321,7 +299,7 @@ def test_scale_error_is_seen_when_the_whole_estimate_is_too_large_or_small(scene
     est = {}
     for i, T in poses.items():
         M = T.copy()
-        M[:3, :3] = silhouette._exp(rng.normal(0, np.radians(0.5), 3)) @ T[:3, :3]
+        M[:3, :3] = _exp(rng.normal(0, np.radians(0.5), 3)) @ T[:3, :3]
         M[:3, 3] = factor * T[:3, 3]
         est[i] = M
     _, free_scale, _ = gt_eval.pose_gauge(est, poses, model_points=vertices)
@@ -388,8 +366,7 @@ def test_pipeline_end_to_end_on_the_analytic_scene(scene, tmp_path, monkeypatch,
 
     monkeypatch.setattr(pipeline.F, "run_sfm", fake_sfm)
     monkeypatch.setattr(pipeline.M, "run_mvs", fake_mvs)
-    config = pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0],
-                                  affinegs=pipeline.affinegs.AffineGSConfig(enabled=False))
+    config = pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0])
     report = pipeline.reconstruct(SceneObs(scene), tmp_path / "out", config)
     out = tmp_path / "out"
 
@@ -439,8 +416,7 @@ def test_the_models_outline_shape_can_have_a_tighter_vote_than_the_consensus(sce
     monkeypatch.setattr(pipeline.F, "run_sfm", fake_sfm)
     results = {}
     for tight in (False, True):
-        config = pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0], use_stereo=False, tight_outline=tight,
-                                      affinegs=pipeline.affinegs.AffineGSConfig(enabled=False))
+        config = pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0], use_stereo=False, tight_outline=tight)
         out = tmp_path / f"tight_{tight}"
         report = pipeline.reconstruct(SceneObs(scene), out, config)
         mv, mf, _, _, _, _ = evaluate.load_result(out)
@@ -610,48 +586,19 @@ def test_uncertain_band_is_turned_back_into_the_outline_for_carving():
     assert (carving_labels(inner, 1, 8.0)[35:45, 35:45] == 1).all()
 
 
-def test_stereo_partners_are_colmaps_choice_or_the_neighbours_in_time():
+def test_stereo_partners_are_colmaps_choice_and_saved_depth_stays_reusable():
+    """Every view is compared with COLMAP's choice. The settings that once chose partners in time (removed
+    with dense stereo) still enter the fingerprint with their old defaults, so depth saved before stays valid."""
+    from dataclasses import asdict
+
     from scanforge_server.handheld.recon import mvs
 
     names = [f"f_{i:06d}.png" for i in range(6)]
     auto = mvs.partner_list(names, mvs.MvsConfig()).splitlines()
     assert auto[0] == names[0] and auto[1] == "__auto__, 12" and len(auto) == 12
-    timed = mvs.partner_list(names, mvs.MvsConfig(partners="time", each_side=2)).splitlines()
-    assert timed[0::2] == names
-    assert timed[1] == f"{names[1]}, {names[2]}"                      # the first view has neighbours on one side only
-    assert timed[5] == f"{names[0]}, {names[1]}, {names[3]}, {names[4]}"
-    assert timed[11] == f"{names[3]}, {names[4]}"
-    with pytest.raises(ValueError):
-        mvs.partner_list(names, mvs.MvsConfig(partners="nearest"))
-
-
-def test_partners_in_time_see_the_object_from_another_direction():
-    """Neighbours in time that look from (nearly) the same direction give stereo no baseline. Walking away in
-    time, only views at least time_min_deg from the view and from each other are taken; a view without two
-    such partners gets COLMAP's choice; a steadily turned object keeps its plain neighbours."""
-    from scanforge_server.handheld.recon import mvs
-
-    def ring(degrees):
-        a = np.radians(np.asarray(degrees, float))
-        return np.stack([np.cos(a), np.sin(a), np.zeros_like(a)], axis=1)
-
-    config = mvs.MvsConfig(partners="time", each_side=3)
-    names = [f"f_{i:06d}.png" for i in range(40)]
-    steady = mvs.partner_list(names, config, ring(np.arange(40) * 8.0)).splitlines()   # 8 deg per frame
-    assert steady == mvs.partner_list(names, config).splitlines()
-
-    # The object rests for 30 frames (0.3 deg per frame), then turns 10 deg per frame.
-    resting = np.r_[np.arange(30) * 0.3, 9.0 + np.arange(1, 11) * 10.0]
-    lines = mvs.partner_list(names, config, ring(resting)).splitlines()
-    partners = {lines[2 * k]: lines[2 * k + 1] for k in range(len(names))}
-    first = partners[names[0]].split(", ")
-    assert names[1] not in first and len(first) == 3                                   # not the frame next to it
-    angles = sorted(resting[names.index(n)] for n in first)
-    assert angles[0] >= 3.0 and min(np.diff(angles)) >= 3.0                            # spread, not bunched
-    assert partners[names[15]].count(",") >= 1                                          # partners on both sides
-    rest_only = mvs.partner_list(names[:30], mvs.MvsConfig(partners="time", each_side=3, time_window=5),
-                                 ring(resting[:30])).splitlines()
-    assert rest_only[1] == "__auto__, 12"                                               # nothing within reach: COLMAP
+    settings = mvs._settings(mvs.MvsConfig())
+    assert list(settings)[-2:] == ["partners", "each_side"] and settings["partners"] == "auto" and settings["each_side"] == 6
+    assert list(settings)[:-2] == list(asdict(mvs.MvsConfig()))
 
 
 def test_stereo_may_carve_a_hidden_dent_but_not_the_outline():
@@ -692,5 +639,4 @@ def test_stereo_keeps_the_outline_only_for_an_object_posed_from_itself():
     assert config.tight_outline and config.stereo_keep_outline
     assert pipeline.keeps_outline(config, {"used": "object"})
     assert not pipeline.keeps_outline(config, {"used": "scene"})
-    assert not pipeline.keeps_outline(config, {"used": "board"})
     assert not pipeline.keeps_outline(pipeline.ReconConfig(stereo_keep_outline=False), {"used": "object"})

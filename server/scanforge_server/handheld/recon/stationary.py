@@ -122,83 +122,6 @@ def track_spans(sfm: F.SfmResult, obs: Observations, segment: int, *, min_points
             "room_span_views": room, "ratio": mine / max(room, 1.0), "views": len(order)}
 
 
-class StaticOnFocus:
-    """Label maps with the static scene taken out of the focus label of an object that moved.
-
-    The room's solve knows what stands still: a point it follows through most of the recording
-    did not move, whatever label it carries. When the object was turned in the hand, such a point
-    on the focus label is not the object: the tracker took something that stands in the room for
-    part of it (measured on a ground-truth recording: a second block of the same look on the
-    table, taken into the focus label whenever the target passed it; label agreement 0.75; its
-    features entered the object's pose solve, and the model came out 9 deg and 11 mm wrong, where
-    true labels give 0.14 deg and 0.3 mm).
-
-    In every view each focus pixel is given to the nearest tracked point on the focus label, and
-    the pixels nearest to a static one become *uncertain*: no feature is taken there and no
-    outline is carved from them. Only points followed over at least ``min_share`` of the solved
-    views count as static (an object that lay still for a while before it was picked up is not
-    followed that long), and only views with at least ``min_points`` of them are touched."""
-
-    def __init__(self, solved: F.SfmResult, obs: Observations, segment: int, *, min_share: float = 0.5,
-                 min_points: int = 10):
-        self.segment, self.size, self.obs, self.previous = segment, tuple(solved.size), obs, obs.labels_hook
-        order = {fid: k for k, fid in enumerate(sorted(solved.poses))}
-        count = np.zeros(len(solved.points), int)
-        inside = np.zeros(len(solved.points), int)
-        first, last = np.full(len(solved.points), len(order)), np.full(len(solved.points), -1)
-        on = {}
-        width, height = self.size
-        for fid, (xy, index) in solved.observations.items():
-            labels = obs.labels(fid, self.size)
-            u = np.clip(np.rint(xy[:, 0]).astype(int), 0, width - 1)
-            v = np.clip(np.rint(xy[:, 1]).astype(int), 0, height - 1)
-            on[fid] = labels[v, u] == segment
-            np.add.at(count, index, 1)
-            np.add.at(inside, index, on[fid])
-            np.minimum.at(first, index, order[fid])
-            np.maximum.at(last, index, order[fid])
-        # Static is a property of the point, whatever label most of its sightings carry: the neighbour
-        # that was taken for the object in a third of the views is background in the others.
-        static = (count >= 2) & (last - first + 1 >= min_share * len(order))
-        self.points = {}                                     # frame id -> (xy of static points, xy of the object's)
-        for fid, (xy, index) in solved.observations.items():
-            still = on[fid] & static[index]
-            if still.sum() >= min_points:
-                self.points[fid] = (xy[still], xy[on[fid] & ~static[index]])
-        self.stats = {"static_points_seen_on_focus": int((static & (inside > 0)).sum()), "static_points": int(static.sum()),
-                      "views_cleaned": len(self.points), "views": len(order), "min_share": min_share}
-        self.cache = {}
-
-    def __call__(self, frame_id: int):
-        if frame_id not in self.points:
-            return self.previous(frame_id) if self.previous is not None else None
-        if frame_id not in self.cache:
-            labels = self._plain(frame_id).copy()
-            still, moving = self.points[frame_id]
-            near_still, near_moving = (self._distance(p, labels.shape) for p in (still, moving))
-            labels[(labels == self.segment) & (near_still < near_moving)] = 3        # uncertain: abstains everywhere
-            self.cache[frame_id] = labels
-        return self.cache[frame_id]
-
-    def _plain(self, frame_id: int) -> np.ndarray:
-        """The labels as they were before this hook (with any earlier hook), at the solve's size."""
-        mine, self.obs.labels_hook = self.obs.labels_hook, self.previous
-        try:
-            return self.obs.labels(frame_id, self.size)
-        finally:
-            self.obs.labels_hook = mine
-
-    @staticmethod
-    def _distance(points: np.ndarray, shape) -> np.ndarray:
-        if not len(points):
-            return np.full(shape, np.inf, np.float32)
-        free = np.ones(shape, np.uint8)
-        u = np.clip(np.rint(points[:, 0]).astype(int), 0, shape[1] - 1)
-        v = np.clip(np.rint(points[:, 1]).astype(int), 0, shape[0] - 1)
-        free[v, u] = 0
-        return cv2.distanceTransform(free, cv2.DIST_L2, 3)
-
-
 def _triangulate(K, T, xy, rounds: int = 10, min_parallax_deg: float = 2.0):
     """The point that the sightings ``xy`` of the cameras ``T`` agree on best, or None when they cannot say:
     cameras that see it from (nearly) one direction (a camera that only rolls about its axis turns by any
@@ -264,8 +187,8 @@ class RoomOnFocus:
     object's own. A point the room's solve followed on the focus label is one of three things: a true point of
     something that stands in the room and was taken into the label (a look-alike beside the target, the table
     under it), a point of the turning object that the room's solve mistook for a standing one, or several object
-    points joined into one track. Track lifetime does not tell them apart (``StaticOnFocus``: any share that
-    catches a look-alike also erases an object that rested for part of the recording). This asks instead,
+    points joined into one track. Track lifetime does not tell them apart (the removed ``clean_static_focus``:
+    any share that catches a look-alike also erases an object that rested for part of the recording). This asks instead,
     stretch by stretch, whose cameras explain the sightings:
 
     1. Every room track ever sighted on the focus label is cut into runs of sightings at most ``gap_s`` apart
@@ -483,27 +406,6 @@ def scene_poses(obs: Observations, segment: int, frame_ids, rotations: dict, wor
     elif gyro["step_deg"]["median"] > config.gyro_max_step_deg or gyro["tilt_deg"]["median"] > config.gyro_max_tilt_deg:
         record["rejected"] = (f"the scene's poses disagree with the phone's gyro (median {gyro['step_deg']['median']:.2f} deg "
                               f"between consecutive frames, {gyro['tilt_deg']['median']:.1f} deg in tilt over the recording)")
-        # Not standing still, then. If the solve's points lie mostly on the object, its frame is the object's:
-        # the room's points joined it only while the object lay still. It is the object's solve, already made.
-        part = segment_part(solved, obs, segment) if config.scene_object_share > 0 else None
-        share = 0.0 if part is None else len(part.points) / max(1, len(solved.points))
-        record["object_point_share"] = share
-        if part is not None and share >= config.scene_object_share:
-            # Most points on the object says whose frame it is, not that every view was posed from the
-            # object: a view may have registered on the room alone, and while the object was turned
-            # that is the camera in the room, not at the object. Only views that hold enough of the
-            # object's points, and mostly those, are handed on; with too few of them nothing is.
-            follows = sorted(i for i, (_, index) in part.observations.items()
-                             if len(index) >= 20 and 2 * len(index) >= len(solved.observations[i][1]))
-            record["frames_following_object"] = len(follows)
-            if len(follows) >= max(3, config.sfm.min_model_fraction * solved.stats.get("frames_used", len(solved.poses))):
-                part.poses = {i: part.poses[i] for i in follows}
-                part.observations = {i: part.observations[i] for i in follows}
-                dropped = set(solved.poses) - set(follows)
-                part.stats = {**part.stats, "frames_registered": len(follows),
-                              "unregistered": sorted(set(part.stats.get("unregistered", [])) | dropped)}
-                record["object_frame"] = True
-                return part, record
     else:
         record["gyro_ok"] = True                             # the room's cameras are sound, whatever the object did
         part = segment_part(solved, obs, segment)
@@ -518,13 +420,6 @@ def scene_poses(obs: Observations, segment: int, frame_ids, rotations: dict, wor
             record["rejected"] = (f"the scene's solve follows the object's surface points over far fewer views (a median of "
                                   f"{spans['object_span_views']:.0f}) than the room's ({spans['room_span_views']:.0f}): the "
                                   "object did not stand still in the room")
-            if config.clean_static_focus:
-                # The room's solve is good (the gyro said so) and the object moved in it: whatever the room's
-                # solve followed all along on the focus label stands in the room and is not the object.
-                cleaner = StaticOnFocus(solved, obs, segment)
-                record["static_on_focus"] = cleaner.stats
-                if cleaner.points:
-                    obs.labels_hook = cleaner
         else:
             return part, record
     return None, record
@@ -557,13 +452,6 @@ def solve_poses(obs: Observations, segment: int, work, config, *, cancel=None, r
     else:
         part, record["scene"] = scene_poses(obs, segment, ids, rotations, work / "scene", config, cancel=cancel,
                                             reuse=reuse, progress=progress)
-        if part is not None and record["scene"].get("object_frame"):
-            record.update(reused_scene=True, reason=(
-                f"the phone turned {turn['turn_deg']:.0f} deg during the recording, but {record['scene']['rejected']}: the "
-                f"object did not stand still. {100 * record['scene']['object_point_share']:.0f} % of that solve's surface "
-                "points lie on the object, so it is the object's own solve (the room's points joined it only while the "
-                "object lay still) and is used as such"))
-            return part, record
         if part is not None:
             gyro = record["scene"]["gyro"]
             record.update(used="scene", reason=(
@@ -646,8 +534,14 @@ def outlines_rejected(record: dict, reason) -> dict:
     """The record after the object's own views (outline consensus, or depth for the scale) refused
     the scene's poses."""
     scene = {**record["scene"], "rejected": f"the object's views do not fit the scene's poses ({reason})"}
-    scene.pop("object_frame", None)
     turn = record["phone_turn"]["turn_deg"]
-    return {**{k: v for k, v in record.items() if k != "reused_scene"}, "used": "object", "scene": scene,
+    # Only the evidence for this decision is carried over (the phone's turn, and the object's spread under the
+    # refused poses when that was the reason). Whatever else was measured with that solve's poses (a
+    # room-on-focus record) belongs to it and is recomputed or left out. Found in review (Astra,
+    # 2026-11-12); the names of what was dropped stay in the record.
+    evidence = ("phone_turn", "object_spread")
+    kept = {k: record[k] for k in evidence if k in record}
+    return {**kept, "used": "object", "scene": scene,
+            "invalidated": sorted(k for k in record if k not in {"used", "scene", "reason", *evidence}),
             "reason": f"the phone turned {turn:.0f} deg during the recording, but {scene['rejected']}: the object "
                       "probably moved in the room, and it is posed from its own pixels"}

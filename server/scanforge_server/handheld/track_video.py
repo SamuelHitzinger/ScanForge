@@ -135,6 +135,29 @@ TRACKER_CONFIG = {
     # Real hands in three recordings: 9 to 11 % in the median, at most 15 %, at one border (two in 35 of
     # 1200 frames, never three).
     'hand_scene_fraction': .35, 'hand_scene_borders': 3, 'hand_scene_border_fraction': .2,
+    # A hand that the seed tap's own mask swallowed (hand_inside_seed). The overlap test above rejects such a hand
+    # as "the target", and then nothing ever takes it out again: measured 2026-11-16 on two rendered recordings
+    # (both, clutter) the tap's mask held 95 % of the hand, the detector found the hand (IoU 0.96 with truth) and
+    # was rejected in every frame, and 12-16 % of the object's label over the recording was hand. At the seed
+    # only, such a candidate is taken as the hand when it does not hold an object tap, is at most
+    # hand_inside_seed_max_share of the tap's mask, its colours are unlike the rest of the mask (Bhattacharyya
+    # coefficient of 16-bin Lab histograms at most hand_inside_seed_max_colour), the depth sensor measures it at
+    # least hand_min_depth_contrast in front of its surroundings, at least hand_inside_seed_min_skin of its pixels
+    # are skin-like (cues.skin), and the object resolved again without it keeps its taps and
+    # hand_inside_seed_min_kept of the mask (pixels of the mask kept, not area). Measured at the seed frames: the
+    # swallowed hands 0.26 of the mask, colour 0.00, 0.20 m in front; the detector's 'hand' on a real standing duck
+    # 0.11, colour 0.58, 0.008 m, 0 % skin; on a real toy (bedsheet) the whole mask, 5 % skin; the real hand of the
+    # in-hand duck (outside the mask there) 52 % skin and colour 0.42 against the duck, so a real hand swallowed by
+    # a yellow duck's mask would score about that: the colour limit lies between 0.42 and 0.58, on one
+    # measurement each. A separation always asks for review (run_tracker), so a wrong one is put to the user.
+    # Colour and depth only say "a distinct part that stands out of the scene": a two-coloured object with a
+    # protruding part passes both, and a hand gripping from below lies at the object's own depth (rendered: 0.31
+    # against 0.30 m), so depth cannot separate the two; it only rules out what lies flat in the scene. Skin is
+    # the strongest sign of a hand (a black hat part is too dark to count as skin), not proof of one. The rendered hands
+    # of the ground-truth suite are magenta (0 % skin): their tests switch the skin test off (0). The limits lie
+    # between the measurements; a choice, not a fit.
+    'hand_inside_seed_max_share': .5, 'hand_inside_seed_max_colour': .5, 'hand_inside_seed_min_kept': .5,
+    'hand_inside_seed_min_skin': .3,
     'detector_threshold': .3, 'detector_text_threshold': .25,
     # Seed and review-tap resolution (Models.seed_mask) reuses these identity settings.
     'proposal_max_fraction': .8, 'proposal_min_quality': .65, 'seed_extent_ratio': 1.5,
@@ -300,6 +323,36 @@ def hand_is_target(hand, target, log_ratio, config):
     if target is not None and target.any() and (hand & _dilate(target, 4)).sum() > config['hand_object_overlap'] * hand.sum():
         return True
     return log_ratio is not None and float((log_ratio[hand] > config['colour_tau']).mean()) > config['hand_object_colour']
+
+
+def _lab_histogram(rgb, mask, bins):
+    lab = (cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)[mask] // (256 // bins)).astype(np.int64)
+    counts = np.bincount((lab[:, 0] * bins + lab[:, 1]) * bins + lab[:, 2], minlength=bins ** 3).astype(float)
+    return counts / max(1., counts.sum())
+
+
+def hand_inside_seed(hand, seed, taps, rgb, depth, valid, config):
+    """A detector 'hand' that the seed tap's mask swallowed, rather than a part of the target: see
+    hand_inside_seed_max_share. ``taps`` are the object taps (x, y) in ``rgb`` pixels. Without a depth
+    measurement there is no override."""
+    if not hand.any() or not seed.any() or hand_is_scene(hand, config):
+        return False
+    h, w = hand.shape
+    near = _dilate(hand, 3)
+    if any(near[min(h - 1, max(0, int(round(y)))), min(w - 1, max(0, int(round(x))))] for x, y in taps):
+        return False
+    if (hand & seed).sum() > config['hand_inside_seed_max_share'] * seed.sum():
+        return False
+    rest = seed & ~_dilate(hand, 3)
+    if not rest.any():
+        return False
+    bins = config['colour_bins']
+    if float(np.sqrt(_lab_histogram(rgb, hand, bins) * _lab_histogram(rgb, rest, bins)).sum()) > config['hand_inside_seed_max_colour']:
+        return False
+    if config['hand_inside_seed_min_skin'] > 0 and             float(cues.skin(cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb)[hand], config).mean()) < config['hand_inside_seed_min_skin']:
+        return False
+    contrast = depth_contrast(hand, depth, valid)
+    return contrast is not None and contrast >= config['hand_min_depth_contrast']
 
 
 def depth_contrast(mask, depth, valid=None):
@@ -730,9 +783,10 @@ def run_tracker(job_dir, request, models):
 
     detector = {'calls': 0, 'by_trigger': Counter(), 'frames': []}
 
-    def detect_hands(rgb, target, colour_ratio, depth, *, fid, trigger):
+    def detect_hands(rgb, target, colour_ratio, depth, *, fid, trigger, as_target=None):
         """Gated hand detections: a 'hand' that is the target, or that does not stand in front of
-        its surroundings (e.g. a fold of an empty sheet), never becomes the occluder."""
+        its surroundings (e.g. a fold of an empty sheet), never becomes the occluder. Candidates
+        rejected as the target are appended to ``as_target`` when it is given."""
         detector['calls'] += 1
         detector['by_trigger'][trigger] += 1
         detector['frames'].append([fid, trigger])
@@ -742,8 +796,11 @@ def run_tracker(job_dir, request, models):
             if hand_is_scene(candidate, cfg):
                 events.append({'event': 'hand_rejected_as_scene', 'id': fid, 'fraction': round(float(candidate.mean()), 3),
                                'borders': _borders(candidate)})
-            elif (hand_is_target(candidate, target, colour_ratio, cfg)
-                    or not hand_is_occluder(candidate, depth.get('depth'), depth.get('valid'), cfg)):
+            elif hand_is_target(candidate, target, colour_ratio, cfg):
+                rejected += 1
+                if as_target is not None:
+                    as_target.append(candidate)
+            elif not hand_is_occluder(candidate, depth.get('depth'), depth.get('valid'), cfg):
                 rejected += 1
             else:
                 hand |= candidate
@@ -784,13 +841,33 @@ def run_tracker(job_dir, request, models):
         ratio = None
         if base.any():
             ratio = (colour if colour is not None else ColourModel(rgb, base, cfg)).log_ratio(rgb)
-        hand, rejected = detect_hands(rgb, reference, ratio, depth, fid=ids[i], trigger='tap')
+        as_target = []
+        hand, rejected = detect_hands(rgb, reference, ratio, depth, fid=ids[i], trigger='tap', as_target=as_target)
         if rejected:
             events.append({'event': 'hand_rejected_as_target', 'id': ids[i], 'count': rejected})
         marked = occluder_taps(rgb, prompts)
         if marked is not None:
             hand |= marked
         obj = tap_object(hand) if hand.any() else base
+        if i == start_index and base.any() and as_target:
+            # A hand that the tap's own mask swallowed (hand_inside_seed_max_share). Only at the seed: there
+            # the sessions, the colour model and the guards are made from the result; later the target's memory
+            # already holds whatever the seed held.
+            taps = [p[:2] for p in prompts if p[2] == 'object']
+            inside = [c for c in as_target if hand_inside_seed(c, base, taps, rgb, depth.get('depth'),
+                                                               depth.get('valid'), cfg)]
+            if inside:
+                separated = hand | np.logical_or.reduce(inside)
+                again = tap_object(separated)
+                kept = float((again & base).sum()) / float(base.sum())     # of the tap's own mask, not area
+                if again.any() and all(again[int(round(y)), int(round(x))] for x, y in taps if
+                                       0 <= int(round(y)) < again.shape[0] and 0 <= int(round(x)) < again.shape[1])                         and kept >= cfg['hand_inside_seed_min_kept']:
+                    hand, obj = separated, again
+                    events.append({'event': 'hand_inside_seed', 'id': ids[i], 'count': len(inside),
+                                   'hand_fraction': round(float(np.logical_or.reduce(inside).mean()), 4),
+                                   'object_kept': round(kept, 3)})
+                    warnings.append(f'On the seed frame {ids[i]} the tapped region also held a hand; it was separated '
+                                    'from the object. Check the object and the hand in review.')
         if not obj.any():
             obj = base & ~hand
         problem = seed_problem(note if hand.any() else first)
@@ -1186,6 +1263,10 @@ def run_tracker(job_dir, request, models):
         name = f'f_{frame["id"]:06d}.jpg'
         shutil.copy2(root / 'hh/seg/thumbs' / name, stage / 'thumbs' / name)
     review_reasons = review_needs(rows_list, frames, cfg)
+    if any(e['event'] == 'hand_inside_seed' for e in events):
+        # Colour, depth and skin say "a distinct, skin-like part that stands out", not "a hand": a skin-coloured
+        # part of the object would pass too. The separation is therefore always put to the user.
+        review_reasons.append('a hand was separated from the tapped object on the seed frame')
     needs_review = bool(review_reasons)
     counts = dict(Counter(row['identity_status'] for row in rows_list))
     elapsed = time.perf_counter() - start

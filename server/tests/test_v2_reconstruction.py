@@ -439,8 +439,6 @@ assert.equal(modelQuality({extent_mm:[80.4,50.2,30.1],frames_registered:12,frame
  scale:{relative_mad:0.02},support:{stereo:0.6}}),
  '80 × 50 × 30 mm · 10 of 12 registered views used · scale spread ±2.0 % · 60 % of the surface stereo-supported');
 assert.equal(modelQuality({}),'');
-assert.equal(modelQuality({support:{stereo:0.6,learned:0.25}}),
- '60 % of the surface stereo-supported · 25 % of the surface inferred with AffineGS');
 """
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stdout + result.stderr

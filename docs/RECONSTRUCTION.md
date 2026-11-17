@@ -29,13 +29,15 @@ the job says why.
 | view check | `verify.py`, `hull.py` | tolerant visual hull by voxel voting (occluder, uncertain and out-of-image pixels abstain); views whose outline the common hull does not reproduce stop voting; fewer than half agreeing means no model; the share of directions the views look from is reported |
 | outline shape | `hull.py` | fine hull of the trusted views (about 0.3 mm voxels) |
 | stereo | `mvs.py`, `volume.py` | COLMAP PatchMatch with geometric consistency on object crops (non-segment pixels blacked out); the depth maps are fused projectively, move the surface only where at least three views voted, and may only carve the hull |
-| learned refinement (`V2-affinegs`) | `affinegs.py` | masked AffineGS spatial rectification anchored to metric stereo, separately validated and bounded; optional learned support, class 4, with transactional fallback |
 | checks | `verify.py` | stereo that contradicts the outlines is discarded; median distance between sensor depth and the model per view; two objections together, or a gross sensor distance, mean no model |
+| shape prior | `prior.py` | Hunyuan3D-Omni in its own environment, conditioned on one photo and 2048 points of the observed surface (upright), registered with our scale. Default merge "intersect": the strict merge (carve outline-only surface up to 3 mm, rebuild never-seen regions from the prior), then only what both it and the views' own field hold solid, so the prior removes outline junk and never adds material. Measured surface stays exactly as stereo made it; an outline guard falls back to the views' own surface. On by default since 2026-11-17 (`shape_prior`, `prior_mode`) |
 | mesh, support | `volume.py`, `support.py` | marching cubes; per-vertex class *stereo* (at least three views measured a surface within about 1 mm of that spot: a 0.8 mm band read at the nearest voxel), *silhouette* (seen as the segment, bounded by outlines) or *unobserved* |
 | colour, export | `color.py`, `export.py` | robust per-vertex colour from the views that see each vertex (highlights trimmed); GLB (m, Y-up, `_SUPPORT` attribute), PLY (m), STL (mm), previews, `report.json` |
 
-`silhouette.py` (resection of each view from its features plus its outline) exists and is
-tested but is off by default: it has not yet shown a ground-truth benefit.
+Removed on 2026-11-16 because they showed no benefit (see "Removed: four features that did not help"):
+AffineGS learned refinement (`affinegs.py`), outline refinement of the poses (`silhouette.py`,
+`refine_outlines`), dense stereo with partners in time (`stereo_dense`) and taking the static scene out of the
+focus label (`clean_static_focus`).
 
 ### Evidence and sampling checks (2026-11-11)
 
@@ -117,6 +119,9 @@ controlled experiments). The nine model/refusal runs are stored beside the origi
 under `recon-20261110/work/*_accuracy_20261111`; no regression bounds were rebaselined.
 
 ## AffineGS on `V2-affinegs`
+
+*Removed on 2026-11-16: on the one real capture where it acted, the mesh with and without it was identical
+(0.000 mm). The section is kept as the record.*
 
 Object reconstruction now tries an **AffineGS spatial rectification adapter** after the
 accepted stereo carve. This adapts the spatial affine depth model, gradient-derived scale
@@ -334,17 +339,18 @@ outline consensus, is solved again from the object's own pixels before the refus
   synthetic scene; point prompts made it worse). The +-2 px of the nearest-neighbour upsample is
   not the outline error that costs accuracy; the uncertain band, the hand contact and an inward
   bias of 0.3 to 0.8 px are the candidates, untested.
-- **The background as the camera's reference** (`room.background_track`, not wired in): a sparse
+- **The background as the camera's reference** (`room.background_track`; wired in as a record on 2026-11-13,
+  removed 2026-11-16, see "Removed: the background reference and the scene-solve reuse"): a sparse
   solve of the background label (100 views, checked against the gyro, scaled by the sensor). On
   the real recording the background is a plain sheet: a median of 6 features per view, 47 of
   4,950 pairs verified, 9 of 100 views in the largest model. No track. The relation of an object
   solve to a reference track (`room.relate`: one similarity per time window between the two
   solves' cameras, static only when rotation and camera position both fit) is tested on analytic
   trajectories; on real data it has only been run against a 33-view solve of that sheet.
-- **Reusing a gyro-rejected scene solve as the object's** (`scene_object_share`, off): saves one
-  pose solve on mixed captures; no ground-truth comparison of the two routes exists yet.
+- **Reusing a gyro-rejected scene solve as the object's** (`scene_object_share`): removed 2026-11-16 after
+  its first ground-truth test, see "Removed: the background reference and the scene-solve reuse".
 - **Taking the static scene out of the focus label** (`stationary.StaticOnFocus`,
-  `clean_static_focus`, off): when the object moved in a room whose solve is sound, a point the
+  `clean_static_focus`; removed 2026-11-16): when the object moved in a room whose solve is sound, a point the
   room's solve followed through most of the recording is the room, wherever it lies. Against
   true labels on the recording with the identical neighbour it removes part of the leak (focus
   pixels on other things: 26 % to 16 % at the 90th percentile), not all of it; on a recording
@@ -427,6 +433,10 @@ consensus trusts all of them and the model is back at what the undisturbed solve
 one recording; the switch is `second_pass`.
 
 ### A printed board as the static reference
+
+*Removed on 2026-11-16* (`board.py`, `fiducial.py`, `make_board.py`, the synthetic `--board` option): real
+scans will not have a board in view, and on the one real print it never posed precisely enough to be used.
+What follows is kept as the record of what was measured.
 
 What stands still behind or under the object tells where the camera was, independently of the
 object. Real backgrounds have been too plain for that (above); a printed board is the same idea
@@ -560,7 +570,7 @@ figures are agreement between scans, not accuracy.
   points off the same sheet, scatters 0.1 deg; its scale is 4 % below the depth sensor's (0.0598 against 0.0622
   m per unit), with 1 % between stretches. Which of the two is right is open: the printed 100 mm line has not
   been measured.
-- **`background_reference` (on): the background's own camera track as a record.** For an object posed from its
+- **`background_reference` (on until 2026-11-16, since removed): the background's own camera track as a record.** For an object posed from its
   own pixels, `room.background_track` (100 frames, background pixels only, checked against the gyro) and
   `room.relate` are run and written to `pose_source["background"]`; nothing is taken from them. Nine minutes.
 
@@ -598,8 +608,11 @@ with a rest of 4 to 10 s, object solve already 0.15-0.20 mm on the resting frame
 - Decision: `fill` stays what it is, a pose for frames the object solve did not register, inside static
   intervals. Replacing registered frames needs the object-anchored fit, a background-only track on these
   recordings and a recording with two placements; none of that exists yet.
+- Follow-up 2026-11-16: with a background-only track the rotation of the placement helped and its position did
+  not, and neither reached the model; `room.py` is removed (see "Removed: the background reference and the
+  scene-solve reuse").
 
-### The room's solve can say what is not the object (`room_on_focus`, off)
+### The room's solve can say what is not the object (`room_on_focus`, on since 2026-11-16)
 
 The suite's one wrong model (`both`): a second block of the same look stands on the table and is taken into the
 focus label from the frame in which the two touch in the image (92 of 159 frames; 11 % of the focus pixels and
@@ -630,7 +643,7 @@ cleaned, the object solved again with 2,471 points instead of 3,737):
 The poses are those of true labels, and 156 of 159 views are trusted (132 before). The surface is not that of
 true labels: at the end the hand held, ridges of the fingers remain where true labels leave clean cut-outs (9 %
 of the tracker's focus pixels lie on the hand; the rule does not address that), which is the 13 mm at the 90th
-percentile. The switch stays off until the generality suite has run with it.
+percentile. Switched on 2026-11-16 after a clean A/B (see "`room_on_focus` on, and a hand inside the seed").
 
 Three faults found by a cross-model review of the first version and fixed before this run: (1) the band rule
 (`carving_labels`) read the pixels the rule had made uncertain as an outline band and turned them into
@@ -664,7 +677,7 @@ folder of depth maps (it reproduces the pipeline's three guard figures to three 
 - **Not the hand.** Surface that the hand's label dominates is 0.7 % of the model's area and 1 % of the area
   more than 3 mm from the reference; the error sits in hollows (neck, under beak and tail) and on the base.
 
-**Dense stereo for hand-turned objects (`stereo_dense`, off).** Every trusted view, each compared with its six
+**Dense stereo for hand-turned objects (`stereo_dense`; removed 2026-11-16).** Every trusted view, each compared with its six
 neighbours before and after in time (`MvsConfig.partners="time"`), and a view claims solid space 3 mm behind its
 surface instead of 1 mm. On the hand-turned duck (258 views, 59 instead of 30 minutes of stereo):
 
@@ -994,6 +1007,325 @@ PatchMatch stereo is 85-95 % of a run. Measured on 2026-11-16:
   on real captures.
 - Better standing-object stereo through the capture (light, distance, sharper frames).
 - Fingers in the focus label (`both`, `clutter`) and the resting look-alike (`same_depth_distractor`).
+
+## Board removed; which input causes the error (2026-11-16)
+
+**The printed board is gone.** The pose source is now the object's own pixels or the scene, nothing else;
+`pose_source["used"]` is "object" or "scene". When the scene's poses are refused and the object is solved
+again, `stationary.outlines_rejected` carries over only the evidence for that decision (`phone_turn`,
+`object_spread`) and lists what it dropped under `invalidated` (Astra's review, 2026-11-12).
+
+**Oracle ablation.** `evaluate_job.py --oracle-poses --oracle-pose-units m --pose-template OUT/sfm/sfm.npz
+--frame-ids IDS.json` replaces the pose solve of a synthetic recording by its true poses: the template's real
+image tracks are retriangulated at them (no point of the true mesh enters) and the scale is the oracle's
+metres; second pass and outline refinement are off so nothing moves the poses again. With `--oracle-labels`
+as well, `run_oracle_ablation.py JOB GT OUT [--mvs-views N]` runs the four combinations of estimated or true
+poses and machine or true masks on one frozen frame list and writes `ablation.md`: the gap between pose rows
+is the pose solve's error, between mask rows the segmentation's, and what remains with both true is the
+reconstruction's own. `gt_eval.compare` now also reports completeness per octant of the true object
+(`regional_completeness`), so a partial turn's missing side shows. Ported from Astra's isolated branch
+(`accuracy/motion-surface-astra-20261112`); its other parts (learned stereo, pose proposals, board and
+background reference fixes, stricter measured-support counting) were not taken: unrun on real captures, tied
+to the board, or only a change of a reported label. Results: `experiments/recon-20261110/oracle-20261116/`.
+
+First results (current defaults, surface accuracy median / p90 in mm, F-score at 1 mm):
+
+| case | estimated poses, machine masks | true masks | true poses | both true |
+|---|---|---|---|---|
+| `turn_a` (full turn, textured box) | 0.46 / 1.30, 0.62 | 0.54 / 1.31, 0.73 | 0.11 / 0.85, 0.71 | 0.08 / 0.45, 0.87 |
+| `fixture_b_smoke` (partial turn) | 1.01 / 10.7, 0.45 | 0.91 / 5.6, 0.46 | 0.77 / 12.4, 0.51 | 0.60 / 5.4, 0.53 |
+
+On a full turn the pose solve is the largest error (true poses take the median from 0.46 to 0.11 mm, with
+poses already within 1.6 mm ADD and 0.66 deg); the masks cost mostly completeness. On the partial turn the bad
+tail (the p90 that `stereo_keep_outline` raised) comes from the masks, not the poses; what remains with both
+true is the surface the clip never showed.
+
+**AffineGS on the real hand-turned duck** (the only real capture on which it acts): with and without it the
+mesh is identical, 0.000 mm apart everywhere (its 9 changed voxels do not survive meshing);
+`affinegs-ab-20261116/duck_off`.
+
+## Removed: four features that did not help (2026-11-16)
+
+Judged by the user from before/after renders and the measurements above:
+
+- **AffineGS** (`affinegs.py`, `prepare_affinegs.py`, `evaluate_affinegs.py`, support class 4 "learned"): it
+  declined on both newer real scans and on the one real capture where it acted the mesh was identical with and
+  without it, at 6 to 18 s and a depth-model load per job.
+- **Dense stereo** (`stereo_dense`, `MvsConfig.partners="time"` and its settings): to the eye rougher and more
+  pitted on the real hand-turned duck, at twice the stereo time. The stereo fingerprint keeps the removed
+  partner settings at their old values (`mvs._settings`), so depth maps saved before stay reusable.
+- **Outline refinement of the poses** (`silhouette.py`, `refine_outlines`, `evaluate_job.py --outlines`):
+  never improved true pose error.
+- **Static scene out of the focus label** (`clean_static_focus`, `stationary.StaticOnFocus`): removed only part
+  of a look-alike and could erase a resting object; `room_on_focus` does that job better (on since 2026-11-16).
+
+## Removed: the background reference and the scene-solve reuse (2026-11-16)
+
+Both were tested for a gain in the model. The background reference gave small, inconsistent gains on the two
+recordings it applies to; the scene-solve reuse gave wrong poses. Both were removed. Scripts and results:
+`ScanForgeServer/data/experiments/recon-20261110/features-20261116/` (`rest_placement.py`, `inject_run.py`,
+`share_route.py`, `outlier_check.py`). Plan challenged by Astra beforehand (prior: remove both).
+
+**`background_reference`** (`room.py`, `reference.py`, `evaluate_reference.py`, `pose_source["background"]`;
+about 9 minutes per in-hand job, a record only). What it could give:
+
+- *Where it applies at all.* In the latest runs of the 9 regression and 15 generality cases, `room.relate`
+  found a rest on two recordings only (`setdown`, `release_recontact`: 3.7 s, one placement each). Everywhere
+  else the object turned all the time (0 s static) or the track failed (phone on a stand: no parallax;
+  travel ratio below 0.2). No real capture has both: the in-hand duck (scan2) has a sound track and no rest;
+  the toy on a bedsheet has a 6 s rest and a sheet that poses 9 of 100 frames.
+- *Wrong views.* Its outlier flags are not wrong poses. Against truth: `fixture_b_smoke` flags 16 views
+  with 0.2 to 1.06 mm ADD (trusted median 0.44), all during fast object motion; `setdown` flags one view as a
+  212 mm jump that is 0.29 mm from truth; on `fixture_b` it flags one view at 0.41 mm and misses the trusted
+  views of the last hold that are 4.7 to 5.0 mm off.
+- *Posing the resting frames from the room* (the user's wish of 2026-11-12). Each rest's object-in-room
+  placement from the background-only track (chordal-median rotation, position anchored at the object's
+  centre, depth-sensor scale), put into the full reconstruction in place of the estimated poses of the frames
+  the room posed (36 of 57 resting frames) and scored against truth. The pipeline is deterministic: a repeat
+  of the control matched it to every digit.
+
+ADD over all 159 registered frames (one frozen list); trusted views in brackets.
+
+| recording | poses | ADD median / p90 (mm) | surface median / p90 (mm) | completeness median (mm) | F@1 / F@2 mm |
+|---|---|---|---|---|---|
+| `setdown` | estimated (control, 159) | 0.224 / 0.370 | 0.192 / 1.53 | 0.493 | 0.687 / 0.747 |
+| | rotation from the room, position from the object solve (159) | 0.203 / 0.345 | 0.191 / 1.65 | 0.478 | 0.687 / 0.746 |
+| | whole placement from the room (156) | 0.227 / 0.377 | 0.168 / 1.23 | 0.492 | 0.689 / 0.744 |
+| | **true** poses for all 57 resting frames (156) | 0.148 / 0.328 | 0.160 / 1.30 | 0.499 | 0.686 / 0.739 |
+| `release_recontact` | estimated (control, 159) | 0.179 / 0.700 | 0.194 / 2.08 | 0.448 | 0.688 / 0.771 |
+| | rotation from the room (159) | 0.165 / 0.698 | 0.188 / 2.06 | 0.435 | 0.691 / 0.776 |
+| | whole placement from the room (159) | 0.164 / 0.698 | 0.202 / 2.07 | 0.450 | 0.690 / 0.775 |
+| | **true** poses for all resting frames (159) | 0.146 / 0.704 | 0.193 / 2.05 | 0.443 | 0.690 / 0.776 |
+
+  The room's rotation is better than the object solve's while the object rests (0.13 -> 0.05-0.08 deg; ADD of
+  the replaced frames 0.22 -> 0.16 and 0.15 -> 0.10 mm), its position is not. Rotation from the room improved
+  every measure on `release_recontact` slightly and worsened the surface p90 on `setdown` (1.53 -> 1.65 mm).
+  Even true poses for every resting frame (a ceiling for these two recordings, not for views a rest could add
+  or for solves that break apart, which were not tested) move the model by hundredths of a millimetre with
+  mixed signs: the object solve is already
+  0.15-0.2 mm on resting frames, and the model's error is elsewhere (masks, unseen surface). Both recordings had
+  been studied before, so a gain would still have needed a fresh recording to confirm it.
+- Not tried, and why: bridging a regrip or joining split models (a room track says nothing about how the
+  object was turned while out of sight, only about an unchanged placement); views missing from a rest (both
+  recordings registered 159 of 159); a scale from the room (the same depth sensor gives it, within 1 %).
+
+**`scene_object_share`** (off; reuse of a gyro-rejected scene solve as the object's own). Its route never ran
+on any recording since the scan phase is read alone: real in-hand captures turn the phone 16-26 deg, below the
+30 deg at which a scene solve is tried, and synthetic captures above it have the scene accepted by the gyro.
+Forcing the attempt on six ground-truth recordings, it fired once (`turntable_hand`, 99.7 % of the points on
+the object, 155 views handed on): those poses were 43 deg (median) and 43 mm ADD from truth, against 0.16 deg
+and 0.35 mm for the object's own solve. (Where the scene solve is attempted anyway, a sound reuse would
+save the object solve that follows; with poses this wrong there is nothing to save.) A
+gyro-rejected scene solve is now never reused; the object is solved from its own pixels.
+
+## `room_on_focus` on, and a hand inside the seed (2026-11-16)
+
+The suite's `both` failed for two reasons in its labels: an identical block beside the target taken into the
+focus label, and the hand that held the target. Both are now addressed. Results:
+`ScanForgeServer/data/experiments/recon-20261110/features-20261116/` and `hand-20261116/`.
+
+**`room_on_focus` (now on).** It acts only where a room solve passed the gyro and the object was still posed from
+its own pixels: of the 15 generality recordings `both`, `setdown` and `co_motion` (from their reports and logs;
+`co_motion` is refused while the object is solved, before the cleaning step);
+on every other recording, and on the regression suite (the standing recordings take the scene route), it is
+skipped, so only those three were run, with the same frozen code and saved solves, switch off and on:
+
+| recording | switch off | switch on |
+|---|---|---|
+| `both` | degraded: ADD 0.97 mm, surface 0.82 / 13.2 mm, completeness 0.73 mm, 120/159 views trusted | degraded: ADD 0.36 mm, surface 0.43 / 13.3 mm, completeness 0.33 mm, 156/159 trusted |
+| `setdown` (rests 40 % of the time) | good: 0.22 mm, 0.19 / 1.41 mm, 0.53 mm | identical |
+| `co_motion` (nothing to reconstruct) | correct refusal | correct refusal |
+
+The poses of `both` are now near those of true labels (0.31 mm); its 90th percentile is the hand. The rules were
+set on `both` and `setdown`, and no third recording confirms them. `same_depth_distractor` (a look-alike while
+the phone stands still) has no room solve and stays a wrong model.
+
+**A hand inside the tap's mask** (segmentation, `track_video.hand_inside_seed`; SEGMENTATION-TRACKER.md "A hand
+inside the tap's mask"): on `both` and `clutter` the seed mask had swallowed the hand and the hand gate rejected
+it in every frame. Separated at the seed, with the skin test off for the magenta rendered hands: `both` degraded
+-> good (ADD 0.97 -> 0.75 mm, surface 0.82 / 13.2 -> 0.48 / 1.98 mm), `clutter` degraded -> good (0.49 -> 0.34
+mm, 0.54 / 14.8 -> 0.15 / 0.61 mm). It fires on none of the real recordings on disk; when it fires, the result
+asks for review.
+
+**Both together** (the defaults now, `both` with the hand separated and `room_on_focus` on): good, pose ADD 0.34 mm
+(true labels: 0.31), surface 0.17 / 1.15 mm, completeness 0.24 mm, 159 of 159 views trusted; before both changes
+degraded at 0.97 mm, 0.82 / 13.2 mm, 0.73 mm and 120 trusted.
+
+Cost of `room_on_focus` where it acts: one more object solve (two if the cleaned labels give no
+solve and the old ones are solved again); it does not compare the cleaned model with the uncleaned one.
+
+## Three local models tested; the generative shape prior adopted (2026-11-17)
+
+A decision study of three local-model additions: Prompt Depth Anything (metric depth from RGB + LiDAR), Hunyuan3D-Omni
+(a generative shape prior conditioned on our points and one photo) and monocular normals (StableNormal-turbo, as installed
+with Hi3DGen). In the first round none helped. In round two (below) the shape prior's carving helped a little and
+consistently, and the user chose its strict form (carving and filling) as a default step: see "Adopted" at the end of this
+section. PromptDA and the normals were not added. Everything lives
+in `data/experiments/models-20261117/` (`notes/FINDINGS.md` has every number; `comparison.html` shows the renders;
+`scripts/run_study.py CASE` re-runs the whole study on a case listed in `scripts/cases.json`, e.g. a printed benchmark
+scan once it exists). Astra challenged the plan and Sol reviewed the results (both read-only); their corrections are in.
+
+**How it was measured.** `scripts/lab.py` rebuilds steps 4-6 (outline shape, depth fusion with `stereo_keep_outline`
+or the all-or-nothing guard, mesh, support, colour) from a finished current-default run, from a frozen copy of the code,
+with the depth or post-step swapped. It reproduces the run's own model exactly (turn_a 0.408 / 1.230 mm, F@1 0.645).
+- Cases: `turn_a`, `fixture_b` (full turn) and `fixture_b_smoke` (partial turn) against truth, plus the real duck turned in
+  the hand (job 20261112-221207-2a4ad0) and the real standing duck (20261112-220806-1f903a).
+- Truth surface is split into what PatchMatch measured, what was seen but not measured, and what no view saw.
+- Real ducks are scored label-free on 32 / 28 withheld views (outline, LiDAR, photometric) and on half the solve's points.
+  This hold-out is conditional: those views took part in the cached pose solve and lie 1.4-2.2 deg from a used view.
+
+**Prompt Depth Anything (ViT-L): it inherits the LiDAR's noise at our distance.**
+- Before fusion, at 20 cm against truth (`fixture_b`, close-range noise preset):
+  - PromptDA: +3.6 mm signed bias, 4.8 mm per-view abs, 3.8 mm within-view MAD.
+  - Its own LiDAR prompt: +0.2 / 4.7 / 4.5 mm.
+  - PatchMatch: +0.2 / 0.54 / 0.22 mm.
+- Against the solve's points on the real ducks: 6.1 / 7.5 mm abs, against 5.0 / 5.4 mm for the raw LiDAR and 0.8 / 1.7 mm
+  for PatchMatch.
+- Views disagree with each other by 3.5-4 mm, against 0.06-0.34 mm for PatchMatch.
+- Two fix rounds (attention through SDPA with an fp16 encoder; a smoothed prompt like ARKit's) changed nothing.
+- Fused, F@1 against truth:
+
+  | | `fixture_b` | `fixture_b_smoke` | `turn_a` |
+  |---|---|---|---|
+  | current default | 0.765 | 0.446 | 0.645 |
+  | PromptDA in place of PatchMatch | 0.647 | 0.326 | 0.524 |
+  | PromptDA in PatchMatch's gaps | 0.723 | 0.432 | 0.644 |
+
+- On the real in-hand duck, PromptDA depth alone takes outline agreement from 0.93 to 0.64. On the standing duck the guard
+  refuses it.
+- It is fast: 0.67 s per 1918 x 1442 frame, about 3 min a scan (PatchMatch takes 31 min). But it is not geometry at 17-30 cm.
+
+**Hunyuan3D-Omni (point control): it invents the unseen side.**
+- It fits the GPU: 7.9 GB peak, about 130 s per shape, 13 GB of weights.
+- It needs its points upright in a canonical frame. Points in the photo's camera frame were ignored, and the shape filled
+  its whole box.
+- Alone and registered rigidly with our scale, its shape is lumpy:
+  - `fixture_b`: 1.15 / 15 mm, F@1 0.50.
+  - The real duck: wing-like sheets and toes appear where the hand was.
+- Merged with a trust step:
+  - Measured surface is frozen.
+  - Outline-only surface may only be carved, at most 3 mm deep.
+  - Surface that no view saw is filled where the outline shape and the agreed free space allow.
+  - A final outline guard checks the result.
+- Results of the merge:
+
+  | case | F@1, default → merged | other effect |
+  |---|---|---|
+  | `fixture_b` (full turn) | 0.7647 → 0.7651 | completeness p90 2.09 → 1.96 mm, accuracy p90 1.60 → 1.66 mm: neutral |
+  | `fixture_b_smoke` (partial turn), where a prior should help | 0.446 → 0.352 | filled unseen surface a median 11 mm from truth |
+  | `turn_a` | 0.645 → 0.610 | |
+
+- A first, looser merge also moved measured surface by up to 5 mm.
+
+**Monocular normals: better directions, not better surface.**
+- On outline-only surface the predicted normals are nearer the truth than ours:
+  - `fixture_b`: 17 deg against 21 deg.
+  - The partial turn: 17 deg against 50 deg.
+- On stereo-measured surface they are worse: 18 deg against 12 deg.
+- The refinement moved only outline-only vertices along their normals (rims and stereo vertices fixed), against plain
+  smoothing with the identical vertices and bounds as the control. It turned the surface toward the truth's orientation
+  (partial turn 50 → 42 deg, control 48 deg) but never placed it better:
+  - F@1 0.7605 against 0.7645 (control) and 0.7647 (default) on `fixture_b`.
+  - No measurable change on the real ducks (held-out IoU 0.920 for both).
+- Cost: 0.25 s per view, 3.9 GB.
+
+**The combination** of PromptDA and the prior was not run: neither showed promise alone.
+
+**Round two (same day), after the user found the strict Omni merge and the smoothing better looking.**
+- **Carve-only Omni.** The prior may only carve outline-only surface, at most 3 mm. Measured surface is frozen, the
+  outlines are restored, never-seen surface is cut as the pipeline cuts it, and nothing is filled.
+  - F@1 against truth:
+
+    | case | default | carve-only (three seeds) | Omni strict (also fills unseen surface) |
+    |---|---|---|---|
+    | `fixture_b` | 0.7647 | 0.7665-0.7676 | 0.7651 |
+    | `fixture_b_smoke` | 0.4463 | 0.4511-0.4538 | 0.352 |
+    | `turn_a` | 0.6451 | 0.6452 | 0.610 |
+
+  - Held-out photo SSIM, carve-only against default: in-hand duck 0.7144 -> 0.7168, standing duck 0.7121 -> 0.7194.
+  - Held-out outline IoU, carve-only against default: in-hand duck 0.920 -> 0.913.
+  - Two prior-free controls run through the same merge leave the default unchanged:
+    - the generated shape replaced by a solid one;
+    - the generated shape replaced by an empty one, so the cap and the outline restore alone decide.
+
+    So the gain is the generated shape's, not the merge's.
+  - A fixed 0.25 or 0.5 mm inset of the outline-only surface does not reproduce it.
+- **What the change is.** A mostly even inward shift of outline-only surface, a median 0.17 mm (hand) and 0.24 mm
+  (standing). Stereo-measured surface is untouched. It is too small to see at the comparison page's scale.
+- **Seeds.** Three seeds give the same carving to 0.01 mm, although the generated shapes differ by a median 1-2.5 mm.
+  The outline restore keeps only the part they agree on.
+- **Edge-preserving smoothing of outline-only surface.** It moves under 0.1 % of the surface by more than 0.1 mm.
+  Neutral: F@1 +0.000 to +0.001.
+- **Table-plane cap for standing objects.** The underside is closed by the table plane, fitted to 12,196 of the scene
+  solve's points: 0.39 mm residual, 1.3 deg from gravity. That replaces the 12 mm of outline shape that hung below the
+  table. Label-free figures are about as good as Omni's fill, with measured rather than invented geometry.
+- **Verdict.** Carve-only Omni helps, a little and consistently. Whether that is worth about 5 min per scan, a separate
+  venv and 13 GB of weights is open until a printed object with exact CAD confirms it.
+
+**Adopted: the shape prior, on by default, merged as "strict intersected with the pipeline's own solid".**
+
+The path there, all on 2026-11-17, at the user's direction:
+1. The user judged the strict merge (carving and filling) the best looking on the real ducks and chose it as the default.
+2. With strict, the regression suite failed 6 of 9 cases (`models-20261117/notes/suite_prior.md`). Every failure is
+   material the prior *added* where no view looked, rendered in `failures.html`:
+   - `turn_a` with true masks F@1 0.738 -> 0.564: a block over the face the hand hid;
+   - partial turn 0.447 -> 0.351;
+   - both standing ducks: a wedge under the underside, 7.5 mm from the earlier scan.
+3. Carve-only passed 9 of 9 (`suite_carve.md`). The user noticed, though, that strict removed outline junk that carve-only
+   kept: the rod on the partial turn, the strings under `turn_a`'s small box.
+   - Strict really removes it: 86 % of the model's surface more than 5 mm from truth is gone.
+   - Strict-remove (the prior may only take material away, never add) removes about half. Lifting the 3 mm cap changed
+     nothing. Turning the outline restore off changed nothing.
+   - Strict's rebuild of never-seen regions takes junk away even where the generated shape is itself solid. Why is not
+     fully explained.
+4. "Intersect" keeps exactly strict's removals: the strict field, then only what both it and the pipeline's own field
+   hold solid, with the pipeline's own trim of never-seen surface.
+
+| case | default | strict | carve-only | strict-remove | intersect |
+|---|---|---|---|---|---|
+| `fixture_b_smoke` F@1 | 0.446 | 0.352 | 0.453 | 0.455 | **0.470** |
+| `fixture_b_smoke`, worst-10 % error | 10.9 mm | 43.3 mm | 10.1 mm | 8.5 mm | **4.95 mm** |
+| `fixture_b_smoke`, junk (> 5 mm off) left | 100 % | 28 % | 74 % | 47 % | **27 %** |
+| `turn_a` F@1 | 0.645 | 0.610 | 0.645 | 0.652 | **0.656** |
+| `fixture_b` F@1 | 0.765 | 0.765 | 0.768 | 0.768 | **0.770** |
+| held-out photo SSIM, standing duck | 0.7121 | 0.7168 | 0.7194 | 0.7208 | 0.7208 |
+| held-out photo SSIM, in-hand duck | 0.7144 | 0.7170 | 0.7168 | 0.7169 | 0.7170 |
+
+Renders of all modes: `models-20261117/modes.html`.
+
+The implementation:
+- Code: `recon/prior.py` (condition, generation in a subprocess, registration, the merge ported from the study's
+  `omni_merge.py`) and the pipeline's step "5b".
+- Switches:
+  - `shape_prior` (on);
+  - `prior_mode`: "intersect" (default), "carve", or "strict" (fills unseen surface at the measured risk);
+  - `PriorConfig`.
+- Installation: `scripts/recon/install_shape_prior.sh`, into `~/ScanForgeServer/models/shape-prior`
+  (`SCANFORGE_SHAPE_PRIOR_ROOT`): its own venv, the authors' code at commit 4d47c0c, 13 GB of weights and DINOv2-large.
+  The generator loads the weights from that local path and runs offline.
+- The stage's revision includes whether the prior is installed, its code commit and weights, and the generator script.
+- Never stops a reconstruction. If the prior is not installed, fails or times out (20 min), or the merged shape
+  contradicts the outlines, the model is built without it and `report.shape_prior.reason` says why. Cancellation is
+  checked through the merge.
+- Surface the prior moved gets support class 4, "prior-filled" (purple in `model_support.glb`). A stereo-measured
+  vertex is never relabelled. The prior's working folder keeps only the condition photo, the generator's record and its log.
+- Tests: `tests/test_recon_prior.py`, on analytic fields without the GPU model:
+  - measured surface frozen exactly;
+  - the 3 mm cap;
+  - the three modes, and that intersect never adds material;
+  - availability and runtime identity;
+  - stereo labels kept;
+  - the pipeline hook with a stand-in generator, accepted and failing.
+
+  `tests/conftest.py` turns the prior off in tests unless `SCANFORGE_SLOW=1`.
+- Cost about 5 min per scan in any mode (2.5 GPU, 8 GB; the rest CPU).
+
+**Scope and what would reopen it.** These are verdicts on these models, these inputs and this integration. The evidence
+is two synthetic objects with simulated LiDAR noise, one Omni seed, a conditional real hold-out and no physical truth.
+- A real-world use of PromptDA needs a depth sensor that agrees with the object to well under 1 mm, or a model trained at
+  object scale.
+- A prior would need a shape model that follows its points to about 1 mm on the seen side before its unseen side can be
+  trusted. The printed benchmark objects would test that.
 
 ## The static scene
 
@@ -1467,10 +1799,12 @@ Kept here so they are not rediscovered from scratch; each needs a ground-truth w
   2026-11-12 and not adopted (see "Measured and not adopted").
 - Re-registering dropped views: done from their own matches against the trusted model (`second_pass`);
   tracking the outline from trusted neighbours is still open.
-- Keeping static scene out of the focus label of a hand-held object: built as `room_on_focus` (off), see
+- Keeping static scene out of the focus label of a hand-held object: built as `room_on_focus` (on since
+  2026-11-16), see
   "The room's solve can say what is not the object".
-- Posing a resting object from the room (placements): measured, not adopted, see "What a camera track in the
-  room can and cannot give a hand-turned object".
+- Posing a resting object from the room (placements): measured twice and removed with the background
+  reference; even true poses for the resting frames hardly change the model ("Removed: the background
+  reference and the scene-solve reuse").
 - Using the combined solve for the scene path too when the phone walked (the background-only
   solve registers 245 views with a travel ratio of 0.26, the combined one 297 with 1.92); needs
   the scene path's own held-out measure. - Calibrating the constant camera-to-sensor rotation

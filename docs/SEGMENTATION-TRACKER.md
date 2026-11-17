@@ -370,3 +370,58 @@ reaches three borders, is scenery. It is dropped before the other gates and reco
 `hand_rejected_as_scene`. After it the recording has no hand label and gives a model 0.19 mm (median) from
 truth. Not covered: a hand track that starts on a real hand and grows onto a table of the same colour
 during propagation.
+
+## A hand inside the tap's mask (2026-11-16)
+
+On two rendered recordings of the generality suite (`both`, `clutter`) the tap's mask on the seed frame held
+95 % of the hand that gripped the object from below. The hand detector found that hand (IoU 0.96 with the true
+hand), and `hand_is_target` rejected it in every frame because 89-95 % of it lay inside the target's mask (limit
+20 %); the colour test beside it compares with a colour model made from that same mask. Nothing ever took the
+hand out again: over the trusted views 12 % (`both`) and 16 % (`clutter`) of the object's label was hand, and the
+models carried finger ridges (surface error 13-15 mm at the 90th percentile).
+
+Rule (`track_video.hand_inside_seed`, settings `hand_inside_seed_*`), **at the seed frame only** (there the
+sessions, the colour model and the guards are made from the result; later the target's memory already holds
+whatever the seed held): a candidate rejected as the target is taken as the hand when it holds no object tap, is
+at most half of the tap's mask, its colours are unlike the rest of the mask (Bhattacharyya coefficient of 16-bin
+Lab histograms at most 0.5), the depth sensor measures it at least 5 cm in front of its surroundings, at least
+30 % of its pixels are skin-like (`cues.skin`), and the object resolved again with it as the hand keeps its taps
+and at least half of the mask's pixels. Object and hand are then prompted together (`{1: object, 2: hand}`), the
+event `hand_inside_seed` is recorded, the report warns that the seed held a hand, and the result always asks for
+review (`review_reasons`): the tests show a distinct, skin-like part that stands out, which a skin-coloured part
+of an object would be too.
+
+Measured at the seed frames, the tests separate cleanly:
+
+| seed frame | share of the tap's mask | colour vs the rest | in front of surroundings | skin-like |
+|---|---|---|---|---|
+| `both`, `clutter` (the swallowed hand) | 0.26 | 0.00 | 0.20 m | 0 % (rendered hands are magenta) |
+| real standing duck (detector 'hand' on the duck) | 0.11 | 0.58 | 0.008 m | 0 % |
+| real toy on a bedsheet (detector calls the toy a hand) | 1.00 | - | 0.07 m | 5 % |
+| real in-hand duck (hand already outside the mask) | 0.00 | 0.42 | 0.42 m | 52 % |
+
+Skin is the strongest sign of a hand, not proof of one; colour and depth only say "a distinct part that stands out of the scene": a
+two-coloured object with a protruding part (the black hat of the first real capture) passes both, and a hand
+gripping from below lies at the object's own depth (rendered: 0.31 against 0.30 m). The colour limit lies between
+the real hand against the yellow duck (0.42: a real hand swallowed by that duck's mask would score about this) and
+the detector's 'hand' on the duck (0.58), on one measurement each. The rule fires on none of the five real
+recordings on disk, so their labels are unchanged. (Colour figures recomputed with the production histogram after
+review found an integer overflow in the first probe scripts; the verdicts were made with the production code.)
+
+Ground truth, with the skin test switched off (`hh_tracker_config {"hand_inside_seed_min_skin": 0}`) because the
+rendered hands are not skin coloured; segmentation is deterministic (a re-run with the old code reproduced all
+226 label maps of `both` exactly):
+
+| recording | outcome | pose ADD median | surface median / p90 | completeness median | focus label vs truth |
+|---|---|---|---|---|---|
+| `both`, before | degraded | 0.97 mm | 0.82 / 13.2 mm | 0.73 mm | 0.75 |
+| `both`, hand separated | good | 0.75 mm | 0.48 / 1.98 mm | 0.55 mm | 0.89 |
+| `clutter`, before (code of 2026-11-14) | degraded | 0.49 mm | 0.54 / 14.8 mm | 0.31 mm | 0.77 |
+| `clutter`, hand separated | good | 0.34 mm | 0.15 / 0.61 mm | 0.21 mm | 0.98 |
+
+Not covered: a hand swallowed later than the seed (the memory would have to be replayed); a skin-coloured part of
+an object that the detector calls a hand is separated too, and only the review request catches it. Also found: the rendered hands of the suite never pass the skin
+test of the hand *evidence* (`cues.hand_evidence`), so on recordings whose hand is not in view at the seed
+(setdown, release_recontact, support_contact, underside, and the regression suite's turn_a) the hand is never
+detected and ends up as background. That is a property of the test renders (real hands pass: the in-hand ducks
+have a hand label in 238 of 238 and 197 of 240 frames); it is left as it is.

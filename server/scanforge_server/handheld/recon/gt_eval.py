@@ -65,7 +65,8 @@ def compare(est_vertices, est_faces, gt_vertices, gt_faces, T_gt_est=None, *, sa
     ``T_gt_est`` maps estimate coordinates to truth coordinates (identity if None)."""
     V = np.asarray(est_vertices, float) if T_gt_est is None else apply(T_gt_est, est_vertices)
     acc = distance_to_mesh(sample_surface(V, est_faces, samples, seed), gt_vertices, gt_faces)
-    comp = distance_to_mesh(sample_surface(gt_vertices, gt_faces, samples, seed + 1), V, est_faces)
+    gt_samples = sample_surface(gt_vertices, gt_faces, samples, seed + 1)
+    comp = distance_to_mesh(gt_samples, V, est_faces)
     out: dict = {"accuracy": _stats(acc), "completeness": _stats(comp)}
     for t in (0.001, 0.002, 0.005):
         p, r = float((acc <= t).mean()), float((comp <= t).mean())
@@ -73,6 +74,12 @@ def compare(est_vertices, est_faces, gt_vertices, gt_faces, T_gt_est=None, *, sa
     out["chamfer_mm"] = float((acc.mean() + comp.mean()) / 2 * 1000)
     e, g = np.ptp(V, axis=0), np.ptp(np.asarray(gt_vertices, float), axis=0)
     out["extent_mm"] = {"estimate": (e * 1000).tolist(), "truth": (g * 1000).tolist()}
+    # Where the missing surface is: completeness per octant of the true object about its box centre
+    # (a partial turn loses whole sides, which a single median hides).
+    centre = (np.min(gt_vertices, axis=0) + np.max(gt_vertices, axis=0)) / 2
+    region = ((gt_samples >= centre) * [1, 2, 4]).sum(axis=1)
+    out["regional_completeness"] = {str(i): {"samples": int((region == i).sum()), **_stats(comp[region == i])}
+                                    for i in range(8) if (region == i).any()}
     return out
 
 

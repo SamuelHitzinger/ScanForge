@@ -28,8 +28,9 @@ from .errors import NotReconstructable
 ROOT = "reconstruction"
 SEGMENTS = ("focus", "background", "occluder")
 # COLMAP workspaces are gigabytes; the solved cameras and the logs are what explain a result.
-WORK_DIRS = ("sfm", "mvs")
-KEEP_WORK = ("sfm.npz",)
+# The shape prior's folder holds two generated meshes (~100 MB); its photo and its record are what explain it.
+WORK_DIRS = ("sfm", "mvs", "prior")
+KEEP_WORK = ("sfm.npz", "condition.png", "generate.json")
 # A reconstruction that ends without a model leaves these (and the logs) outside the stage's own folder.
 DIAGNOSTICS = "diagnostics/reconstruction"
 KEEP_DIAGNOSTICS = ("sfm.npz", "diagnosis.json")
@@ -79,12 +80,13 @@ def _inputs(ctx):
 
 def _config(ctx):
     from dataclasses import asdict
-    from . import affinegs, pipeline
+    from . import pipeline
 
     segment = job_settings(ctx.job)["segment"]
     return {"schema": _schema(), "segment": segment,
             "reconstruction": asdict(pipeline.ReconConfig(segment=segment)),
-            "affinegs_runtime": affinegs.runtime_identity() if segment != "background" else None}
+            # whether the shape prior can run, and with which model, decides the result as much as the config does
+            "shape_prior_runtime": pipeline.PR.runtime_identity()}
 
 
 def revision_id(dataset_revision: str, config: dict, code_version: str) -> str:
@@ -244,7 +246,12 @@ def _build(ctx, obs, segment: str, parent: Path, target: Path) -> None:
             shutil.rmtree(staging, ignore_errors=True)
 
 
-@tracked(inputs=_inputs, config=_config, model_revisions={})
+def _generator_files():
+    from . import prior
+    return [prior.generator_script()]          # run in the prior's own environment, not imported
+
+
+@tracked(inputs=_inputs, config=_config, model_revisions={}, code={"files": _generator_files})
 def st_reconstruct(ctx):
     root = Path(ctx.job_dir)
     segment = job_settings(ctx.job)["segment"]

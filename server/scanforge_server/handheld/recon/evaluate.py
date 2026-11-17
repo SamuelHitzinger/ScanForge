@@ -42,17 +42,24 @@ def read_truth(gt_dir: Path):
     return poses, np.asarray(mesh.vertices), np.asarray(mesh.faces)
 
 
-def against_truth(out: Path, gt_dir: Path, *, samples: int = 200_000) -> dict:
+def against_truth(out: Path, gt_dir: Path, *, samples: int = 200_000, frame_ids=None) -> dict:
     """Pose and surface error against ground truth. The frames are joined by the poses of
     the trusted views (rigid, no scale: the result claims to be metric); ``best_fit`` adds a
-    rigid ICP and shows what the shape alone would score."""
+    rigid ICP and shows what the shape alone would score.
+
+    ``frame_ids`` (an ablation's frozen frame list) reports pose errors over those frames
+    wherever they were registered, trusted or not; the join still uses only trusted views."""
     vertices, faces, poses, trusted, _, _ = load_result(out)
     gt_poses, gt_vertices, gt_faces = read_truth(gt_dir)
-    est = {i: poses[i] for i in trusted if i in gt_poses}
-    T, free_scale, ids = gt_eval.pose_gauge(est, gt_poses, with_scale=False, model_points=gt_vertices)
+    gauge = {i: poses[i] for i in trusted if i in gt_poses}
+    T, free_scale, ids = gt_eval.pose_gauge(gauge, gt_poses, with_scale=False, model_points=gt_vertices)
+    requested = list(trusted) if frame_ids is None else [int(i) for i in frame_ids]
+    est = {i: poses[i] for i in requested if i in poses and i in gt_poses}
     report = {
-        "frames_compared": len(ids), "frames_registered": len(poses), "frames_trusted": len(trusted),
+        "frames_compared": len(ids) if frame_ids is None else len(est), "frames_registered": len(poses), "frames_trusted": len(trusted),
         "frames_truth": len(gt_poses), "scale_error": free_scale - 1.0,   # +: the model is too large
+        **({"frames_requested": len(requested), "frames_missing": sorted(set(requested) - set(est))}
+           if frame_ids is not None else {}),
         "pose": gt_eval.pose_errors(est, gt_poses, T, gt_vertices),
         "untrusted_pose": gt_eval.pose_errors({i: poses[i] for i in poses if i not in set(trusted) and i in gt_poses},
                                               gt_poses, T, gt_vertices) if len(poses) > len(trusted) else None,

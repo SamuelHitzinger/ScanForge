@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import cv2
@@ -31,12 +31,13 @@ import numpy as np
 
 from ...tools import Cancelled
 from . import color as C, export as X, hull as H, mvs as M, preview, scale as S, sfm as F
-from . import affinegs, attitude, board as B, room as R, silhouette, stationary, support, verify, volume as V
+from . import attitude, stationary, support, verify, volume as V
+from . import prior as PR
 from .dataset import Observations, segment_value
 from .errors import NotReconstructable
 
 SCHEMA = "scanforge-reconstruction-v1"
-SUPPORT_CLASSES = {"unobserved": 0, "silhouette": 1, "stereo": 2, "learned": 4}
+SUPPORT_CLASSES = {"unobserved": 0, "silhouette": 1, "stereo": 2, "prior": PR.PRIOR_CLASS}   # values as in export.py
 
 
 @dataclass(frozen=True)
@@ -44,8 +45,6 @@ class ReconConfig:
     segment: str = "focus"
     sfm: F.SfmConfig = field(default_factory=F.SfmConfig)
     mvs: M.MvsConfig = field(default_factory=M.MvsConfig)
-    affinegs: affinegs.AffineGSConfig = field(default_factory=affinegs.AffineGSConfig)
-    board: B.BoardConfig = field(default_factory=B.BoardConfig)      # a printed board in view (board.py)
     # pose source (stationary.py): the phone's gyro decides and checks. Measured: the phone turns 0-8 deg while an
     # object is turned in the hand and 155-161 deg on a walk round one; sound scene poses differ from the gyro by
     # 0.2-0.3 deg between frames and 1.5-2.3 deg in tilt (1-2 deg of that a fixed camera-to-sensor rotation), wrong
@@ -54,33 +53,21 @@ class ReconConfig:
     gyro_max_step_deg: float = 1.0      # scene poses against the gyro, consecutive frames (median), above which they are not used
     gyro_max_tilt_deg: float = 8.0      # ... and in tilt over the whole recording (median)
     gyro_min_coverage: float = 0.8      # share of the working frames, and of the scene's poses, that must carry an attitude
-    # A solve of scene and object together that the gyro rejects is not always a wrong solve: when the object was
-    # turned in the hand it is the object's own solve with a few points of the room attached while the object lay
-    # still (measured on a real capture: 287 of 292 views, 10,630 of 12,259 points on the object, rotations 0.2 deg
-    # off the gyro while it lay there and 8.7 deg once it was turned). With at least this share of its points on the
-    # object, its views that were posed from the object (not from the room alone) can be handed on as the object's
-    # solve instead of solving the same frames a second time; the outlines judge it like any other, and only if they
-    # refuse is the object solved from its own pixels alone. Off (0) until a ground-truth comparison of the two
-    # routes exists: it saves a pose solve, and a wrong model is too high a price for ten minutes.
-    scene_object_share: float = 0.0     # e.g. 0.5 to reuse; 0 switches the reuse off
     # A scene solve that agrees with the gyro shows where the camera was, not that the object stood still. Its own
     # tracks show that: points on a standing object are followed over as many views as the room's (measured 3.5 and
     # 3.6 times as many), points on an object turned in the hand over far fewer (0.19 times). Below this ratio of the
     # median track spans the object is taken to have moved and is posed from its own pixels.
     scene_min_track_ratio: float = 0.5
-    # When the object moved in a room whose solve is sound, points of that solve that were followed through most
-    # of the recording and lie on the focus label are the room, not the object; they can be taken out of the label
-    # before the object is posed from its own pixels (stationary.StaticOnFocus). Off: measured against true labels
-    # it removes only part of an identical neighbour (focus pixels on other things: 26 % -> 16 % at the 90th
-    # percentile), and on a capture where the object itself lay still for most of the recording the same rule
-    # would erase the object (89 % of it), which only the track test above keeps from happening.
-    clean_static_focus: bool = False
     # The same aim by another test, which needs the object's own solve as well: stretch by stretch, do the room's
     # cameras or the object's explain a point that the room's solve followed on the focus label? What is the
     # room's is taken out of the label and the object is solved once more (stationary.RoomOnFocus, clean_focus).
     # Detection measured on ground truth (91 % of an absorbed look-alike's pixels at 98 % precision, controls
-    # untouched); off until the model that results has been measured.
-    room_on_focus: bool = False
+    # untouched). On since 2026-11-16: it acts only where a room solve passed the gyro and the object was still
+    # posed from its own pixels (of the 15 generality recordings: both, setdown, co_motion). On `both` (an
+    # identical block beside the target) pose ADD 0.97 -> 0.36 mm, surface median 0.82 -> 0.43 mm, completeness
+    # 0.73 -> 0.33 mm, trusted views 120 -> 156; setdown (rests 40 % of the time) identical; co_motion still a
+    # correct refusal. Its rules were set on these same recordings; no third recording has confirmed them.
+    room_on_focus: bool = True
     # Views that the outline consensus drops are registered a second time against the model of the views it
     # trusts (sfm.continue_solve), and are kept if the consensus then trusts more views than before. Measured
     # against truth on the printed fixture whose last hold had been attached 125 deg off: 166 -> 264 views
@@ -90,12 +77,6 @@ class ReconConfig:
     # made from, for carving, instead of abstaining (carving_labels has the measurement: an outline-only model
     # 4.33 -> 2.0 mm from truth; the two real standing ducks 1.70 -> 0.59 and 1.50 -> 0.60 mm from the reference).
     split_outline_band: bool = True
-    # For an object posed from its own pixels: place the camera in the room as well, from whatever stands still
-    # behind and around the object (a sparse solve of the background label, checked against the gyro; room.py),
-    # and record what the two solves say together: when the object lay still and when it was turned, by rotation
-    # and by position, the scale the room gives, and views whose pose jumps against the object's path in the room.
-    # A record for now: nothing is taken from it yet, and a failure of this step is noted, never the scan's.
-    background_reference: bool = True
     outline_band_px: float = 8.0        # the tracker's no_hand_band_px: the band's half-width in tracking pixels
     second_pass_min_views: int = 10
     # view consensus (coarse)
@@ -125,7 +106,6 @@ class ReconConfig:
     tight_outline_tolerance: float = 0.02
     tight_outline_margin_px: int = 0
     min_view_iou: float = 0.8
-    refine_outlines: bool = False       # resection of each view on its outline (silhouette.py)
     low_coverage: float = 0.35          # share of viewing directions below which the views cannot vouch for each other
     sensor_alarm_mm: float = 8.0        # median |sensor depth - model| per view that sound models stay below
     sensor_refuse_mm: float = 20.0      # ... and a distance that no sensor noise explains
@@ -140,19 +120,6 @@ class ReconConfig:
     stereo_min_views: int = 3           # views that must agree before stereo moves or certifies the surface
     stereo_sampling: str = "inverse_depth"  # edge-aware subpixel depth; "nearest" for controlled comparisons
     stereo_max_outline_loss: float = 0.05   # bound on median loss and p90 of paired per-view losses
-    # Dense stereo for an object turned in the hand: every trusted view (up to ``stereo_dense_views``) instead of
-    # 120 spread as far apart as possible, each compared with its neighbours in time (MvsConfig.partners). On
-    # the first real hand-turned duck the spread views were 15 deg apart, 90 % of their depth was noise and 10 %
-    # of each view was kept; with this, 18 %, and the model went from 0.66 / 2.17 mm to 0.53 / 1.58 mm
-    # (reference -> model, median / p90) and from 2.0 % too large to 0.3 % too small, for twice the stereo time
-    # (59 instead of 30 minutes). The denser depth needs a view to claim solid space further behind its surface
-    # (``stereo_dense_behind``): with 1 mm the merge carved the pose solve's own surface points out of the model
-    # (41 % of them more than 0.5 mm outside; 29 % with 3 mm, 12 % for the outline shape alone) and the outline
-    # guard refused it. Off until the ground-truth suite has run with it.
-    stereo_dense: bool = False
-    stereo_dense_views: int = 300
-    stereo_dense_behind: float = 0.003
-    stereo_dense_min_views: int = 3
     # Keep stereo where it keeps the outlines, instead of all-or-nothing. Since the uncertain band became outline
     # again (2026-11-12) the guard above refused stereo on every real standing duck: a group of farther views read
     # 2-3 mm too deep between the solve's points (they agree with those points to 0.3 mm, so the poses are sound),
@@ -175,6 +142,25 @@ class ReconConfig:
     smooth_voxels: float = 0.8          # blur of the field before meshing (removes voxel stairs, not detail)
     min_support_views: int = 2          # a face needs this many views that see it as the segment
     max_unobserved_fraction: float = 0.02   # above this the never-seen surface is cut away instead of delivered
+    # Generative shape prior (prior.py: Hunyuan3D-Omni conditioned on one photo and the observed surface, in its own
+    # environment, scripts/recon/install_shape_prior.sh). Measured surface is frozen; outline-only surface may be carved
+    # <= 3 mm; surface no view saw is filled from the prior and marked support class "prior". On since 2026-11-17 at
+    # the user's choice (judged best by eye on the real ducks; held-out photo agreement up on both). Without an
+    # installation, or when it fails, the model is built without it and the report says why. ~5 min per scan.
+    shape_prior: bool = True
+    # How the prior's shape is merged (prior.MODES; all keep measured surface exactly and are checked by the outlines):
+    #   "intersect" (default): the strict merge, then only what both it and the pipeline's own field hold solid: every
+    #       removal of the prior kept (outline junk such as rods and strings next to never-seen surface), every
+    #       addition dropped; never-seen surface is cut as usual. Best of all modes on every truth case (2026-11-17):
+    #       partial turn F@1 0.446 -> 0.470 and worst-10 % error 10.9 -> 4.95 mm, turn_a 0.645 -> 0.656, full turn
+    #       0.765 -> 0.770; held-out photo agreement up on both real ducks.
+    #   "carve": the prior may only carve outline-only surface (<= 3 mm); passed the regression suite 9/9.
+    #   "strict": the prior also FILLS surface that no view saw, delivered as support class prior. The user's first
+    #       choice; 6 of 9 regression cases failed with it (it invents what nobody saw: turn_a with true masks F@1 0.738
+    #       -> 0.564, the hand-hidden face; partial turn 0.447 -> 0.351; both standing ducks' underside 7.5 mm from the
+    #       earlier scan). Use it only to have unseen surface filled at that risk.
+    prior_mode: str = "intersect"
+    prior: PR.PriorConfig = field(default_factory=PR.PriorConfig)
 
 
 def keeps_outline(config: ReconConfig, pose_source: dict) -> bool:
@@ -196,7 +182,7 @@ def carving_labels(labels: np.ndarray, segment: int, band_px: float) -> np.ndarr
     called exactly when the frame's hand mask is empty), and uncertain pixels abstain from
     carving. The outline shape then stands that far outside the object in every such view: 16 to
     17 px at 960 px width, measured, which is 4 mm at 30 cm. On a ground-truth recording posed
-    exactly by a printed board the outline-only model was 4.33 mm from truth with the band
+    exactly (by a printed board, since removed) the outline-only model was 4.33 mm from truth with the band
     abstaining, 2.01 mm with this function, and 2.08 mm with the true labels (what remains is
     what outlines seen from above cannot carve).
 
@@ -333,30 +319,14 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     # walks round it, it is one rigid body with the room and is posed from both; the phone's gyro
     # says which to try and checks the scene's poses (stationary.py).
     solve = dict(cancel=cancel, reuse=reuse_sfm, progress=lambda f, t: tick(0.5 * f, t))
-    # A printed board in view poses the camera on its own (board.py). It is looked for first, because
-    # it also serves an object whose own pixels cannot pose it.
-    found = None
-    if config.board.enabled and all(hasattr(obs, name) for name in ("usable", "image")):    # a dataset with images to look at
-        tick(0.0, "Looking for a printed board")
-        found = B.find(obs, F.select_frames(obs, segment, config.sfm), attitude.camera_rotations(obs), config.board,
-                       cancel=cancel)
-    try:
-        if forced is not None:
-            try:
-                sfm, pose_source = stationary.object_poses(obs, segment, out / "sfm", config, **solve), forced
-                sfm = stationary.clean_focus(obs, segment, sfm, out / "sfm", config, pose_source, **solve)
-            except NotReconstructable as exc:
-                raise stationary.refused(exc, forced) from exc
-        else:
-            sfm, pose_source = stationary.solve_poses(obs, segment, out / "sfm", config, **solve)
-    except NotReconstructable as exc:
-        if found is None:
-            raise
-        sfm, pose_source = B.without_object(obs, segment, found, config.board, str(exc))
+    if forced is not None:
+        try:
+            sfm, pose_source = stationary.object_poses(obs, segment, out / "sfm", config, **solve), forced
+            sfm = stationary.clean_focus(obs, segment, sfm, out / "sfm", config, pose_source, **solve)
+        except NotReconstructable as exc:
+            raise stationary.refused(exc, forced) from exc
     else:
-        if found is not None:
-            sfm, taken = B.with_object(obs, sfm, found, config.board)
-            pose_source = {**pose_source, "board": taken}
+        sfm, pose_source = stationary.solve_poses(obs, segment, out / "sfm", config, **solve)
     state["pose_source"] = pose_source
     timed("sfm")
 
@@ -365,19 +335,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     def check_views(sfm, own_pixels: bool):
         """Scale (step 2) and outline consensus (step 3) of one pose solve."""
         tick(0.5, "Measuring the scale")
-        from_board = (pose_source.get("board") or {}).get("metres_per_unit")
-        if from_board:
-            # The board's printed size is the unit; the depth sensor's figure is kept beside it as a check.
-            try:
-                sensor = S.metric_scale(obs, sfm)["metres_per_unit"] if pose_source["used"] != "board" else None
-            except NotReconstructable:
-                sensor = None
-            metric = {"metres_per_unit": float(from_board), "relative_mad": None,
-                      "source": "the printed board's known size (similarity between the board's and the object's cameras)",
-                      "depth_sensor_metres_per_unit": sensor,
-                      "ratio_to_depth_sensor": float(from_board) / sensor if sensor else None}
-        else:
-            metric = S.metric_scale(obs, sfm)
+        metric = S.metric_scale(obs, sfm)
         sfm_m = S.apply_scale(sfm, metric["metres_per_unit"])
         timed("scale")
         tick(0.52, "Checking the views against each other")
@@ -418,7 +376,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     try:
         checked = check_views(sfm, pose_source["used"] == "object")
     except NotReconstructable as exc:
-        if pose_source["used"] != "scene" and not pose_source.get("reused_scene"):
+        if pose_source["used"] != "scene":
             raise
         # The scene's poses agree with the gyro, and the object's outlines (or its depth) do not fit
         # them: the object moved in the room after all. Its own pixels are the only pose source left.
@@ -426,10 +384,6 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         try:
             sfm = stationary.object_poses(obs, segment, out / "sfm", config, **solve)
             sfm = stationary.clean_focus(obs, segment, sfm, out / "sfm", config, pose_source, **solve)
-            pose_source.pop("board", None)                  # the board's relation and scale belonged to the other solve
-            if found is not None:
-                sfm, taken = B.with_object(obs, sfm, found, config.board)
-                pose_source["board"] = taken
             state["pose_source"] = pose_source
             timed("sfm")
             checked = check_views(sfm, True)
@@ -437,9 +391,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             raise stationary.refused(second, pose_source) from second
     metric, sfm_m, lo, hi, coarse, views, kwargs, agreed = checked
     lost = len(sfm.poses) - len(agreed.trusted)
-    board_poses = bool((pose_source.get("board") or {}).get("used"))
-    if config.second_pass and pose_source["used"] == "object" and not board_poses \
-            and lost >= config.second_pass_min_views:
+    if config.second_pass and pose_source["used"] == "object" and lost >= config.second_pass_min_views:
         # A run of views attached wrongly (typically after a regrip) is registered again against the trusted
         # views' model; the consensus judges the result. It is taken only if every view that was trusted is
         # still trusted and more are: views won at the price of others are another shape, not a better one.
@@ -462,40 +414,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             record["refused"] = str(exc)
         pose_source = state["pose_source"] = {**pose_source, "second_pass": record}
         timed("verify")
-    if config.background_reference and pose_source["used"] == "object" and hasattr(obs, "by_id"):
-        tick(0.57, "Placing the camera in the room")
-        entry = {}
-        try:
-            track, entry["track"] = R.background_track(obs, sorted(sfm.poses), attitude.camera_rotations(obs),
-                                                       out / "sfm" / "room", cancel=cancel, reuse=reuse_sfm)
-            if track is not None:
-                stamps = {f.id: getattr(f, "t", None) for f in obs.frames}
-                entry["relation"] = R.relate(sfm.poses, track, stamps, object_metres_per_unit=metric["metres_per_unit"],
-                                             object_centre=np.median(sfm.points, axis=0))["summary"]
-        except Cancelled:
-            raise
-        except Exception as exc:                             # a record only: it must not cost the model
-            entry["failed"] = f"{type(exc).__name__}: {exc}"
-        pose_source = state["pose_source"] = {**pose_source, "background": entry}
-        timed("room")
     poses = dict(sfm_m.poses)
     standing = pose_source["used"] == "scene"               # the model's frame is the room's
-    outline = None
-    if config.refine_outlines:
-        tick(0.58, "Aligning the views to the outline")
-        good = sfm_m.point_error_px <= 2.0
-        features = {i: (sfm_m.points[idx[good[idx]]], xy[good[idx]]) for i, (xy, idx) in sfm_m.observations.items()}
-        shape_v, shape_f = agreed.hull.mesh(agreed.tolerance)
-        refined = silhouette.refine_poses(views, shape_v, shape_f, segment=segment, features=features,
-                                          feature_K=sfm_m.K)
-        poses = refined["poses"]
-        views = hull_views(obs, poses, config.hull_width, split, config.outline_band_px)
-        before = agreed.summary()
-        agreed = verify.consensus(views, lo, hi, **kwargs)
-        moved = np.array(list(refined["rotation_deg"].values()) or [0.0])
-        outline = {"views_moved": int(len(refined["rotation_deg"])), "rotation_deg_median": float(np.median(moved)),
-                   "rotation_deg_p90": float(np.percentile(moved, 90)),
-                   "trusted_before": before["trusted"], "trusted_iou_before": before["trusted_iou"]}
     trusted = {i: poses[i] for i in agreed.trusted}
     trusted_views = [v for v in views if v.id in trusted]
     # Directions are measured about the object's middle, not the SfM origin.
@@ -522,14 +442,9 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     timed("hull")
 
     # 5. stereo --------------------------------------------------------------------------
-    # Stereo picks its views and its depth range from the solve's surface points; a solve made by the
-    # board alone has none (and an object that could not be posed from its own pixels has little for
-    # stereo to match anyway).
-    use_stereo = config.use_stereo and pose_source["used"] != "board"
-    dense = config.stereo_dense and pose_source["used"] == "object"
-    mvs_config = replace(config.mvs, max_views=config.stereo_dense_views, partners="time") if dense else config.mvs
-    behind = config.stereo_dense_behind if dense else config.stereo_behind
-    min_views = config.stereo_dense_min_views if dense else config.stereo_min_views
+    use_stereo = config.use_stereo
+    behind = config.stereo_behind
+    min_views = config.stereo_min_views
     truncation = config.stereo_truncation if use_stereo else 6 * voxel
     keep_outline = keeps_outline(config, pose_source)
     if keep_outline:
@@ -537,13 +452,10 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     field_ = hull_sdf = V.hull_field(occupied, voxel, truncation)
     fused, stereo, notes = None, {"used": False}, []
     stereo_views = []
-    if pose_source["used"] == "board":
-        notes.append("The object was posed by the printed board alone, on the assumption that it is rigid to the board; "
-                     "its surface is bounded by outlines only, so flat and hollow parts can bulge.")
     if use_stereo:
         # Stereo refines the outline shape; without it the model is still valid, only less exact.
         try:
-            stereo_views = M.run_mvs(obs, sfm_m, trusted, segment, out / "mvs", config=mvs_config, cancel=cancel,
+            stereo_views = M.run_mvs(obs, sfm_m, trusted, segment, out / "mvs", config=config.mvs, cancel=cancel,
                                      progress=lambda f, t: tick(0.64 + 0.2 * f, t))
         except NotReconstructable as exc:
             stereo_views = []
@@ -557,7 +469,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             fill = [float((v.depth > 0).sum() / max(1, v.mask.sum())) for v in stereo_views]
             stereo = {"used": True, "views": len(stereo_views), "fill_median": float(np.median(fill)),
                       "fill_p10": float(np.percentile(fill, 10)), "truncation_m": truncation,
-                      "sampling": config.stereo_sampling, "partners": mvs_config.partners, "behind_m": behind,
+                      "sampling": config.stereo_sampling, "behind_m": behind,
                       "min_views": min_views}
         else:
             stereo = {"used": False, "views": 0}
@@ -616,45 +528,76 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
                          "surface is bounded by outlines only.")
     timed("stereo")
 
-    # Keep the AffineGS proposal separate from measured stereo until its guards pass.
-    field_, learned_volume, learned_changed, learned = affinegs.refine(
-        obs, stereo_views, trusted_views, field_, fused, lo, hi, voxel, config.affinegs,
-        segment=segment, smooth=config.smooth_voxels, cancel=cancel,
-        stereo_min_views=min_views,
-        progress=lambda f, t: tick(0.84 + 0.015 * f, t))
-    if config.affinegs.enabled:
-        if learned["used"]:
-            notes.append("AffineGS spatial rectification added learned surface support; it is a prediction, "
-                         "not a stereo measurement or a guarantee of physical accuracy.")
+    def surface(field_in, trim: bool = True):
+        """Step 6's surface of a field: the closed mesh, which faces the views saw, the delivered mesh (never-seen
+        surface cut when it is more than max_unobserved_fraction of the area and ``trim``) and its vertex classes."""
+        import trimesh
+
+        cv_, cf_ = V.extract_mesh(field_in, lo, voxel, smooth=config.smooth_voxels)
+        counts = support.face_support(cv_, cf_, trusted_views, segment)
+        seen_ = support.supported_faces(cv_, cf_, counts["seen"], min_views=config.min_support_views)
+        closed_ = trimesh.Trimesh(cv_, cf_, process=False)
+        unobserved_ = float(closed_.area_faces[~seen_].sum() / closed_.area)
+        trimmed_ = trim and unobserved_ > config.max_unobserved_fraction
+        if trimmed_:
+            v_, f_, _ = support.trim(cv_, cf_, seen_)
+            face_seen_ = np.ones(len(f_), bool)
         else:
-            notes.append(f"AffineGS was not used ({learned.get('reason', 'no validated prior')}); "
-                         "the accepted stereo/outline surface was retained.")
-    timed("affinegs")
+            v_, f_, face_seen_ = cv_, cf_, seen_
+        cls_ = np.zeros(len(v_), np.uint8)
+        cls_[np.unique(f_[face_seen_])] = SUPPORT_CLASSES["silhouette"]
+        if fused is not None:
+            # "stereo": several views measured a surface at this vertex, not merely free space in front of it.
+            measured_ = V.measured_vertices(fused, lo, voxel, v_, min_views=min_views)
+            cls_[measured_ & (cls_ > 0)] = SUPPORT_CLASSES["stereo"]
+        return (cv_, cf_, seen_), v_, f_, cls_, unobserved_, trimmed_
+
+    # 5b. shape prior ---------------------------------------------------------------------
+    # Completes and refines what the views could not measure (prior.py has the method and the measurements).
+    prior_report: dict = {"enabled": bool(config.shape_prior), "used": False}
+    prior_zone = own_vertices = None
+    if config.shape_prior:
+        available, why = PR.availability()
+        if not available:
+            prior_report["reason"] = why
+            if "disabled" not in why:
+                notes.append(f"The shape prior did not run ({why}); the model is built from the views alone.")
+        else:
+            tick(0.85, "Completing the shape with the shape prior")
+            try:
+                closed_seen, own_v, own_f, own_cls, _, _ = surface(field_)
+                up = (attitude.up_direction(trusted, attitude.camera_rotations(obs, trusted)) if pose_source["used"] == "scene"
+                      else guess_up(own_v))
+                merged, prior_report, prior_zone = PR.apply(
+                    obs, out / "prior", field=field_, hull_sdf=hull_sdf, fused=fused, lo=lo, voxel=voxel,
+                    views=trusted_views, trusted=trusted, segment=segment, up=up, observed=(own_v, own_f, own_cls),
+                    closed_seen=closed_seen, cfg=config.prior, mode=config.prior_mode,
+                    min_views=min_views, smooth=config.smooth_voxels, cancel=cancel)
+                prior_report["enabled"] = True
+                if prior_report["used"]:
+                    field_, own_vertices = merged, own_v
+                else:
+                    notes.append("The shape prior's result contradicted the outlines and was not used.")
+            except Cancelled:
+                raise
+            except Exception as exc:                        # never let the prior stop a reconstruction
+                prior_report = {"enabled": True, "used": False, "reason": f"{type(exc).__name__}: {exc}"}
+                notes.append(f"The shape prior failed ({type(exc).__name__}); the model is built from the views alone.")
+        timed("prior")
 
     # 6. mesh and support ----------------------------------------------------------------
     tick(0.86, "Building the surface")
-    closed_v, closed_f = V.extract_mesh(field_, lo, voxel, smooth=config.smooth_voxels)
-    counts = support.face_support(closed_v, closed_f, trusted_views, segment)
-    seen = support.supported_faces(closed_v, closed_f, counts["seen"], min_views=config.min_support_views)
+    prior_used = bool(prior_report.get("used"))
+    # When the prior fills, never-seen surface is the prior's (or the outline shape's where it left none) and is
+    # delivered marked, not cut; carve-only and without the prior, the pipeline's own trim rule applies.
+    fills = prior_used and config.prior_mode == "strict"
+    (closed_v, closed_f, seen), vertices, faces, vertex_class, unobserved, trimmed = surface(field_, trim=not fills)
+    if prior_used:
+        placed = PR.prior_vertices(vertices, own_vertices, config.prior, vertex_class)
+        vertex_class[placed] = SUPPORT_CLASSES["prior"]
+        prior_report["vertex_fraction"] = float(placed.mean())
     import trimesh
 
-    closed = trimesh.Trimesh(closed_v, closed_f, process=False)
-    unobserved = float(closed.area_faces[~seen].sum() / closed.area)
-    trimmed = unobserved > config.max_unobserved_fraction
-    if trimmed:
-        vertices, faces, _ = support.trim(closed_v, closed_f, seen)
-        face_seen = np.ones(len(faces), bool)
-    else:
-        vertices, faces, face_seen = closed_v, closed_f, seen
-    vertex_class = np.zeros(len(vertices), np.uint8)
-    vertex_class[np.unique(faces[face_seen])] = SUPPORT_CLASSES["silhouette"]
-    if learned_volume is not None:
-        predicted = affinegs.learned_vertices(learned_volume, learned_changed, vertices, smooth=config.smooth_voxels)
-        vertex_class[predicted & (vertex_class > 0)] = SUPPORT_CLASSES["learned"]
-    if fused is not None:
-        # "stereo": several views measured a surface at this vertex, not merely free space in front of it.
-        measured = V.measured_vertices(fused, lo, voxel, vertices, min_views=min_views)
-        vertex_class[measured & (vertex_class > 0)] = SUPPORT_CLASSES["stereo"]
     mesh = trimesh.Trimesh(vertices, faces, process=False)
     mesh.export(out / "surface_object.ply")                     # object frame, for evaluation and tools
     timed("mesh")
@@ -705,7 +648,9 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
                          "recording, parts that stand off its axis are missing and the colour is smeared.")
         notes.append(f"The object was posed as standing still while the phone moved round it: its underside and where it touched "
                      f"the surface below were never seen ({unobserved:.0%} of the outline shape's area) and are "
-                     + ("left open in the model." if trimmed else "marked unobserved in the model.")
+                     + ("left open in the model." if trimmed else
+                        "completed by the shape prior and marked as such in the model (support class prior), not measured."
+                        if fills else "marked unobserved in the model.")
                      + " For the underside, record the object again lying on another side, or turned in the hand.")
     elif coverage["sphere_fraction"] < 0.6:
         notes.append(f"The views cover {coverage['sphere_fraction']:.0%} of the directions around the object (widest "
@@ -759,9 +704,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         "scale": {k: v for k, v in metric.items() if k != "per_frame"},
         "consensus": agreed.summary(),
         "coverage": coverage,
-        "outline_refinement": outline,
         "stereo": stereo,
-        "affinegs": learned,
+        "shape_prior": prior_report,
         "surface": {"voxel_m": voxel, "vertices": int(len(vertices)), "faces": int(len(faces)),
                     "extent_mm": extent.round(2).tolist(),
                     "unobserved_area_fraction": unobserved, "unobserved_removed": bool(trimmed),
@@ -778,8 +722,6 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             "Scale and all dimensions inherit the phone depth sensor's absolute calibration; no physical reference was measured.",
             "Silhouette-supported surface is an outer bound: flat and concave areas without stereo support can bulge by millimetres.",
             "Agreement figures compare the model with this capture's own masks; they are consistency, not accuracy.",
-            "Learned support uses an adaptation of AffineGS spatial rectification, not its Gaussian optimizer; "
-            "multi-view agreement and stereo validation cannot establish accuracy on an unmeasured concavity.",
         ],
         "timings_s": timings,
     }

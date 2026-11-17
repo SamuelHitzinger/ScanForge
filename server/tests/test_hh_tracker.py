@@ -9,8 +9,8 @@ import pytest
 from scanforge_server.handheld import labels
 from scanforge_server.handheld.masks import reconstruction_usable, stage_config, validate_report
 from scanforge_server.handheld.track_video import (ColourModel, Guard, completion_candidate, depth_contrast,
-                                                   hand_is_occluder, hand_is_target, run_tracker, tracker_config,
-                                                   verify_completion)
+                                                   hand_inside_seed, hand_is_occluder, hand_is_target, run_tracker,
+                                                   tracker_config, verify_completion)
 
 from test_hh_masks import fake_job
 
@@ -68,6 +68,33 @@ def test_a_hand_detection_on_the_target_is_rejected_but_a_real_hand_is_kept():
     assert hand_is_target(hat, None, ratio, cfg)            # no target yet: it looks like the object
     assert not hand_is_target(real, body | hat, ratio, cfg)  # skin below the object
     assert hand_is_target(np.zeros_like(real), body, ratio, cfg)
+
+
+def test_a_hand_swallowed_by_the_seed_mask_is_separated_but_a_part_of_the_object_is_not():
+    """The tap's mask took the fingers holding the object along (seen on rendered recordings: 95 % of the hand).
+    Such a hand is taken out at the seed; a distinct part of the object never is: the black hat is a minor part of
+    a different colour standing out of the background as well, and only the skin test tells the two apart."""
+    cfg = tracker_config()
+    image, body, hat = duck()
+    fingers = np.zeros(body.shape, bool)
+    fingers[62:80, 40:56] = True
+    image[fingers] = SKIN
+    seed = body | hat                                       # the fingers lie inside the body's square
+    depth = np.full(body.shape, .6)
+    depth[seed] = .45
+    depth[fingers] = .30
+    tap = [(60., 50.)]
+    assert hand_inside_seed(fingers, seed, tap, image, depth, None, cfg)
+    assert not hand_inside_seed(hat, seed, tap, image, depth, None, cfg)           # not skin
+    assert hand_inside_seed(hat, seed, tap, image, depth, None, {**cfg, 'hand_inside_seed_min_skin': 0.})
+    assert not hand_inside_seed(fingers, seed, [(45., 70.)], image, depth, None, cfg)   # holds the tap
+    assert not hand_inside_seed(fingers, seed, tap, image, None, None, cfg)         # no depth, no override
+    # Depth cannot tell fingers from a part of the object (a hand gripping from below lies at the object's own
+    # depth); it only rules out what lies flat in the scene, such as a print or a fold of the sheet.
+    flat = np.full(body.shape, .6)
+    assert not hand_inside_seed(fingers, seed, tap, image, flat, None, cfg)
+    assert not hand_inside_seed(body, seed, [(90., 50.)], image, depth, None, cfg)   # most of the mask
+    assert not hand_inside_seed(fingers, fingers, tap, image, depth, None, cfg)     # nothing else left
 
 
 def test_guard_statuses_and_only_accepted_frames_move_its_references():
@@ -261,6 +288,36 @@ def test_a_hand_box_over_the_target_never_becomes_the_hand_object(tmp_path):
     events = [json.loads(line) for line in (tmp_path / req['staging'] / 'events.jsonl').read_text().splitlines()]
     assert any(e['event'] == 'hand_rejected_as_target' for e in events)
     assert report['counts'] == {'tracking': 3}
+
+
+def test_fingers_inside_the_seed_mask_become_the_hand_and_leave_the_object(tmp_path):
+    """The tap's mask held the fingers too: at the seed they are prompted as the hand, the object without them."""
+    req, image, whole = duck_job(tmp_path, count=3, seed=0)
+    fingers = np.zeros((80, 100), bool)
+    fingers[45:60, 25:40] = True                              # inside the object's mask, below the tap (30, 40)
+    image[fingers] = SKIN
+    from PIL import Image
+    for fid in range(3):
+        Image.fromarray(image).save(tmp_path / f'hh/track/f_{fid:06d}.jpg', quality=98)
+        depth = np.full((40, 50), .6, np.float32)
+        depth[10:30, 10:40] = .45
+        np.savez(tmp_path / f'hh/depth/f_{fid:06d}.npz', depth=depth, valid=np.ones((40, 50), bool), t_unc_ms=0.)
+    handed = []
+
+    class Recording(FakeTracker):
+        def prompt(self, session, index, masks, image_size):
+            handed.append({k: v.copy() for k, v in masks.items()})
+            super().prompt(session, index, masks, image_size)
+
+    models = Recording(image, whole, hand=fingers)
+    report = run_tracker(tmp_path, req, models)
+    seed_prompts = [objs for reverse, index, objs in models.prompts if index == 0]
+    assert seed_prompts and all(objs == [1, 2] for objs in seed_prompts)
+    assert all(not m[1][fingers].any() and m[2][fingers].all() for m in handed if 2 in m)
+    events = [json.loads(line) for line in (tmp_path / req['staging'] / 'events.jsonl').read_text().splitlines()]
+    assert any(e['event'] == 'hand_inside_seed' and e['object_kept'] > .85 for e in events)
+    assert any('also held a hand' in w for w in report['warnings'])
+    assert report['status'] == 'needs_review' and any('hand was separated' in r for r in report['review_reasons'])
 
 
 def test_a_hand_as_large_as_the_scene_never_becomes_the_hand_object(tmp_path):

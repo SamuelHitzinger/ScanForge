@@ -601,40 +601,21 @@ def test_scene_that_cannot_pose_the_object_falls_back_to_its_own_pixels(tmp_path
     assert "posed from its own pixels" in record["reason"]
 
 
-@pytest.mark.parametrize("share", [0.9, 0.2, "switched off"])
-def test_solve_of_scene_and_object_that_follows_the_object_is_used_as_the_objects(tmp_path, monkeypatch, share):
-    """The phone walks and the object is turned in the hand as well (the first real v2 scan). The solve
-    of both labels then follows the object, which carries nearly all the detail, and the gyro rejects
-    it: not a standing object. It is still the object's solve and is not made a second time, unless
-    the room carries most of its points (then its frame may be the room's) or the reuse is off."""
+def test_solve_of_scene_and_object_that_follows_the_object_is_not_reused(tmp_path, monkeypatch):
+    """The phone walks and the object is turned in the hand as well. The solve of both labels then follows
+    the object and the gyro rejects it. It is not handed on as the object's solve (that reuse was removed on
+    2026-11-16: on the one ground-truth recording that reached it, the handed-on poses were 43 deg off): the
+    object is solved again from its own pixels."""
     capture = Capture(walk(), turn())
 
     def solver(obs, segment, work, **kwargs):
         capture.calls.append((segment, Path(work).name))
-        result = capture.object_solve()                     # the object's frame, whichever labels were asked for
-        if segment == (0, 1) and share == 0.2:              # pad with points that are seen on the table only
-            table = to_scene(gt_eval.sample_surface(capture.table.vertices, capture.table.faces, 2400, seed=4))
-            padded = capture._solve(np.concatenate([table, result.points / UNITS_PER_METRE]), capture.cameras)
-            padded.poses = result.poses
-            return padded
-        return result
+        return capture.object_solve()                       # the object's frame, whichever labels were asked for
 
     patch_solver(monkeypatch, capture, solver)
-    # The stand-in solve also lists surface points that no view shows, so the object's share of it is lower
-    # than in a real solve (0.42 where every tracked point is the object's): the limit is set below that.
-    settings = config(scene_object_share=0.0 if share == "switched off" else 0.3)
-    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", settings, reuse=True)
+    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
     assert record["used"] == "object" and "disagree with the phone's gyro" in record["scene"]["rejected"]
-    if share == 0.9:
-        assert capture.calls == [((0, 1), "scene")] and record["reused_scene"]
-        assert record["scene"]["object_point_share"] > 0.3 and "the object's own solve" in record["reason"]
-        assert len(solved.points) >= 200
-        # If the object's outlines then refuse it, the record says so and the object is solved alone.
-        after = module("stationary").outlines_rejected(record, "Only 9 of 36 views agree")
-        assert "reused_scene" not in after and "object_frame" not in after["scene"] and after["used"] == "object"
-    else:
-        assert capture.calls == [((0, 1), "scene"), (1, "sfm")] and "reused_scene" not in record
-        assert "posed from its own pixels" in record["reason"]
+    assert capture.calls == [((0, 1), "scene"), (1, "sfm")] and "posed from its own pixels" in record["reason"]
 
 
 def test_tracks_tell_an_object_that_stood_still_from_one_that_moved(tmp_path, monkeypatch):
@@ -912,71 +893,9 @@ def test_in_hand_capture_runs_as_before_and_says_why(tmp_path, monkeypatch):
     assert report["consensus"]["trusted"] == 36 and set(report["timings_s"]) >= {"sfm", "scale", "verify", "hull"}
 
 
-# --------------------------------------------------------------------------- a printed board in view
-
-def board_track(capture, kind="room_fixed"):
-    """The board lies in the scene frame's origin plane: its poses are the capture's true cameras."""
-    from scanforge_server.handheld.recon.reference import ReferenceTrack
-
-    return ReferenceTrack("board", {i: np.array(T, float) for i, T in capture.cameras.items()}, True,
-                          stats={"static": {"static": kind == "room_fixed"}}, kind=kind)
-
-
 def with_times(capture, spacing=0.2):
     capture.frames = [SimpleNamespace(id=i, t=10.0 + spacing * i) for i in capture.cameras]
     return capture
-
-
-def test_object_without_usable_detail_is_posed_by_the_board_alone(tmp_path, monkeypatch):
-    """The object's own solve finds nothing to hold on to; a board is in view. The model is then built
-    in the board's frame from the outlines, in metres from the board, without stereo."""
-    capture = with_times(Capture(walk()))
-    pipeline, board, errors = module("pipeline"), module("board"), module("errors")
-
-    def no_solve(obs, segment, work, **kwargs):
-        raise errors.NotReconstructable("The camera poses could not be solved: too few views of the chosen segment connect (3 of 36)")
-
-    patch_solver(monkeypatch, capture, no_solve)
-    monkeypatch.setattr(board, "find", lambda obs, ids, rotations, cfg, **kw: board_track(capture))
-    monkeypatch.setattr(module("mvs"), "run_mvs", lambda *a, **k: pytest.fail("stereo must not run without surface points"))
-    report = pipeline.reconstruct(capture, tmp_path / "out", config(board=board.BoardConfig(enabled=True)))
-    source = report["pose_source"]
-    assert source["used"] == "board" and "rigid to the board" in source["reason"]
-    assert report["scale"]["metres_per_unit"] == 1.0 and "board" in report["scale"]["source"]
-    assert not report["stereo"]["used"] and any("outlines only" in w for w in report["warnings"])
-    assert report["consensus"]["trusted"] >= 30
-    # The right shape and size without any depth sensor or surface point, in the board's own frame:
-    # an outline shape of views from above, so it may only be a little fatter than the object.
-    vertices, faces, _, _, _, _ = module("evaluate").load_result(tmp_path / "out")
-    scores = gt_eval.compare(vertices, faces, to_scene(capture.object.vertices), capture.object.faces, samples=20000)
-    assert scores["accuracy"]["median_mm"] < 1.5 and scores["accuracy"]["p90_mm"] < 5.0
-    assert scores["completeness"]["median_mm"] < 1.5
-    # Without a board the same capture has no model, as before.
-    monkeypatch.setattr(board, "find", lambda *a, **k: None)
-    with pytest.raises(errors.NotReconstructable):
-        pipeline.reconstruct(capture, tmp_path / "none", config(board=board.BoardConfig(enabled=True)))
-
-
-def test_board_gives_the_scale_and_the_poses_of_an_object_standing_on_it(tmp_path, monkeypatch):
-    """An object with surface detail standing on the board: its own solve says how it sits on the
-    board, the board then poses every view and gives the metres."""
-    capture = with_times(Capture(walk()))
-    board, stationary = module("board"), module("stationary")
-    solved = capture.object_solve()
-    lost = sorted(solved.poses)[5:9]                         # views the object solve did not register
-    for fid in lost:
-        del solved.poses[fid], solved.observations[fid]
-    taken, record = board.with_object(capture, solved, board_track(capture), board.BoardConfig(enabled=True))
-    assert record["used"] and record["added"] == len(lost) and record["replaced"] == len(solved.poses)
-    assert record["metres_per_unit"] == pytest.approx(1 / UNITS_PER_METRE, rel=0.005)
-    for fid in lost:                                         # the filled poses are the true ones, in the solve's units
-        truth = capture.cameras[fid] @ capture.object_in_scene(fid)
-        assert A.angle_deg(taken.poses[fid][:3, :3].T @ truth[:3, :3]) < 0.5
-        assert np.linalg.norm(taken.poses[fid][:3, 3] / UNITS_PER_METRE - truth[:3, 3]) < 0.002
-    # An object turned in the hand in front of a board that lies still: nothing is taken from the board.
-    turned = with_times(Capture(hold(), turn()))
-    kept, record = board.with_object(turned, turned.object_solve(), board_track(turned), board.BoardConfig(enabled=True))
-    assert not record["used"] and "poses the camera in the room" in record["why"] and kept.poses.keys() == turned.cameras.keys()
 
 
 # --------------------------------------------------------------------------- a second pass for dropped views

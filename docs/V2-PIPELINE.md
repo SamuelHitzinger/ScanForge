@@ -151,9 +151,11 @@ The job keeps `result` (the dataset) unchanged and adds `model`:
  "files": {"model.glb": "reconstruction/<rev>/model.glb", "…": "…"},
  "summary": {"extent_mm": [x, y, z], "frames_registered": n, "frames_trusted": n,
              "scale": {"metres_per_unit": s, "relative_mad": r}, "stereo_fill": f,
-             "support": {"unobserved": a, "silhouette": b, "stereo": c},
+             "support": {"unobserved": a, "silhouette": b, "stereo": c, "prior": d},
              "unobserved_fraction": u}}
 ```
+
+`support.prior` is the share of vertices the generative shape prior moved (class 4, purple in `model_support.glb`; `report.shape_prior` says whether it ran and why not): not measured, shown apart from stereo and silhouette surface. The prior runs in its own environment (`scripts/recon/install_shape_prior.sh`); without it the model is built as before.
 
 On `V2-affinegs`, object summaries also include `support.learned`: inferred AffineGS
 rectification support (class 4, purple in `model_support.glb`). It is shown separately

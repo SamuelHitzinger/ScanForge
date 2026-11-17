@@ -26,8 +26,8 @@ from .preview import look_at
 from .render import MeshRenderer
 
 SUPPORT_CLASSES = {0: "unobserved", 1: "silhouette-bounded", 2: "stereo-supported", 3: "depth-supported",
-                   4: "learned-affinegs"}
-SUPPORT_PALETTE = np.array([[205, 60, 60], [235, 175, 45], [65, 125, 220], [60, 175, 95], [160, 85, 210]], np.uint8)
+                   4: "prior-filled"}     # 4: placed by the generative shape prior (recon/prior.py), not measured
+SUPPORT_PALETTE = np.array([[205, 60, 60], [235, 175, 45], [65, 125, 220], [60, 175, 95], [150, 90, 200]], np.uint8)
 NEUTRAL = (128, 128, 128)
 Z_UP_TO_Y_UP = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], float)
 

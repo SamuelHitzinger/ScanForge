@@ -44,22 +44,8 @@ class MvsConfig:
     min_consistent: int = 3           # views that must agree on a depth
     max_reproj_px: float = 1.0        # geometric consistency between views, pixels
     range_margin: float = 1.6         # depth search range around the object, in object radii
-    # Which views a view is compared with. "auto": COLMAP's choice among all views (shared surface points and
-    # angle). "time": the ``each_side`` views before and after it in the recording. For an object turned in the
-    # hand the light on the object changes as it turns, and views that look from the same side may be far apart
-    # in time; neighbours in time see it under nearly the same light and from nearly the same side.
-    partners: str = "auto"
-    each_side: int = 6
-    # "time" takes, walking away from a view in the recording, only views that look at the object from at least
-    # ``time_min_deg`` away from it and from the partners already taken, and none beyond ``time_max_deg`` or
-    # ``time_window`` frames; a view left with fewer than two gets COLMAP's choice. Measured 2026-11-14: the
-    # angle between consecutive views is a median 7.9 deg on the real hand-turned duck and 2.3 deg on
-    # turntable_hand, but 0.5 and 0.3 deg on foreground_crossing and same_depth_distractor, where the object
-    # rests for long stretches; there the six plain neighbours spanned 2.5 deg, stereo found depth in 8 of 146
-    # views, and the model became the outline shape (surface p90 1.3 -> 20 mm).
-    time_min_deg: float = 3.0
-    time_max_deg: float = 60.0
-    time_window: int = 90
+    # Each view is compared with COLMAP's choice among all views (shared surface points and angle). Partners
+    # in time existed for dense stereo and went with it on 2026-11-16 (docs/RECONSTRUCTION.md).
 
 
 @dataclass
@@ -259,16 +245,19 @@ def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, s
     ]
 
 
+def _settings(config: MvsConfig) -> dict:
+    """The settings as the fingerprint reads them. The partner settings removed with dense stereo stay in, at
+    the values every saved depth map was made with, so that those maps keep matching their stamps."""
+    return {**asdict(config), "partners": "auto", "each_side": 6}
+
+
 def _fingerprint(work: Path, segment: int, config: MvsConfig, revision: str, commands) -> str:
     """Identity of one stereo problem: settings, the tool, the exact commands it is given, and
     every file COLMAP will read (the crops carry images, masks and frame choice; the text model
     carries poses, intrinsics, tracks)."""
     import hashlib
 
-    settings = asdict(config)
-    if config.partners != "time":                    # they choose nothing then; depth maps stay reusable
-        for name in ("time_min_deg", "time_max_deg", "time_window"):
-            settings.pop(name)
+    settings = _settings(config)
     digest = hashlib.sha256(repr((segment, settings, revision, tool_identity(),
                                   command_identity(work, commands))).encode())
     for folder in ("images", "sparse"):
@@ -278,39 +267,9 @@ def _fingerprint(work: Path, segment: int, config: MvsConfig, revision: str, com
     return digest.hexdigest()
 
 
-def partner_list(names: list[str], config: MvsConfig, directions=None) -> str:
-    """COLMAP's patch-match.cfg: each view's name, then the views it is compared with. ``names`` are in frame
-    order, which is the order of the recording; ``directions`` (from the object to each camera, in the same
-    order) let "time" skip neighbours that see the object from the same direction."""
-    if config.partners == "auto" or len(names) < 3:
-        return "".join(f"{name}\n__auto__, {config.sources}\n" for name in names)
-    if config.partners != "time":
-        raise ValueError("MvsConfig.partners must be 'auto' or 'time'")
-    if directions is None:
-        lines = []
-        for k, name in enumerate(names):
-            near = [names[j] for j in range(max(0, k - config.each_side), min(len(names), k + config.each_side + 1)) if j != k]
-            lines.append(f"{name}\n{', '.join(near)}\n")
-        return "".join(lines)
-    d = np.asarray(directions, float)
-    d = d / np.linalg.norm(d, axis=1, keepdims=True).clip(min=1e-12)
-    angle = np.degrees(np.arccos(np.clip(d @ d.T, -1.0, 1.0)))
-    lines = []
-    for k, name in enumerate(names):
-        taken = []
-        for side in (-1, 1):
-            mine = []
-            for j in range(k + side, k + side * (config.time_window + 1), side):
-                if not 0 <= j < len(names) or len(mine) == config.each_side or angle[k, j] > config.time_max_deg:
-                    break
-                if angle[k, j] >= config.time_min_deg and all(angle[j, i] >= config.time_min_deg for i in mine):
-                    mine.append(j)
-            taken += mine
-        if len(taken) < 2:
-            lines.append(f"{name}\n__auto__, {config.sources}\n")
-        else:
-            lines.append(f"{name}\n{', '.join(names[j] for j in sorted(taken))}\n")
-    return "".join(lines)
+def partner_list(names: list[str], config: MvsConfig) -> str:
+    """COLMAP's patch-match.cfg: each view's name, then COLMAP's own choice of ``config.sources`` partners."""
+    return "".join(f"{name}\n__auto__, {config.sources}\n" for name in names)
 
 
 def _drop_incomplete_maps(stereo: Path, names: list[str]) -> None:
@@ -356,9 +315,6 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
     distance = [float((poses[v[0]][:3, :3] @ centre + poses[v[0]][:3, 3])[2]) for v in views]
     depth_min = max(0.02, min(distance) - config.range_margin * radius)
     depth_max = max(distance) + config.range_margin * radius
-    # From the object to each camera, for the choice of partners (the poses are in the sparse model that the
-    # fingerprint reads, so the list needs no stamp of its own).
-    directions = [-poses[v[0]][:3, :3].T @ poses[v[0]][:3, 3] - centre for v in views]
     # ``inputs.sha256``: the depth maps are complete for these inputs. ``inputs.pending``: stereo for these
     # inputs was started and its partner list written; a run stopped by a crash, a cancel or a restart
     # continues there, because COLMAP's patch_match_stereo skips every view whose maps are already written
@@ -385,7 +341,7 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
                 progress(fraction, text)
             run([colmap, *args], log, env=env, cancel=cancel)
             if index == 0:                                   # the undistorter wrote a default source list
-                (dense / "stereo/patch-match.cfg").write_text(partner_list([name for _, name, _, _ in views], config, directions))
+                (dense / "stereo/patch-match.cfg").write_text(partner_list([name for _, name, _, _ in views], config))
                 pending.write_text(fingerprint)
         stamp.write_text(fingerprint)
         pending.unlink(missing_ok=True)
