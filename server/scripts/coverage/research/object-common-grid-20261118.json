@@ -1,0 +1,88 @@
+{
+  "input_job": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\jobs\\20261110-150300-da36b2",
+  "prepared_revision": "adda720d48dac20d",
+  "reference": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\work\\build16_stereounifyfinal_20261117\\registration.npz",
+  "status": "research_offline_mask_oracle",
+  "scan_duration_s": 59.99999620800372,
+  "scan_rgb_rows": 1800,
+  "eligible_rows": 850,
+  "tracked": 850,
+  "longest_no_tracked_pose_s": 0.2667210000799969,
+  "eligible_frame_interval_median_s": 0.06668012507725507,
+  "trusted_sfm_scan_rows": 215,
+  "trusted_sfm_eligible_rows": 196,
+  "eligible_adjacent_pairs_with_two_sfm_poses": 1,
+  "oracle_coordinate_audit": {
+    "depth_depth_sample.depth_cal": 850,
+    "depth_exact_reported_timestamp": 850,
+    "prepared_object_points": 3964109,
+    "native_pixels_different": 1866144,
+    "mask_intersection_px": 3836416,
+    "mask_union_px": 3982902,
+    "prepared_vs_native_mask_iou": 0.9632212894015469
+  },
+  "local_outcomes": {
+    "seed": 1,
+    "accepted": 849
+  },
+  "double_lifted_correspondences_median": 101.0,
+  "local_pair_errors": {
+    "matched": 1,
+    "translation_median_cm": 0.5916237204741979,
+    "translation_p90_cm": 0.5916237204741979,
+    "rotation_median_deg": 1.3845307967881433,
+    "rotation_p90_deg": 1.3845307967881433
+  },
+  "cumulative": {
+    "matched": 196,
+    "first_match_s": 0.009654165944084525,
+    "last_match_s": 59.48833916592412,
+    "ate_rms_cm": 18.6961028871882,
+    "ate_p90_cm": 28.085068315297857,
+    "rot_median_deg": 56.03903733580905,
+    "rot_p90_deg": 87.30025266551594,
+    "first_pose_anchor_drift_cm": 14.806360730695586,
+    "first_pose_anchor_drift_deg": 65.57162157180551,
+    "scan_quartile_matches": [
+      44,
+      49,
+      50,
+      53
+    ]
+  },
+  "cumulative_with_model": {
+    "matched": 196,
+    "first_match_s": 0.009654165944084525,
+    "last_match_s": 59.48833916592412,
+    "ate_rms_cm": 18.377714824385446,
+    "ate_p90_cm": 26.639427293763895,
+    "rot_median_deg": 58.192952013614075,
+    "rot_p90_deg": 82.56302748764593,
+    "first_pose_anchor_drift_cm": 15.278883984426606,
+    "first_pose_anchor_drift_deg": 82.4610286827206,
+    "scan_quartile_matches": [
+      44,
+      49,
+      50,
+      53
+    ]
+  },
+  "relative_over_sfm_intervals": {
+    "matched": 195,
+    "translation_median_cm": 2.6666379087637075,
+    "translation_p90_cm": 6.435394339731159,
+    "rotation_median_deg": 7.187783584489312,
+    "rotation_p90_deg": 17.20639712951993,
+    "median_interval_s": 0.266720375046134
+  },
+  "relative_over_sfm_intervals_with_model": {
+    "matched": 195,
+    "translation_median_cm": 2.715565891061812,
+    "translation_p90_cm": 6.750663587542912,
+    "rotation_median_deg": 7.420474928087833,
+    "rotation_p90_deg": 18.068354035642134,
+    "median_interval_s": 0.266720375046134
+  },
+  "accepted_model_corrections": 260,
+  "elapsed_s": 25.2
+}

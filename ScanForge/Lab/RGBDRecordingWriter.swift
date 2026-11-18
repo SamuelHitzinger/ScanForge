@@ -330,6 +330,9 @@ final class RGBDRecordingWriter {
     /// time_limit, interrupted, failed).
     func finish(status: String = "complete", stopReason: String? = nil, completion: @escaping (String?) -> Void) {
         guard !closed else { return }
+        let diagnostics = Dictionary(uniqueKeysWithValues: ["full_resolution_health", "coverage"].compactMap { key in
+            manifest[key].map { (key, $0) }
+        })
         lock.lock()
         acceptingMotion = false
         lock.unlock()
@@ -350,7 +353,11 @@ final class RGBDRecordingWriter {
                 if let error { recovered = HandheldFiles.recoverFailure(folder, detail: error) }
                 else { recovered = HandheldFiles.recover(folder, detail: requestedDetail) }
                 if recovered == nil { fail(message: "Couldn't close the interrupted manifest.") }
-                DispatchQueue.main.async { completion(error) }
+                if recovered != nil, !HandheldFiles.preserveCaptureDiagnostics(diagnostics, in: folder) {
+                    fail(message: "Couldn't save recovered capture diagnostics.")
+                }
+                let finalError = error ?? failure
+                DispatchQueue.main.async { completion(finalError) }
             }
             return
         }
@@ -367,7 +374,9 @@ final class RGBDRecordingWriter {
             if isHandheld, let error = failure {
                 try? framesHandle.close()
                 try? motionHandle.close()
-                _ = HandheldFiles.recoverFailure(folder, detail: error)
+                if HandheldFiles.recoverFailure(folder, detail: error) != nil {
+                    _ = HandheldFiles.preserveCaptureDiagnostics(diagnostics, in: folder)
+                }
                 DispatchQueue.main.async { completion(error) }
                 return
             }
@@ -391,7 +400,9 @@ final class RGBDRecordingWriter {
             closing["checksums"] = sums
             do { try writeManifestNow(closing) } catch {
                 fail(error)
-                if isHandheld { _ = HandheldFiles.recoverFailure(folder, detail: failure ?? "Final manifest write failed") }
+                if isHandheld, HandheldFiles.recoverFailure(folder, detail: failure ?? "Final manifest write failed") != nil {
+                    _ = HandheldFiles.preserveCaptureDiagnostics(diagnostics, in: folder)
+                }
             }
             try? framesHandle.close()
             try? motionHandle.close()

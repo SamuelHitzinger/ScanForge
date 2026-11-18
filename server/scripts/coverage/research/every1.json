@@ -1,0 +1,17 @@
+{
+ "frames": 1813,
+ "tracked": 1813,
+ "lost": 0,
+ "seconds": 409.0,
+ "voxels": 5942,
+ "matched_sfm": 225,
+ "scale": 0.4516,
+ "ate_cm": 22.93,
+ "ate_scale1_cm": 23.61,
+ "p90_cm": 30.72,
+ "rot_med_deg": 109.41,
+ "rot_p90_deg": 168.38,
+ "traj_radius_cm": 32.8,
+ "icp_rms_mm_med": 1.49,
+ "inlier_med": 0.94
+}

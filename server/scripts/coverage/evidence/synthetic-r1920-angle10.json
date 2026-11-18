@@ -1,0 +1,62 @@
+{
+  "raw": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\preprint-20261118\\synth4k\\r1920\\raw",
+  "pose_source": "offline_synthetic_truth_oracle",
+  "causal_pose_input": false,
+  "geometry_source": "area_uniform_true_mesh_samples_with_rendered_depth_label_visibility",
+  "observed_frames": 100,
+  "frames_with_quality": 100,
+  "status": "estimated",
+  "shutter_s": 0.008333333333333333,
+  "focus_source": "synthetic_pinhole_no_defocus",
+  "motion_source": "successive_true_projections_times_render_shutter",
+  "reconstruction_alignment": {
+    "method": "rigid_camera_pose_alignment",
+    "corresponding_views": 87,
+    "free_scale_diagnostic": 1.0090487947898705
+  },
+  "config": {
+    "voxel_m": 0.01,
+    "max_voxels": 300000,
+    "min_angle_deg": 10.0,
+    "min_baseline_m": 0.01,
+    "max_incidence_deg": 70.0,
+    "max_motion_blur_px_1920": 4.8,
+    "max_depth_m": 3.0
+  },
+  "by_state": {
+    "unknown": {
+      "samples": 27414,
+      "true_surface_share": 0.54828,
+      "within_1mm": 0.23794411614503538,
+      "within_2mm": 0.4159918289924856
+    },
+    "red": {
+      "samples": 3893,
+      "true_surface_share": 0.07786,
+      "within_1mm": 0.4443873619316722,
+      "within_2mm": 0.6930387875674288
+    },
+    "yellow": {
+      "samples": 4014,
+      "true_surface_share": 0.08028,
+      "within_1mm": 0.5792227204783259,
+      "within_2mm": 0.8475336322869955
+    },
+    "green": {
+      "samples": 14679,
+      "true_surface_share": 0.29358,
+      "within_1mm": 0.48232168403842224,
+      "within_2mm": 0.8263505688398393
+    }
+  },
+  "completeness_comparison": {
+    "within_1mm": {
+      "monotonic": false,
+      "green_minus_red": 0.03793432210675002
+    },
+    "within_2mm": {
+      "monotonic": false,
+      "green_minus_red": 0.1333117812724105
+    }
+  }
+}

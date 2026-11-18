@@ -8,7 +8,8 @@ import Foundation
 /// All model/memory mutations run on `queue`; snapshots use a short lock. Busy frames drop.
 final class LiveSegmenter {
     enum State { case unavailable, loading, ready, tracking, lost, stopped }
-    struct Mask {
+    typealias SeedPrompt = CaptureSeedPrompt
+    struct Mask: Sendable {
         let values: [UInt8]
         let width: Int
         let height: Int
@@ -17,6 +18,13 @@ final class LiveSegmenter {
             guard x >= 0, x < 1, y >= 0, y < 1 else { return false }
             return values[min(height - 1, Int(y * Double(height))) * width + min(width - 1, Int(x * Double(width)))] != 0
         }
+    }
+    struct FrameResult: Sendable {
+        /// Presentation timestamp of the image passed into this inference.
+        let time: Double
+        /// An attempted inference publishes nil when the segmenter loses its target.
+        let mask: Mask?
+        let isSeed: Bool
     }
     struct Snapshot {
         var state: State = .unavailable
@@ -38,7 +46,8 @@ final class LiveSegmenter {
     private var recent: [Memory] = []
     private var pointers: [[Float]] = []
     private var temporal: [Float]?
-    private var pendingSeed: (CGPoint, LabSeedFrame)?
+    private var pendingSeed: (prompt: SeedPrompt, frame: LabSeedFrame, onResult: ((FrameResult) -> Void)?)?
+    private var lastInputTime = -Double.infinity
     private var lost = false
     private var active = true
     private let context = CIContext(options: [.cacheIntermediates: false])
@@ -59,7 +68,10 @@ final class LiveSegmenter {
                     guard let self, self.active else { return }
                     self.models = readyModels
                     self.setStatus("EdgeTAM ready — tap the object", state: .ready)
-                    if let seed = self.pendingSeed { self.pendingSeed = nil; self.initialize(seed.0, frame: seed.1) }
+                    if let seed = self.pendingSeed {
+                        self.pendingSeed = nil
+                        self.initialize(seed.prompt, frame: seed.frame, onResult: seed.onResult)
+                    }
                 }
             } catch {
                 // An OS update can invalidate a compiled cache. Allow explicit reinstallation.
@@ -85,37 +97,57 @@ final class LiveSegmenter {
         }
     }
 
-    func seed(at point: CGPoint, frame: LabSeedFrame) {
+    func seed(_ prompt: SeedPrompt, frame: LabSeedFrame, onResult: ((FrameResult) -> Void)? = nil) {
+        guard frame.time.isFinite else { return }
         queue.async { [self] in
             guard active else { return }
             if models.count != 4 {
-                if snapshot().state == .loading { pendingSeed = (point, frame) }
+                if snapshot().state == .loading { pendingSeed = (prompt, frame, onResult) }
                 return
             }
-            initialize(point, frame: frame)
+            initialize(prompt, frame: frame, onResult: onResult)
         }
     }
 
-    func submit(_ pixelBuffer: CVPixelBuffer, time: Double) {
+    func submit(_ pixelBuffer: CVPixelBuffer, time: Double, onScheduled: (() -> Void)? = nil,
+                onResult: ((FrameResult) -> Void)? = nil) {
+        guard time.isFinite else { return }
         guard gate.wait(timeout: .now()) == .success else {
             lock.lock(); result.dropped += 1; lock.unlock(); return
         }
+        lock.lock()
+        let ready = result.state == .tracking && result.mask.map { time > $0.time } == true
+        lock.unlock()
+        guard ready else { gate.signal(); return }
+        onScheduled?()
         // At most one retained camera buffer; inference runs entirely off the capture queue.
         queue.async { [self] in
             defer { gate.signal() }
-            guard active, models.count == 4, anchor != nil, !lost else { return }
-            autoreleasepool {
-                do { try infer(pixelBuffer, time: time, point: nil) }
-                catch { lose("EdgeTAM error: \(error.localizedDescription)") }
-            }
+            guard active, models.count == 4, anchor != nil, !lost, time > lastInputTime else { return }
+            lastInputTime = time
+            let result = inferFrame(pixelBuffer, time: time, prompt: nil)
+            onResult?(result)
         }
     }
 
-    private func initialize(_ point: CGPoint, frame: LabSeedFrame) {
+    private func initialize(_ prompt: SeedPrompt, frame: LabSeedFrame, onResult: ((FrameResult) -> Void)?) {
         anchor = nil; recent = []; pointers = []; temporal = nil; lost = false
+        lastInputTime = frame.time
         lock.lock(); result.mask = nil; result.state = .ready; lock.unlock()
-        do { try infer(frame.pixelBuffer, time: frame.time, point: point) }
-        catch { lose("EdgeTAM seed failed: \(error.localizedDescription)") }
+        let result = inferFrame(frame.pixelBuffer, time: frame.time, prompt: prompt)
+        onResult?(result)
+    }
+
+    private func inferFrame(_ pixelBuffer: CVPixelBuffer, time: Double, prompt: SeedPrompt?) -> FrameResult {
+        let mask: Mask? = autoreleasepool {
+            do { return try infer(pixelBuffer, time: time, prompt: prompt) }
+            catch {
+                let operation = prompt == nil ? "EdgeTAM error" : "EdgeTAM seed failed"
+                lose("\(operation): \(error.localizedDescription)")
+                return nil
+            }
+        }
+        return FrameResult(time: time, mask: mask, isSeed: prompt != nil)
     }
     private func lose(_ message: String) {
         lost = true
@@ -123,7 +155,7 @@ final class LiveSegmenter {
         // Freeze the committed memory. Never propagate a rejected identity into the bank.
     }
 
-    private func infer(_ pixelBuffer: CVPixelBuffer, time: Double, point: CGPoint?) throws {
+    private func infer(_ pixelBuffer: CVPixelBuffer, time: Double, prompt: SeedPrompt?) throws -> Mask? {
         let start = HostClock.now()
         let input = try resized(pixelBuffer)
         let vision = try predict(0, ["image": MLFeatureValue(pixelBuffer: input)])
@@ -131,14 +163,13 @@ final class LiveSegmenter {
         var features: [String: MLFeatureValue] = [:]
         for key in ["high_res_feature_0", "high_res_feature_1"] { features[key] = try value(vision, key) }
         let prediction: MLFeatureProvider
-        if let point {
+        if let prompt {
             features["initial_vision_features"] = try value(vision, "initial_vision_features")
-            let coords = try tensor([1, 1, 2])
-            // native_norm uses pixel edges; SAM's prompt encoder adds the half pixel itself.
-            coords[0] = NSNumber(value: min(1023, max(0, Double(point.x) * 1024 - 0.5)))
-            coords[1] = NSNumber(value: min(1023, max(0, Double(point.y) * 1024 - 0.5)))
-            let labels = try MLMultiArray(shape: [1, 1], dataType: .int32)
-            labels[0] = 1
+            let count = prompt.labels.count
+            let coords = try tensor([1, count, 2])
+            for (index, coordinate) in prompt.coordinates.enumerated() { coords[index] = NSNumber(value: coordinate) }
+            let labels = try MLMultiArray(shape: [1, NSNumber(value: count)], dataType: .int32)
+            for (index, label) in prompt.labels.enumerated() { labels[index] = NSNumber(value: label) }
             features["point_coords"] = MLFeatureValue(multiArray: coords)
             features["point_labels"] = MLFeatureValue(multiArray: labels)
             prediction = try predict(1, features)
@@ -157,10 +188,10 @@ final class LiveSegmenter {
         let score = scalar(try array(prediction, "object_score"), 0)
         // Provisional feedback gate, not an identity guarantee or reconstruction mask.
         guard iou.isFinite, score.isFinite, iou >= 0.5, score > 0, area >= 64, area < 58_982 else {
-            lose("Segmentation lost"); return
+            lose("Segmentation lost"); return nil
         }
         let memory: MLFeatureProvider
-        if point != nil {
+        if prompt != nil {
             memory = try predict(2, ["raw_vision_features": try value(vision, "raw_vision_features"),
                                      "high_res_mask": try value(prediction, "high_res_mask"),
                                      "object_score": try value(prediction, "object_score")])
@@ -170,14 +201,15 @@ final class LiveSegmenter {
                            pointer: floats(try array(prediction, "object_pointer")))
         guard entry.features.count == 32768, entry.positions.count == 32768, entry.pointer.count == 256,
               temporal?.count == 448 else { throw LiveModelError.invalid("Unexpected memory tensor shape") }
-        if point != nil { anchor = entry }
+        if prompt != nil { anchor = entry }
         else {
             recent.append(entry); if recent.count > 6 { recent.removeFirst() }
             pointers.insert(entry.pointer, at: 0); if pointers.count > 15 { pointers.removeLast() }
         }
         let end = HostClock.now()
+        let mask = Mask(values: values, width: 256, height: 256, time: time)
         lock.lock()
-        result.mask = Mask(values: values, width: 256, height: 256, time: time)
+        result.mask = mask
         result.state = .tracking
         result.status = "EdgeTAM feedback only"
         result.frames += 1
@@ -185,6 +217,7 @@ final class LiveSegmenter {
         result.propagationMS = (end - encodedAt) * 1000
         result.latencyMS = (end - start) * 1000
         lock.unlock()
+        return mask
     }
 
     private func bank() throws -> [String: MLMultiArray] {

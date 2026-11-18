@@ -1,0 +1,32 @@
+{
+  "purpose": "Failed causal tracker feasibility experiments, not device validation",
+  "bundle": "jobs/20261110-150300-da36b2/bundle",
+  "reference": "work/build16_stereounifyfinal_20261117/registration.npz",
+  "oracle_masks": "jobs/20261110-150300-da36b2/prepared/adda720d48dac20d",
+  "data_root": "C:/Users/samue/ScanForgeServer/data/experiments/recon-20261110",
+  "reference_limit": "Offline trusted SfM poses are estimates, not ground truth",
+  "experiments": [
+    {
+      "script": "proto_obj3.py", "every": 2,
+      "status": "invalid_as_clean_oracle_comparison",
+      "problem": "Missing prepared-mask files were treated as empty masks; some tracks also outlived mask membership",
+      "frames": 907, "tracked": 548, "lost": 359, "matched_sfm": 63,
+      "ate_cm": 16.16, "p90_cm": 23.81, "rot_med_deg": 52.83, "seconds": 196.7
+    },
+    {
+      "script": "proto_obj4.py", "every": 2,
+      "status": "failed",
+      "changes": "Select only existing masks before subsampling; scan phase only; require current mask membership; refine RANSAC inliers",
+      "frames": 425, "tracked": 109, "lost": 316, "matched_sfm": 22,
+      "ate_cm": 12.52, "p90_cm": 15.72, "rot_med_deg": 65.66, "seconds": 97.2
+    },
+    {
+      "script": "proto_obj5.py", "every": 2,
+      "status": "failed",
+      "changes": "Add a robust metric depth residual to the landmark reprojection fit",
+      "frames": 425, "tracked": 20, "lost": 405, "matched_sfm": 10,
+      "ate_cm": 2.05, "p90_cm": 2.84, "rot_med_deg": 12.62, "seconds": 93.7,
+      "caution": "Pose scores cover only a short initial portion; this is not successful tracking"
+    }
+  ]
+}

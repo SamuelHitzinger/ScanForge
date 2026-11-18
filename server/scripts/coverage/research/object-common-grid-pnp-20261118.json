@@ -1,0 +1,48 @@
+{
+  "input_job": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\jobs\\20261110-150300-da36b2",
+  "prepared_revision": "adda720d48dac20d",
+  "reference": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\work\\build16_stereounifyfinal_20261117\\registration.npz",
+  "status": "research_offline_mask_oracle",
+  "scan_duration_s": 59.99999620800372,
+  "scan_rgb_rows": 1800,
+  "eligible_rows": 850,
+  "tracked": 39,
+  "longest_no_tracked_pose_s": 57.55651141703129,
+  "trusted_sfm_scan_rows": 215,
+  "trusted_sfm_eligible_rows": 196,
+  "fit_outcomes": {
+    "seed": 1,
+    "keyframe_bridges": 0,
+    "accepted": 38,
+    "weak_pnp_consensus": 2,
+    "poor_refined_support": 2,
+    "bridge_time_exceeded": 807
+  },
+  "reprojection_median_px": 0.7811670145993926,
+  "cumulative": {
+    "matched": 10,
+    "first_match_s": 0.009654165944084525,
+    "last_match_s": 2.3101241659605876,
+    "ate_rms_cm": 1.765495309355468,
+    "ate_p90_cm": 2.4484896497438466,
+    "rot_median_deg": 6.438281456615653,
+    "rot_p90_deg": 14.12627399898774,
+    "first_pose_anchor_drift_cm": 5.404802771320039,
+    "first_pose_anchor_drift_deg": 15.208768218049427,
+    "scan_quartile_matches": [
+      10,
+      0,
+      0,
+      0
+    ]
+  },
+  "relative_over_sfm_intervals": {
+    "matched": 9,
+    "translation_median_cm": 0.7450986099371183,
+    "translation_p90_cm": 1.2064496931393012,
+    "rotation_median_deg": 2.119736277418159,
+    "rotation_p90_deg": 3.525542959367478,
+    "median_interval_s": 0.2667211249936372
+  },
+  "elapsed_s": 12.5
+}

@@ -1,0 +1,175 @@
+{
+  "input_job": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\preprint-20261118\\synth4k\\jobs\\20261118-122641-b23a9a",
+  "prepared_revision": "dd8e983decaf2f66",
+  "registration": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\preprint-20261118\\synth4k\\r1920\\scene\\gt\\poses.json",
+  "reference_kind": "known_synthetic_pose",
+  "analysis_rgb_size": [
+    960,
+    720
+  ],
+  "pose_scope": "causal_tracker_with_offline_calibration_oracle",
+  "input_scope": "prepared_common_camera_subset",
+  "mask_source": "prepared_offline_mask_oracle",
+  "rgb_input_frames": 100,
+  "causal_mask_scan_frames": null,
+  "scale_source": "recorded_axial_lidar_metres",
+  "config": {
+    "pixel_sigma": 1.0,
+    "depth_sigma_m": 0.007,
+    "robust_sigma": 2.5,
+    "max_iterations": 6,
+    "initial_damping": 0.003,
+    "minimum_z_m": 0.05
+  },
+  "window_cameras": 8,
+  "window_history_stride": 1,
+  "stable_adjustment_keyframes": true,
+  "adjustment_keyframe_period_s": 0.55,
+  "adjustment_keyframe_angle_deg": 12.0,
+  "direct_keyframe_flow": true,
+  "weighted_tracks": false,
+  "weighted_depth": false,
+  "scale_only_depth": true,
+  "warp_keyframe_patches": true,
+  "descriptor_revisits_enabled": true,
+  "pose_graph_enabled": true,
+  "independently_confirm_revisits": false,
+  "dense_revisits": true,
+  "freeze_mature": true,
+  "revisit_descriptors": "sift",
+  "scan_duration_s": 3.3333330000000387,
+  "eligible_frames": 100,
+  "total_rgb_scan_rows": 100,
+  "tracked": 100,
+  "longest_no_connected_pose_s": 0.03333400000008169,
+  "reference_scan_rows": 100,
+  "reference_eligible_rows": 100,
+  "event_counts": {
+    "descriptor_queries_with_metric_keypoints": 19,
+    "adjustment_keyframes": 8,
+    "stored_descriptor_keyframes": 6,
+    "pnp_initializers": 99,
+    "direct_keyframe_observations": 3272,
+    "scale_only_fallback_low_metric_support": 9,
+    "scale_only_fallback_inconsistent_depth_scale": 4,
+    "scale_only_accepted": 86,
+    "scale_only_fixed_metric_points": 0,
+    "revisit_constraints": 2,
+    "frozen_mature_landmarks": 1
+  },
+  "revisit_constraints": [
+    {
+      "id": 57,
+      "baseline_s": 1.233333000000016,
+      "anchor_id": 20,
+      "inliers": 22,
+      "was_lost": false
+    },
+    {
+      "id": 60,
+      "baseline_s": 1.3333330000000387,
+      "anchor_id": 20,
+      "inliers": 24,
+      "was_lost": false
+    }
+  ],
+  "coordinate_audit": {
+    "depth_timestamp_associated_rgb.K_plus_legacy_calibration": 100,
+    "depth_exact_reported_timestamp": 0,
+    "prepared_object_points": 424269,
+    "native_pixels_different": 0,
+    "mask_intersection_px": 424269,
+    "mask_union_px": 424269
+  },
+  "window_medians": {
+    "observations": 731.0,
+    "depth_observations": 722.0,
+    "pixel_median": 0.31382848085591303,
+    "pixel_p90": 1.2513793677442056,
+    "depth_median_abs_mm": 5.1184879987313945,
+    "active_inliers": 124.0,
+    "accepted_steps": 6.0
+  },
+  "chronological": {
+    "matched": 100,
+    "first_match_s": 0.016666999999984,
+    "last_match_s": 3.316667000000052,
+    "ate_rms_cm": 0.8694492603741271,
+    "ate_p90_cm": 1.4731641859898184,
+    "rot_median_deg": 7.688393578540781,
+    "rot_p90_deg": 10.268625049660866,
+    "first_pose_anchor_drift_cm": 1.0063211338824471,
+    "first_pose_anchor_drift_deg": 7.052898255491903,
+    "scan_quartile_matches": [
+      25,
+      25,
+      25,
+      25
+    ]
+  },
+  "chronological_relative": {
+    "matched": 99,
+    "translation_median_cm": 0.07606430117397096,
+    "translation_p90_cm": 0.25518333177453956,
+    "rotation_median_deg": 0.22616468609355053,
+    "rotation_p90_deg": 0.8319255335652197,
+    "median_interval_s": 0.033332999999970525
+  },
+  "fixed_lag": {
+    "matched": 100,
+    "first_match_s": 0.016666999999984,
+    "last_match_s": 3.316667000000052,
+    "ate_rms_cm": 0.866487594263157,
+    "ate_p90_cm": 1.184398089009951,
+    "rot_median_deg": 2.0421352495452085,
+    "rot_p90_deg": 3.7796631336638544,
+    "first_pose_anchor_drift_cm": 3.1641000573123828,
+    "first_pose_anchor_drift_deg": 8.324922675135726,
+    "scan_quartile_matches": [
+      25,
+      25,
+      25,
+      25
+    ]
+  },
+  "final_pose_graph": {
+    "matched": 100,
+    "first_match_s": 0.016666999999984,
+    "last_match_s": 3.316667000000052,
+    "ate_rms_cm": 0.662076510989523,
+    "ate_p90_cm": 1.1322415286606966,
+    "rot_median_deg": 5.271557286279567,
+    "rot_p90_deg": 6.1726183087491595,
+    "first_pose_anchor_drift_cm": 1.0063211338824367,
+    "first_pose_anchor_drift_deg": 7.052898255492111,
+    "scan_quartile_matches": [
+      25,
+      25,
+      25,
+      25
+    ]
+  },
+  "final_historical_ba": null,
+  "historical_ba_enabled": false,
+  "historical_ba_events": null,
+  "keyframe_count": 6,
+  "pose_graph_links": 6,
+  "pose_graph_loops": [
+    {
+      "timestamp": 1001.9,
+      "anchor_id": 20,
+      "frame_id": 57
+    }
+  ],
+  "pose_graph_updates": [
+    {
+      "accepted": true,
+      "cost_initial": 12.11966378918467,
+      "cost_final": 2.2264848388072895,
+      "evaluations": 7,
+      "maximum_camera_correction_cm": 2.4407127617382502,
+      "frame_id": 57
+    }
+  ],
+  "elapsed_s": 7.31
+}

@@ -1,0 +1,146 @@
+{
+  "input_job": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\jobs\\20261110-150300-da36b2",
+  "prepared_revision": "adda720d48dac20d",
+  "registration": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\work\\build16_stereounifyfinal_20261117\\registration.npz",
+  "reference_kind": "offline_trusted_sfm",
+  "pose_scope": "causal_tracker_with_offline_calibration_oracle",
+  "mask_source": "prepared_offline_mask_oracle",
+  "prepared_data_available_frames": 850,
+  "causal_mask_scan_frames": null,
+  "scale_source": "recorded_axial_lidar_metres",
+  "config": {
+    "pixel_sigma": 1.0,
+    "depth_sigma_m": 0.007,
+    "robust_sigma": 2.5,
+    "max_iterations": 6,
+    "initial_damping": 0.003,
+    "minimum_z_m": 0.05
+  },
+  "window_cameras": 8,
+  "window_history_stride": 1,
+  "descriptor_revisits_enabled": true,
+  "pose_graph_enabled": true,
+  "dense_revisits": true,
+  "freeze_mature": true,
+  "revisit_descriptors": "fresh_cpu_aliked",
+  "scan_duration_s": 59.99999620800372,
+  "eligible_frames": 850,
+  "total_rgb_scan_rows": 1800,
+  "tracked": 850,
+  "longest_no_connected_pose_s": 0.2667210000799969,
+  "reference_scan_rows": 215,
+  "reference_eligible_rows": 196,
+  "event_counts": {
+    "descriptor_queries_with_metric_keypoints": 114,
+    "stored_descriptor_keyframes": 72,
+    "pnp_initializers": 847,
+    "frozen_mature_landmarks": 2555,
+    "revisit_constraints": 1,
+    "metric_initializers": 2
+  },
+  "revisit_constraints": [
+    {
+      "id": 807,
+      "baseline_s": 1.500305083929561,
+      "anchor_id": 762,
+      "inliers": 16,
+      "was_lost": false
+    }
+  ],
+  "coordinate_audit": {
+    "depth_depth_sample.depth_cal": 850,
+    "depth_exact_reported_timestamp": 850,
+    "prepared_object_points": 3964109,
+    "native_pixels_different": 1866144,
+    "mask_intersection_px": 3836416,
+    "mask_union_px": 3982902
+  },
+  "window_medians": {
+    "observations": 987.0,
+    "depth_observations": 902.0,
+    "pixel_median": 0.7589848472130752,
+    "pixel_p90": 2.3197475603991857,
+    "depth_median_abs_mm": 3.1690702015592374,
+    "active_inliers": 119.0,
+    "accepted_steps": 6.0
+  },
+  "chronological": {
+    "matched": 196,
+    "first_match_s": 0.009654165944084525,
+    "last_match_s": 59.48833916592412,
+    "ate_rms_cm": 16.37336965916295,
+    "ate_p90_cm": 27.15553229733323,
+    "rot_median_deg": 40.44602139489437,
+    "rot_p90_deg": 85.3939140184948,
+    "first_pose_anchor_drift_cm": 34.905592682269464,
+    "first_pose_anchor_drift_deg": 102.00038535867816,
+    "scan_quartile_matches": [
+      44,
+      49,
+      50,
+      53
+    ]
+  },
+  "chronological_relative": {
+    "matched": 195,
+    "translation_median_cm": 0.7812242950427966,
+    "translation_p90_cm": 2.6148768450929047,
+    "rotation_median_deg": 2.1201886468768842,
+    "rotation_p90_deg": 7.162820956252219,
+    "median_interval_s": 0.266720375046134
+  },
+  "fixed_lag": {
+    "matched": 196,
+    "first_match_s": 0.009654165944084525,
+    "last_match_s": 59.48833916592412,
+    "ate_rms_cm": 16.49751096422992,
+    "ate_p90_cm": 27.71739038758706,
+    "rot_median_deg": 42.191013277637495,
+    "rot_p90_deg": 86.17093119666643,
+    "first_pose_anchor_drift_cm": 35.41180746361801,
+    "first_pose_anchor_drift_deg": 106.85546220641366,
+    "scan_quartile_matches": [
+      44,
+      49,
+      50,
+      53
+    ]
+  },
+  "final_pose_graph": {
+    "matched": 196,
+    "first_match_s": 0.009654165944084525,
+    "last_match_s": 59.48833916592412,
+    "ate_rms_cm": 16.420481799556956,
+    "ate_p90_cm": 27.51590190822551,
+    "rot_median_deg": 40.547999737039724,
+    "rot_p90_deg": 85.39929303843499,
+    "first_pose_anchor_drift_cm": 34.78483343837096,
+    "first_pose_anchor_drift_deg": 100.79146152565879,
+    "scan_quartile_matches": [
+      44,
+      49,
+      50,
+      53
+    ]
+  },
+  "keyframe_count": 76,
+  "pose_graph_links": 76,
+  "pose_graph_loops": [
+    {
+      "timestamp": 578419.7847475,
+      "anchor_id": 762,
+      "frame_id": 807
+    }
+  ],
+  "pose_graph_updates": [
+    {
+      "accepted": true,
+      "cost_initial": 10.232294396665274,
+      "cost_final": 2.0691591995021303,
+      "evaluations": 7,
+      "maximum_camera_correction_cm": 2.158296440880223,
+      "frame_id": 807
+    }
+  ],
+  "elapsed_s": 23.81
+}

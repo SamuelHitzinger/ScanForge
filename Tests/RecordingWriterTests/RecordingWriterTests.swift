@@ -83,6 +83,22 @@ final class RecordingWriterTests: XCTestCase {
         try assertFailedPrefix(folder, expected: committed)
     }
 
+    func testRecoveryKeepsHealthWithoutPublishingUncommittedCoverage() throws {
+        let (writer, folder, queue) = try setup()
+        checkpointEvent(writer, queue: queue)
+        writer.setManifestValue("full_resolution_health", ["fallback_reason": "previous_full_rgb_drops"])
+        writer.setManifestValue("coverage", ["version": 2, "mode": "world", "processed": 1,
+            "samples": [["rgb_time": 1.0, "live_pose": ["timestamp": 1.0]]]])
+        finish(writer, status: "interrupted")
+        let m = try XCTUnwrap(HandheldFiles.manifest(folder))
+        let health = try XCTUnwrap(m["full_resolution_health"] as? [String: Any])
+        XCTAssertEqual(health["fallback_reason"] as? String, "previous_full_rgb_drops")
+        let coverage = try XCTUnwrap(m["coverage"] as? [String: Any])
+        XCTAssertEqual((coverage["samples"] as? [[String: Any]])?.count, 0)
+        XCTAssertEqual(coverage["recovery_omitted_samples"] as? Int, 1)
+        XCTAssertEqual(HandheldFiles.committedFrames(folder, manifest: m).count, 1)
+    }
+
     func testExhaustionAfterRGBAcceptanceBeforeJSONLDoesNotPublishTornFrame() throws {
         let (writer, folder, queue) = try setup(limit: 8192)
         checkpointEvent(writer, queue: queue)

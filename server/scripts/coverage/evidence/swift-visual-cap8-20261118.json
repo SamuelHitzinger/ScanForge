@@ -1,0 +1,11 @@
+{
+  "status": "implementation_agreement_not_ground_truth",
+  "frames": 60,
+  "swift_tracks": 7674,
+  "tracks_also_accepted_by_opencv": 7655,
+  "agreement_median_px": 0.0333979277929096,
+  "agreement_p90_px": 0.16839481437279188,
+  "host_latency_median_ms": 15.545487403869629,
+  "host_latency_p90_ms": 17.736363410949707,
+  "timing_scope": "host_release_Swift_pyramid_detect_and_bidirectional_LK_not_iPhone"
+}

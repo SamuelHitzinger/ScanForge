@@ -1,0 +1,310 @@
+{
+  "input_job": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\jobs\\20261110-183028-879855",
+  "prepared_revision": "817506379806b893",
+  "registration": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\synthetic\\fixture_b\\gt\\poses.json",
+  "reference_kind": "known_synthetic_pose",
+  "pose_scope": "causal_tracker_with_offline_calibration_oracle",
+  "input_scope": "prepared_common_camera_subset",
+  "mask_source": "prepared_offline_mask_oracle",
+  "rgb_input_frames": 660,
+  "causal_mask_scan_frames": null,
+  "scale_source": "recorded_axial_lidar_metres",
+  "config": {
+    "pixel_sigma": 1.0,
+    "depth_sigma_m": 0.007,
+    "robust_sigma": 2.5,
+    "max_iterations": 6,
+    "initial_damping": 0.003,
+    "minimum_z_m": 0.05
+  },
+  "window_cameras": 8,
+  "window_history_stride": 1,
+  "stable_adjustment_keyframes": true,
+  "descriptor_revisits_enabled": true,
+  "pose_graph_enabled": true,
+  "dense_revisits": true,
+  "freeze_mature": true,
+  "revisit_descriptors": "sift",
+  "scan_duration_s": 21.999999999999886,
+  "eligible_frames": 660,
+  "total_rgb_scan_rows": 660,
+  "tracked": 660,
+  "longest_no_connected_pose_s": 0.033334000000195374,
+  "reference_scan_rows": 660,
+  "reference_eligible_rows": 660,
+  "event_counts": {
+    "descriptor_queries_with_metric_keypoints": 134,
+    "adjustment_keyframes": 104,
+    "stored_descriptor_keyframes": 35,
+    "pnp_initializers": 659,
+    "frozen_mature_landmarks": 282,
+    "revisit_constraints": 13
+  },
+  "revisit_constraints": [
+    {
+      "id": 190,
+      "baseline_s": 3.3333330000000387,
+      "anchor_id": 90,
+      "inliers": 20,
+      "was_lost": false
+    },
+    {
+      "id": 379,
+      "baseline_s": 1.233333000000016,
+      "anchor_id": 342,
+      "inliers": 36,
+      "was_lost": false
+    },
+    {
+      "id": 380,
+      "baseline_s": 1.266666999999984,
+      "anchor_id": 342,
+      "inliers": 32,
+      "was_lost": false
+    },
+    {
+      "id": 390,
+      "baseline_s": 1.6000000000000227,
+      "anchor_id": 342,
+      "inliers": 20,
+      "was_lost": false
+    },
+    {
+      "id": 397,
+      "baseline_s": 1.2000000000000455,
+      "anchor_id": 361,
+      "inliers": 41,
+      "was_lost": false
+    },
+    {
+      "id": 398,
+      "baseline_s": 1.2333340000000135,
+      "anchor_id": 361,
+      "inliers": 45,
+      "was_lost": false
+    },
+    {
+      "id": 399,
+      "baseline_s": 1.266666999999984,
+      "anchor_id": 361,
+      "inliers": 50,
+      "was_lost": false
+    },
+    {
+      "id": 400,
+      "baseline_s": 1.3000000000000682,
+      "anchor_id": 361,
+      "inliers": 43,
+      "was_lost": false
+    },
+    {
+      "id": 401,
+      "baseline_s": 1.3333340000000362,
+      "anchor_id": 361,
+      "inliers": 42,
+      "was_lost": false
+    },
+    {
+      "id": 410,
+      "baseline_s": 1.6333339999999907,
+      "anchor_id": 361,
+      "inliers": 17,
+      "was_lost": false
+    },
+    {
+      "id": 495,
+      "baseline_s": 1.8666670000000067,
+      "anchor_id": 439,
+      "inliers": 18,
+      "was_lost": false
+    },
+    {
+      "id": 570,
+      "baseline_s": 1.233333000000016,
+      "anchor_id": 533,
+      "inliers": 29,
+      "was_lost": false
+    },
+    {
+      "id": 703,
+      "baseline_s": 1.8999999999999773,
+      "anchor_id": 646,
+      "inliers": 15,
+      "was_lost": false
+    }
+  ],
+  "coordinate_audit": {
+    "depth_timestamp_associated_rgb.K_plus_legacy_calibration": 660,
+    "depth_exact_reported_timestamp": 0,
+    "prepared_object_points": 2284348,
+    "native_pixels_different": 0,
+    "mask_intersection_px": 2284348,
+    "mask_union_px": 2284348
+  },
+  "window_medians": {
+    "observations": 979.0,
+    "depth_observations": 944.0,
+    "pixel_median": 0.6835006097911489,
+    "pixel_p90": 1.915880981451147,
+    "depth_median_abs_mm": 4.3529095833529095,
+    "active_inliers": 124.0,
+    "accepted_steps": 6.0
+  },
+  "chronological": {
+    "matched": 660,
+    "first_match_s": 0.016666999999984,
+    "last_match_s": 21.9833339999999,
+    "ate_rms_cm": 5.79764685296908,
+    "ate_p90_cm": 8.91660313398287,
+    "rot_median_deg": 21.740737072582053,
+    "rot_p90_deg": 28.548070769363452,
+    "first_pose_anchor_drift_cm": 19.722949611170076,
+    "first_pose_anchor_drift_deg": 55.28440464455641,
+    "scan_quartile_matches": [
+      165,
+      165,
+      165,
+      165
+    ]
+  },
+  "chronological_relative": {
+    "matched": 659,
+    "translation_median_cm": 0.10545239458127693,
+    "translation_p90_cm": 0.2965591356000727,
+    "rotation_median_deg": 0.3230303957116399,
+    "rotation_p90_deg": 0.8924711836388275,
+    "median_interval_s": 0.033332999999970525
+  },
+  "fixed_lag": {
+    "matched": 660,
+    "first_match_s": 0.016666999999984,
+    "last_match_s": 21.9833339999999,
+    "ate_rms_cm": 3.2027005429372526,
+    "ate_p90_cm": 5.0181392633531265,
+    "rot_median_deg": 9.63186648217423,
+    "rot_p90_deg": 15.316650856461454,
+    "first_pose_anchor_drift_cm": 7.5061540096726915,
+    "first_pose_anchor_drift_deg": 22.617907474757228,
+    "scan_quartile_matches": [
+      165,
+      165,
+      165,
+      165
+    ]
+  },
+  "final_pose_graph": {
+    "matched": 660,
+    "first_match_s": 0.016666999999984,
+    "last_match_s": 21.9833339999999,
+    "ate_rms_cm": 5.998196587817213,
+    "ate_p90_cm": 9.589743121385965,
+    "rot_median_deg": 22.23501773724543,
+    "rot_p90_deg": 28.609285367612287,
+    "first_pose_anchor_drift_cm": 19.72294961117007,
+    "first_pose_anchor_drift_deg": 55.284404644556396,
+    "scan_quartile_matches": [
+      165,
+      165,
+      165,
+      165
+    ]
+  },
+  "keyframe_count": 37,
+  "pose_graph_links": 43,
+  "pose_graph_loops": [
+    {
+      "timestamp": 1006.333333,
+      "anchor_id": 90,
+      "frame_id": 190
+    },
+    {
+      "timestamp": 1012.633333,
+      "anchor_id": 342,
+      "frame_id": 379
+    },
+    {
+      "timestamp": 1013.0,
+      "anchor_id": 342,
+      "frame_id": 390
+    },
+    {
+      "timestamp": 1013.366667,
+      "anchor_id": 361,
+      "frame_id": 401
+    },
+    {
+      "timestamp": 1016.5,
+      "anchor_id": 439,
+      "frame_id": 495
+    },
+    {
+      "timestamp": 1019.0,
+      "anchor_id": 533,
+      "frame_id": 570
+    },
+    {
+      "timestamp": 1023.433333,
+      "anchor_id": 646,
+      "frame_id": 703
+    }
+  ],
+  "pose_graph_updates": [
+    {
+      "accepted": true,
+      "cost_initial": 23.182335770266697,
+      "cost_final": 1.6586828494187138,
+      "evaluations": 8,
+      "maximum_camera_correction_cm": 4.284265236997284,
+      "frame_id": 190
+    },
+    {
+      "accepted": true,
+      "cost_initial": 39.79734114084271,
+      "cost_final": 12.170660286097002,
+      "evaluations": 8,
+      "maximum_camera_correction_cm": 5.360159788648283,
+      "frame_id": 379
+    },
+    {
+      "accepted": true,
+      "cost_initial": 18.032478297773185,
+      "cost_final": 13.54606585155025,
+      "evaluations": 6,
+      "maximum_camera_correction_cm": 1.5701123459269692,
+      "frame_id": 390
+    },
+    {
+      "accepted": true,
+      "cost_initial": 13.602600609331862,
+      "cost_final": 13.552580517734786,
+      "evaluations": 3,
+      "maximum_camera_correction_cm": 0.0923506755701111,
+      "frame_id": 401
+    },
+    {
+      "accepted": true,
+      "cost_initial": 20.357221371432523,
+      "cost_final": 14.292471202295248,
+      "evaluations": 7,
+      "maximum_camera_correction_cm": 1.6354145045551292,
+      "frame_id": 495
+    },
+    {
+      "accepted": true,
+      "cost_initial": 20.024557898791407,
+      "cost_final": 15.09342358363374,
+      "evaluations": 6,
+      "maximum_camera_correction_cm": 1.365115274320395,
+      "frame_id": 570
+    },
+    {
+      "accepted": true,
+      "cost_initial": 24.99877010970466,
+      "cost_final": 16.295609993105046,
+      "evaluations": 6,
+      "maximum_camera_correction_cm": 2.242879001299715,
+      "frame_id": 703
+    }
+  ],
+  "elapsed_s": 22.74
+}

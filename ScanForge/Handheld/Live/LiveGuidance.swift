@@ -20,22 +20,51 @@ final class LiveGuidance {
     private let lock = NSLock()
     private var current = Snapshot()
     private var stopped = false
+    private var segmentationGeneration: UInt64 = 0
+    private var segmentationScheduledHandler: ((Double) -> Void)?
+    private var segmentationResultHandler: ((LiveSegmenter.FrameResult) -> Void)?
+    private var lastSegmentationPublish = -Double.infinity
     private let front: Bool
+    private let legacyTrackingEnabled: Bool
     private var lastTime = 0.0
     private var lastPublish = 0.0
     private var usingMask = false
     /// Set before capture starts. The recipient must hop to MainActor for UI changes.
     var onUpdate: ((Snapshot) -> Void)?
+    /// Called on the capture queue before an admitted RGB propagation is handed to EdgeTAM.
+    /// The recording writer still decides whether this RGB sample may be used by coverage.
+    var onSegmentationScheduled: ((Double) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return segmentationScheduledHandler }
+        set { lock.lock(); segmentationScheduledHandler = newValue; lock.unlock() }
+    }
+    /// Called on the single-flight EdgeTAM queue once per completed inference, including a
+    /// rejected input. The callback should only attempt a bounded join or schedule work.
+    var onSegmentationResult: ((LiveSegmenter.FrameResult) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return segmentationResultHandler }
+        set { lock.lock(); segmentationResultHandler = newValue; lock.unlock() }
+    }
 
-    init(front: Bool = false) { self.front = front; coverage = CoverageMap(front: front) }
+    init(front: Bool = false, legacyTrackingEnabled: Bool = true) {
+        self.front = front
+        self.legacyTrackingEnabled = legacyTrackingEnabled
+        coverage = CoverageMap(front: front)
+    }
 
     func snapshot() -> Snapshot {
         lock.lock(); var value = current; lock.unlock()
         value.segmentation = segmenter.snapshot()
         return value
     }
-    func seed(at point: CGPoint, frame: LabSeedFrame) {
-        segmenter.seed(at: point, frame: frame)
+    func seed(_ prompt: LiveSegmenter.SeedPrompt, frame: LabSeedFrame) {
+        lock.lock()
+        guard !stopped else { lock.unlock(); return }
+        segmentationGeneration &+= 1
+        let generation = segmentationGeneration
+        lock.unlock()
+        segmenter.seed(prompt, frame: frame) { [weak self] result in
+            self?.publishSegmentation(result, generation: generation)
+        }
+        guard legacyTrackingEnabled else { return }
         queue.async { [self] in
             icp.reset(); coverage = CoverageMap(front: front); usingMask = false
             lastTime = 0; lastPublish = 0
@@ -48,19 +77,28 @@ final class LiveGuidance {
     func submit(_ frame: RGBDRecordingWriter.Frame, feedback: HandheldFeedback.State) {
         lock.lock()
         let active = !stopped
+        let generation = segmentationGeneration
         if frame.pixelBuffer != nil {
             current.captureFrames += 1
             if let time = frame.rgbTime { current.captureDeliveryMS = max(0, HostClock.now() - time) * 1000 }
         }
         lock.unlock()
         guard active, let time = frame.rgbTime else { return }
-        if let pb = frame.pixelBuffer { segmenter.submit(pb, time: time) }
+        if let pb = frame.pixelBuffer {
+            segmenter.submit(pb, time: time, onScheduled: { [weak self] in
+                self?.publishSegmentationScheduled(time, generation: generation)
+            }) { [weak self] result in
+                self?.publishSegmentation(result, generation: generation)
+            }
+        }
+        guard legacyTrackingEnabled else { return }
         guard gate.wait(timeout: .now()) == .success else {
             lock.lock(); current.icpDropped += 1; lock.unlock(); return
         }
         // Depth is value-owned Data; strip RGB so ICP never retains camera buffers.
-        var depthFrame = frame
-        depthFrame.pixelBuffer = nil
+        var withoutRGB = frame
+        withoutRGB.pixelBuffer = nil
+        let depthFrame = withoutRGB
         queue.async { [self] in
             defer { gate.signal() }
             lock.lock(); let active = !stopped; lock.unlock()
@@ -91,5 +129,31 @@ final class LiveGuidance {
             lock.unlock()
             if publish { lastPublish = time; onUpdate?(result) }
         }
+    }
+
+    private func publishSegmentationScheduled(_ time: Double, generation: UInt64) {
+        lock.lock()
+        let handler = !stopped && generation == segmentationGeneration ? segmentationScheduledHandler : nil
+        lock.unlock()
+        handler?(time)
+    }
+
+    private func publishSegmentation(_ result: LiveSegmenter.FrameResult, generation: UInt64) {
+        let segmentation = legacyTrackingEnabled ? nil : segmenter.snapshot()
+        lock.lock()
+        guard !stopped, generation == segmentationGeneration else { lock.unlock(); return }
+        let handler = segmentationResultHandler
+        var update: Snapshot?
+        if let segmentation {
+            let stateChanged = current.segmentation.state != segmentation.state
+            current.segmentation = segmentation
+            if stateChanged || result.isSeed || result.time - lastSegmentationPublish >= 0.2 {
+                lastSegmentationPublish = result.time
+                update = current
+            }
+        }
+        lock.unlock()
+        handler?(result)
+        if let update { onUpdate?(update) }
     }
 }

@@ -1,0 +1,429 @@
+{
+  "input_job": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\jobs\\20261110-183028-879855",
+  "prepared_revision": "817506379806b893",
+  "registration": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\synthetic\\fixture_b\\gt\\poses.json",
+  "reference_kind": "known_synthetic_pose",
+  "analysis_rgb_size": [
+    960,
+    720
+  ],
+  "pose_scope": "causal_tracker_with_offline_calibration_oracle",
+  "input_scope": "prepared_common_camera_subset",
+  "mask_source": "prepared_offline_mask_oracle",
+  "rgb_input_frames": 660,
+  "causal_mask_scan_frames": null,
+  "scale_source": "recorded_axial_lidar_metres",
+  "config": {
+    "pixel_sigma": 1.0,
+    "depth_sigma_m": 0.007,
+    "robust_sigma": 2.5,
+    "max_iterations": 6,
+    "initial_damping": 0.003,
+    "minimum_z_m": 0.05
+  },
+  "window_cameras": 8,
+  "window_history_stride": 1,
+  "stable_adjustment_keyframes": true,
+  "adjustment_keyframe_period_s": 0.55,
+  "adjustment_keyframe_angle_deg": 12.0,
+  "direct_keyframe_flow": true,
+  "warp_keyframe_patches": true,
+  "descriptor_revisits_enabled": true,
+  "pose_graph_enabled": true,
+  "dense_revisits": true,
+  "freeze_mature": true,
+  "revisit_descriptors": "sift",
+  "scan_duration_s": 21.999999999999886,
+  "eligible_frames": 660,
+  "total_rgb_scan_rows": 660,
+  "tracked": 660,
+  "longest_no_connected_pose_s": 0.033334000000195374,
+  "reference_scan_rows": 660,
+  "reference_eligible_rows": 660,
+  "event_counts": {
+    "descriptor_queries_with_metric_keypoints": 144,
+    "adjustment_keyframes": 60,
+    "stored_descriptor_keyframes": 34,
+    "pnp_initializers": 659,
+    "direct_keyframe_observations": 14378,
+    "frozen_mature_landmarks": 76,
+    "revisit_constraints": 25
+  },
+  "revisit_constraints": [
+    {
+      "id": 170,
+      "baseline_s": 2.033333999999968,
+      "anchor_id": 109,
+      "inliers": 16,
+      "was_lost": false
+    },
+    {
+      "id": 189,
+      "baseline_s": 3.2999999999999545,
+      "anchor_id": 90,
+      "inliers": 21,
+      "was_lost": false
+    },
+    {
+      "id": 190,
+      "baseline_s": 3.3333330000000387,
+      "anchor_id": 90,
+      "inliers": 19,
+      "was_lost": false
+    },
+    {
+      "id": 378,
+      "baseline_s": 1.233333000000016,
+      "anchor_id": 341,
+      "inliers": 40,
+      "was_lost": false
+    },
+    {
+      "id": 380,
+      "baseline_s": 1.2999999999999545,
+      "anchor_id": 341,
+      "inliers": 33,
+      "was_lost": false
+    },
+    {
+      "id": 390,
+      "baseline_s": 1.6333329999999933,
+      "anchor_id": 341,
+      "inliers": 32,
+      "was_lost": false
+    },
+    {
+      "id": 396,
+      "baseline_s": 1.2000000000000455,
+      "anchor_id": 360,
+      "inliers": 65,
+      "was_lost": false
+    },
+    {
+      "id": 397,
+      "baseline_s": 1.233333000000016,
+      "anchor_id": 360,
+      "inliers": 68,
+      "was_lost": false
+    },
+    {
+      "id": 398,
+      "baseline_s": 1.266666999999984,
+      "anchor_id": 360,
+      "inliers": 69,
+      "was_lost": false
+    },
+    {
+      "id": 399,
+      "baseline_s": 1.2999999999999545,
+      "anchor_id": 360,
+      "inliers": 70,
+      "was_lost": false
+    },
+    {
+      "id": 400,
+      "baseline_s": 1.3333330000000387,
+      "anchor_id": 360,
+      "inliers": 64,
+      "was_lost": false
+    },
+    {
+      "id": 401,
+      "baseline_s": 1.3666670000000067,
+      "anchor_id": 360,
+      "inliers": 59,
+      "was_lost": false
+    },
+    {
+      "id": 410,
+      "baseline_s": 1.6666669999999613,
+      "anchor_id": 360,
+      "inliers": 23,
+      "was_lost": false
+    },
+    {
+      "id": 496,
+      "baseline_s": 1.8999999999999773,
+      "anchor_id": 439,
+      "inliers": 20,
+      "was_lost": false
+    },
+    {
+      "id": 552,
+      "baseline_s": 1.233333000000016,
+      "anchor_id": 515,
+      "inliers": 20,
+      "was_lost": false
+    },
+    {
+      "id": 560,
+      "baseline_s": 1.5,
+      "anchor_id": 515,
+      "inliers": 19,
+      "was_lost": false
+    },
+    {
+      "id": 570,
+      "baseline_s": 1.2000000000000455,
+      "anchor_id": 534,
+      "inliers": 44,
+      "was_lost": false
+    },
+    {
+      "id": 700,
+      "baseline_s": 1.8000000000000682,
+      "anchor_id": 646,
+      "inliers": 17,
+      "was_lost": false
+    },
+    {
+      "id": 702,
+      "baseline_s": 1.8666670000000067,
+      "anchor_id": 646,
+      "inliers": 19,
+      "was_lost": false
+    },
+    {
+      "id": 703,
+      "baseline_s": 1.8999999999999773,
+      "anchor_id": 646,
+      "inliers": 17,
+      "was_lost": false
+    },
+    {
+      "id": 704,
+      "baseline_s": 1.933334000000059,
+      "anchor_id": 646,
+      "inliers": 18,
+      "was_lost": false
+    },
+    {
+      "id": 706,
+      "baseline_s": 2.0,
+      "anchor_id": 646,
+      "inliers": 29,
+      "was_lost": false
+    },
+    {
+      "id": 707,
+      "baseline_s": 2.0333340000000817,
+      "anchor_id": 646,
+      "inliers": 26,
+      "was_lost": false
+    },
+    {
+      "id": 708,
+      "baseline_s": 2.066667000000052,
+      "anchor_id": 646,
+      "inliers": 25,
+      "was_lost": false
+    },
+    {
+      "id": 709,
+      "baseline_s": 2.1000000000000227,
+      "anchor_id": 646,
+      "inliers": 18,
+      "was_lost": false
+    }
+  ],
+  "coordinate_audit": {
+    "depth_timestamp_associated_rgb.K_plus_legacy_calibration": 660,
+    "depth_exact_reported_timestamp": 0,
+    "prepared_object_points": 2284348,
+    "native_pixels_different": 0,
+    "mask_intersection_px": 2284348,
+    "mask_union_px": 2284348
+  },
+  "window_medians": {
+    "observations": 953.0,
+    "depth_observations": 901.0,
+    "pixel_median": 0.684121902425554,
+    "pixel_p90": 2.0624930633653786,
+    "depth_median_abs_mm": 4.391800858157407,
+    "active_inliers": 124.0,
+    "accepted_steps": 6.0
+  },
+  "chronological": {
+    "matched": 660,
+    "first_match_s": 0.016666999999984,
+    "last_match_s": 21.9833339999999,
+    "ate_rms_cm": 3.544201040607925,
+    "ate_p90_cm": 5.333009015349556,
+    "rot_median_deg": 13.107131840904033,
+    "rot_p90_deg": 17.124091594257667,
+    "first_pose_anchor_drift_cm": 10.464295842595524,
+    "first_pose_anchor_drift_deg": 29.853810504365352,
+    "scan_quartile_matches": [
+      165,
+      165,
+      165,
+      165
+    ]
+  },
+  "chronological_relative": {
+    "matched": 659,
+    "translation_median_cm": 0.09009407922673807,
+    "translation_p90_cm": 0.2833253261913887,
+    "rotation_median_deg": 0.26207830861801573,
+    "rotation_p90_deg": 0.8242056587637667,
+    "median_interval_s": 0.033332999999970525
+  },
+  "fixed_lag": {
+    "matched": 660,
+    "first_match_s": 0.016666999999984,
+    "last_match_s": 21.9833339999999,
+    "ate_rms_cm": 2.477258263281409,
+    "ate_p90_cm": 4.372541908535739,
+    "rot_median_deg": 5.389660738610214,
+    "rot_p90_deg": 12.321159623362258,
+    "first_pose_anchor_drift_cm": 5.517459659137191,
+    "first_pose_anchor_drift_deg": 19.739859751875937,
+    "scan_quartile_matches": [
+      165,
+      165,
+      165,
+      165
+    ]
+  },
+  "final_pose_graph": {
+    "matched": 660,
+    "first_match_s": 0.016666999999984,
+    "last_match_s": 21.9833339999999,
+    "ate_rms_cm": 3.5855471292237575,
+    "ate_p90_cm": 5.4972540113299075,
+    "rot_median_deg": 13.190905959636607,
+    "rot_p90_deg": 16.558990796364615,
+    "first_pose_anchor_drift_cm": 10.46429584259553,
+    "first_pose_anchor_drift_deg": 29.853810504365253,
+    "scan_quartile_matches": [
+      165,
+      165,
+      165,
+      165
+    ]
+  },
+  "keyframe_count": 37,
+  "pose_graph_links": 45,
+  "pose_graph_loops": [
+    {
+      "timestamp": 1005.666667,
+      "anchor_id": 109,
+      "frame_id": 170
+    },
+    {
+      "timestamp": 1006.3,
+      "anchor_id": 90,
+      "frame_id": 189
+    },
+    {
+      "timestamp": 1012.6,
+      "anchor_id": 341,
+      "frame_id": 378
+    },
+    {
+      "timestamp": 1013.0,
+      "anchor_id": 341,
+      "frame_id": 390
+    },
+    {
+      "timestamp": 1013.366667,
+      "anchor_id": 360,
+      "frame_id": 401
+    },
+    {
+      "timestamp": 1016.533333,
+      "anchor_id": 439,
+      "frame_id": 496
+    },
+    {
+      "timestamp": 1018.4,
+      "anchor_id": 515,
+      "frame_id": 552
+    },
+    {
+      "timestamp": 1019.0,
+      "anchor_id": 534,
+      "frame_id": 570
+    },
+    {
+      "timestamp": 1023.333333,
+      "anchor_id": 646,
+      "frame_id": 700
+    }
+  ],
+  "pose_graph_updates": [
+    {
+      "accepted": true,
+      "cost_initial": 29.631932492545424,
+      "cost_final": 3.5961714178211768,
+      "evaluations": 11,
+      "maximum_camera_correction_cm": 4.3718857317785185,
+      "frame_id": 170
+    },
+    {
+      "accepted": true,
+      "cost_initial": 10.478654258014938,
+      "cost_final": 4.399832562920007,
+      "evaluations": 6,
+      "maximum_camera_correction_cm": 1.9639251396753759,
+      "frame_id": 189
+    },
+    {
+      "accepted": true,
+      "cost_initial": 20.528510371201556,
+      "cost_final": 7.497742202026828,
+      "evaluations": 7,
+      "maximum_camera_correction_cm": 2.615675156860369,
+      "frame_id": 378
+    },
+    {
+      "accepted": true,
+      "cost_initial": 8.560204566993832,
+      "cost_final": 7.698535322972449,
+      "evaluations": 5,
+      "maximum_camera_correction_cm": 0.5023068871375378,
+      "frame_id": 390
+    },
+    {
+      "accepted": true,
+      "cost_initial": 10.472005695894563,
+      "cost_final": 8.104058520207866,
+      "evaluations": 5,
+      "maximum_camera_correction_cm": 0.6473166592208871,
+      "frame_id": 401
+    },
+    {
+      "accepted": true,
+      "cost_initial": 20.82276694718299,
+      "cost_final": 9.609533824830123,
+      "evaluations": 6,
+      "maximum_camera_correction_cm": 2.0313826603644958,
+      "frame_id": 496
+    },
+    {
+      "accepted": true,
+      "cost_initial": 49.32063645230497,
+      "cost_final": 19.56440714888513,
+      "evaluations": 8,
+      "maximum_camera_correction_cm": 5.134553321196016,
+      "frame_id": 552
+    },
+    {
+      "accepted": true,
+      "cost_initial": 27.993080239037507,
+      "cost_final": 20.75308430097583,
+      "evaluations": 5,
+      "maximum_camera_correction_cm": 0.9482323653068367,
+      "frame_id": 570
+    },
+    {
+      "accepted": true,
+      "cost_initial": 33.68492806530585,
+      "cost_final": 22.673337142567107,
+      "evaluations": 7,
+      "maximum_camera_correction_cm": 2.953035238580245,
+      "frame_id": 700
+    }
+  ],
+  "elapsed_s": 51.05
+}

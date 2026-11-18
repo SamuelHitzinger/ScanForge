@@ -1,0 +1,10 @@
+{
+ "frames": 605,
+ "tracked": 4,
+ "lost": 601,
+ "seconds": 132.5,
+ "voxels": 348,
+ "matched_sfm": 0,
+ "icp_rms_mm_med": 4.05,
+ "inlier_med": 0.28
+}

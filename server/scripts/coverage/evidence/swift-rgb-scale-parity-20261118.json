@@ -1,0 +1,9 @@
+{
+  "pose_element_max_error": 1.304512053934559e-15,
+  "landmark_max_error_m": 5.551115123125783e-15,
+  "initial_cost_abs_error": 6.366462912410498e-12,
+  "final_cost_abs_error": 2.2737367544323206e-13,
+  "python_accepted_steps": 1,
+  "swift_accepted_steps": 1,
+  "passed": true
+}

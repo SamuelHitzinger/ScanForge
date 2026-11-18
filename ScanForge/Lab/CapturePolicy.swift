@@ -2,17 +2,18 @@ import Foundation
 
 /// Pure policy decisions, shared with the small platform-independent test package.
 enum CaptureExposurePolicy: String, CaseIterable, Identifiable {
-    case legacy, cap8, cap4
+    case automatic, legacy, cap8, cap4
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .legacy: return "Legacy (default)"
-        case .cap8: return "8 ms ceiling (experimental)"
-        case .cap4: return "4 ms ceiling (experimental)"
+        case .automatic: return "Automatic"
+        case .legacy: return "Legacy auto-exposure lock"
+        case .cap8: return "8 ms ceiling"
+        case .cap4: return "4 ms ceiling"
         }
     }
     var requestedSeconds: Double? {
-        switch self { case .legacy: return nil; case .cap8: return 0.008; case .cap4: return 0.004 }
+        switch self { case .automatic, .legacy: return nil; case .cap8: return 0.008; case .cap4: return 0.004 }
     }
     func ceiling(minimum: Double, maximum: Double) -> Double? {
         guard let requestedSeconds else { return nil }
@@ -27,15 +28,110 @@ enum CaptureWorkflow: String, CaseIterable, Identifiable {
     var title: String { self == .inHand ? "In hand" : "Stationary object" }
 }
 
-/// Colour resolution of a rear LiDAR recording (2026-11-18, EXISTING-PRODUCTS.md R2 A/B trial). Both formats pair
-/// with 320×240 LiDAR depth at 30 fps on the iPhone 16 Pro Max (2026-11-08 capabilities.json). 1920×1440 stays the
-/// default until the A/B result is in; 4032×3024 is the unbinned full sensor readout.
+/// Colour resolution of a rear LiDAR recording. Automatic selection uses the exact unbinned full readout when
+/// eligible. Both sizes paired with 320×240 LiDAR depth at 30 fps on the tested iPhone 16 Pro Max.
 enum CaptureResolution: String, CaseIterable, Identifiable {
-    case standard = "1920x1440", full = "4032x3024"
+    case automatic, standard = "1920x1440", full = "4032x3024"
     var id: String { rawValue }
-    var width: Int { self == .standard ? 1920 : 4032 }
-    var height: Int { self == .standard ? 1440 : 3024 }
-    var title: String { self == .standard ? "1920 × 1440 (default)" : "4032 × 3024 (A/B trial)" }
+    var width: Int { self == .full ? 4032 : 1920 }
+    var height: Int { self == .full ? 3024 : 1440 }
+    var title: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .standard: return "1920 × 1440"
+        case .full: return "4032 × 3024"
+        }
+    }
+}
+
+enum AutomaticCameraSetup {
+    static let version = 1
+    static let preferredISO = 400.0
+    static let darkISO = 1600.0
+    static let minimumShutter = 0.001
+    static let maximumRGBDropFraction = 0.005
+    static let minimumDepthFraction = 0.85
+
+    enum LightAdvice: String {
+        case good, moreLight = "more_light", tooDark = "too_dark"
+
+        var text: String {
+            switch self {
+            case .good: return "Good light"
+            case .moreLight: return "More light would help. Use soft, even light."
+            case .tooDark: return "Too dark for a good scan. Add soft light."
+            }
+        }
+    }
+
+    struct Exposure {
+        let brightness: Double
+        let motionBound: Double
+        let lightShutter: Double
+        let shutter: Double
+        let isoUnclamped: Double
+        let iso: Double
+        let reason: String
+        let lightAdvice: LightAdvice
+    }
+
+    /// Provisional limits derived from the observed flow at 1920 px and a 2.4 px blur budget.
+    /// The stationary limit rounds 9.6 ms to 10 ms. Both values need device validation.
+    static func motionBound(for workflow: CaptureWorkflow) -> Double {
+        workflow == .stationary ? 0.010 : 0.014
+    }
+
+    static func exposure(meterSeconds: Double, meterISO: Double, meterOffset: Double, workflow: CaptureWorkflow,
+                         minSeconds: Double, maxSeconds: Double, minISO: Double, maxISO: Double) -> Exposure? {
+        let brightness = meterSeconds * meterISO
+        let motionBound = motionBound(for: workflow)
+        let maximum = min(maxSeconds, motionBound)
+        guard meterSeconds.isFinite, meterSeconds > 0, meterISO.isFinite, meterISO > 0,
+              brightness.isFinite, brightness > 0,
+              minSeconds.isFinite, minSeconds > 0, maxSeconds.isFinite, maximum >= minSeconds,
+              minISO.isFinite, minISO > 0, maxISO.isFinite, maxISO >= minISO else { return nil }
+        let minimum = min(maximum, max(minSeconds, minimumShutter))
+        let lightShutter = brightness / preferredISO
+        let preferredShutter = min(maximum, max(minimum, lightShutter))
+        let shutterAtMinISO = brightness / minISO
+        // Keep metered brightness in bright scenes even if this requires a shutter faster than 1 ms.
+        let minimumISOBinds = shutterAtMinISO < preferredShutter
+        let shutter = minimumISOBinds ? max(minSeconds, shutterAtMinISO) : preferredShutter
+        let isoUnclamped = brightness / shutter
+        guard isoUnclamped.isFinite else { return nil }
+        let iso = min(maxISO, max(minISO, isoUnclamped))
+        let tooDark = isoUnclamped > darkISO || isoUnclamped > maxISO || meterOffset < -1
+        let advice: LightAdvice = tooDark ? .tooDark : (iso > max(preferredISO, minISO) + 0.01 ? .moreLight : .good)
+        let reason: String
+        if tooDark { reason = "low_light" }
+        else if minimumISOBinds { reason = "minimum_iso_bright_light" }
+        else if lightShutter > maximum { reason = maximum < motionBound ? "hardware_max_shutter" : "motion_bound" }
+        else if lightShutter < minimum { reason = "minimum_shutter" }
+        else { reason = "metered_light" }
+        return Exposure(brightness: brightness, motionBound: motionBound, lightShutter: lightShutter,
+                        shutter: shutter, isoUnclamped: isoUnclamped, iso: iso, reason: reason, lightAdvice: advice)
+    }
+
+    static func resolutionFallback(previousFailure: String?, thermalEligible: Bool,
+                                   fullAvailable: Bool, enoughStorage: Bool) -> String? {
+        if let previousFailure { return previousFailure }
+        if !thermalEligible { return "thermal_state" }
+        if !fullAvailable { return "full_format_unavailable" }
+        if !enoughStorage { return "insufficient_full_resolution_storage" }
+        return nil
+    }
+
+    static func fullResolutionFailure(rgbAttempts: Int, rgbDrops: Int, rgbWithDepth: Int,
+                                      thermalSerious: Bool) -> String? {
+        if thermalSerious { return "previous_full_thermal" }
+        guard rgbAttempts > 0 else { return nil }
+        if Double(rgbDrops) / Double(rgbAttempts) > maximumRGBDropFraction { return "previous_full_rgb_drops" }
+        let rgbDelivered = rgbAttempts - rgbDrops
+        if rgbDelivered > 0, Double(rgbWithDepth) / Double(rgbDelivered) < minimumDepthFraction {
+            return "previous_full_depth_gaps"
+        }
+        return nil
+    }
 }
 
 /// Why a recording was made, within one project (capture group). Written to the manifest as `pass_role`.
@@ -49,12 +145,12 @@ enum CapturePassRole: String {
     case retake
 }
 
-/// The two capture warnings (2026-11-18, EXISTING-PRODUCTS.md R5 subset): "moving too fast" and "too close". Nothing
-/// else is added, so that the capture does not change during the printed-benchmark test series. The thresholds come
+/// Capture warnings retain the measured motion/lens-distance limits and add provisional locked-focus guidance.
+/// The motion thresholds come
 /// from six real recordings (docs/CAPTURE-INPUT-QUALITY.md, "Capture warnings (2026-11-18)"): views whose predicted
 /// blur passed about 6 px (1920 px) lost SfM observations (standing: 44 % weak at 8-12 px), in-hand already from 4-6 px.
 enum CaptureWarnings {
-    static let version = 1
+    static let version = 2
     /// Predicted blur inside the object box (normal flow × exposure) as a share of the image width: 4.8 px at 1920,
     /// 10.1 px at 4032, i.e. the same physical motion warns the same at both resolutions.
     static let maxBlurWidthFraction = 0.0025
@@ -98,6 +194,34 @@ enum CaptureWarnings {
         return minimum + nearFocusMarginMetres
     }
 
+    /// Estimated thin-lens defocus range, normalized by RGB width for consistent warnings at both resolutions.
+    struct FocusRange {
+        let focusMetres: Double
+        let focalLengthMM: Double
+        let fNumber: Double
+        let focalPixelsPerWidth: Double
+        let near: Double
+        let far: Double?
+
+        init?(focusMetres: Double, focalLengthMM: Double, fNumber: Double, focalPixelsPerWidth: Double,
+              minimumFocusMetres: Double?) {
+            guard [focusMetres, focalLengthMM, fNumber, focalPixelsPerWidth].allSatisfy({ $0.isFinite && $0 > 0 })
+            else { return nil }
+            let blurPerDioptre = focalPixelsPerWidth * (focalLengthMM / 1_000) / fNumber
+            let tolerance = CaptureWarnings.maxBlurWidthFraction / blurPerDioptre
+            let focusDioptre = 1 / focusMetres
+            guard tolerance.isFinite, tolerance > 0, focusDioptre.isFinite else { return nil }
+            self.focusMetres = focusMetres
+            self.focalLengthMM = focalLengthMM
+            self.fNumber = fNumber
+            self.focalPixelsPerWidth = focalPixelsPerWidth
+            near = max(CaptureWarnings.nearLimit(minimumFocusMetres: minimumFocusMetres), 1 / (focusDioptre + tolerance))
+            far = focusDioptre > tolerance ? 1 / (focusDioptre - tolerance) : nil
+        }
+    }
+
+    enum DistanceWarning: Equatable { case nearLensLimit, nearerThanFocus, fartherThanFocus }
+
     /// One term held for `holdSeconds` before it counts; cleared at once.
     struct Hold {
         private var since: Double?
@@ -114,6 +238,11 @@ enum CaptureWarnings {
         private var blur = Hold(), gyro = Hold(), sharpness = Hold()
         private var fastShownUntil = -Double.infinity
         private var closeShownUntil = -Double.infinity
+        private var focusHold = Hold()
+        private var focusCandidate: DistanceWarning?
+        private var focusShown: DistanceWarning?
+        private var focusShownUntil = -Double.infinity
+        private var lastDistanceAt: Double?
         private var distances: [(t: Double, d: Double)] = []
         init() {}
 
@@ -126,18 +255,48 @@ enum CaptureWarnings {
 
         /// "Too close" after this distance reading (nil: no reading; the window still moves on).
         mutating func distance(_ metres: Double?, minimumFocusMetres: Double?, at time: Double) -> Bool {
-            guard time.isFinite else { return false }
-            if let metres, metres.isFinite, metres > 0 { distances.append((time, metres)) }
+            warningForDistance(metres, minimumFocusMetres: minimumFocusMetres, focusRange: nil, at: time) == .nearLensLimit
+        }
+
+        mutating func warningForDistance(_ metres: Double?, minimumFocusMetres: Double?,
+                                         focusRange: FocusRange?, at time: Double) -> DistanceWarning? {
+            guard time.isFinite else { return nil }
+            let validDistance = metres.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            if let validDistance {
+                if let lastDistanceAt, time - lastDistanceAt > 0.15 { focusHold = Hold() }
+                lastDistanceAt = time
+                distances.append((time, validDistance))
+            }
             distances.removeAll { time - $0.t > CaptureWarnings.distanceWindowSeconds }
+            var candidate: DistanceWarning?
             if !distances.isEmpty {
                 let sorted = distances.map(\.d).sorted()
                 let median = sorted.count % 2 == 1 ? sorted[sorted.count / 2]
                     : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
                 if median < CaptureWarnings.nearLimit(minimumFocusMetres: minimumFocusMetres) {
                     closeShownUntil = time + CaptureWarnings.minimumShowSeconds
+                } else if let focusRange {
+                    if median < focusRange.near { candidate = .nearerThanFocus }
+                    else if let far = focusRange.far, median > far { candidate = .fartherThanFocus }
                 }
             }
-            return time < closeShownUntil
+            if candidate != focusCandidate { focusHold = Hold(); focusCandidate = candidate }
+            if validDistance != nil, focusHold.update(candidate != nil, at: time) {
+                focusShown = candidate
+                focusShownUntil = time + CaptureWarnings.minimumShowSeconds
+            }
+            if time < closeShownUntil { return .nearLensLimit }
+            return time < focusShownUntil ? focusShown : nil
+        }
+
+        mutating func resetDistance() {
+            distances.removeAll()
+            closeShownUntil = -.infinity
+            focusHold = Hold()
+            focusCandidate = nil
+            focusShown = nil
+            focusShownUntil = -.infinity
+            lastDistanceAt = nil
         }
 
         mutating func reset() { self = Monitor() }

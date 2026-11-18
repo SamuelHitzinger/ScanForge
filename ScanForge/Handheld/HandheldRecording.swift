@@ -49,9 +49,10 @@ enum HandheldConfig {
     }
     /// Stop (and keep the data) when free space falls below this while recording.
     static let minFreeWhileRecording: Int64 = 300_000_000
-    /// Provisional fallback advice (m) when runtime minimumFocusDistance is unknown.
-    static let tooClose = 0.22
-    static let tooFar = 0.45
+    /// An automatic full-resolution suspension applies across projects until reset in Advanced.
+    static let fullResolutionSuspensionKey = "handheldAutomaticFullResolutionSuspension"
+    /// The experimental sensors have no estimated rear-wide focus range.
+    static let experimentalFarAdviceMetres = 0.45
 
     static var appInfo: [String: Any] {
         let info = Bundle.main.infoDictionary ?? [:]
@@ -68,7 +69,7 @@ enum HandheldConfig {
         // Exact size with paired depth at 30 fps first; only then prefer full-range among those (Sol's review).
         var pool = formats.filter { $0.avFrameDuration != nil && $0.avDepthFormat != nil
             && $0.width == resolution.width && $0.height == resolution.height && abs(fps(for: $0, arkit: false) - 30) < 0.001
-            && !($0.avFormat?.isVideoBinned ?? false) }
+            && $0.avFormat?.isVideoBinned == false }
         let fullRange = pool.filter { f in
             guard let av = f.avFormat else { return false }
             return CMFormatDescriptionGetMediaSubType(av.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
@@ -229,6 +230,21 @@ enum HandheldFiles {
         m["disk_error"] = detail
         m["committed_prefix_only"] = true
         return writeManifest(m, to: folder) ? m : nil
+    }
+
+    /// Preserve only bounded capture diagnostics after the normal checkpoint recovery.
+    /// This never extends metadata hashes, video segments, depth chunks or their prefix.
+    static func preserveCaptureDiagnostics(_ diagnostics: [String: Any], in folder: URL) -> Bool {
+        guard !diagnostics.isEmpty else { return true }
+        guard var m = manifest(folder) else { return false }
+        if var health = diagnostics["full_resolution_health"] as? [String: Any] {
+            health["observation_scope"] = "runtime_capture_including_uncommitted_tail"
+            m["full_resolution_health"] = health
+        }
+        if let coverage = diagnostics["coverage"] as? [String: Any] {
+            m["coverage"] = CaptureRecoveryMetadata.coverage(coverage, committedFrames: committedFrames(folder, manifest: m))
+        }
+        return writeManifest(m, to: folder)
     }
 
     /// Copies status, stop reason and stats of a finished recording into `info`.

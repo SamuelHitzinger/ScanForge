@@ -1,0 +1,87 @@
+{
+  "checkpoint": "C:\\Users\\samue\\AppData\\Local\\Temp\\scanforge-window-fixtureb-default-640.npz",
+  "pose_key": "online_T_CO",
+  "reference": "synthetic true aligned frames and depth/label visibility",
+  "scope": "pose-only ablation; identical surface returns, ideal blur and focus on both paths",
+  "poses_matched": 660,
+  "visible_frames_scored": 220,
+  "true_surface_samples": 8000,
+  "gauge": "fixed rigid transform from the estimated object frame to true mesh coordinates, no scale fit",
+  "voxel_m": 0.01,
+  "oracle_min_angle_deg": 25.0,
+  "estimated_min_angle_deg": 25.0,
+  "association": "bounded_tangent_and_normal_layer",
+  "estimated_angle_uncertainty_deg": 8.0,
+  "estimated_normal_uncertainty_deg": 10.0,
+  "minimum_support_per_green_direction": 1,
+  "direction_reservoir_slots": 12,
+  "ambiguous_observations": 47087,
+  "surface_anchors": 935,
+  "fixture_sample_identity_error_mm": {
+    "samples": 354827,
+    "median": 4.928380692827061,
+    "p90": 9.235937848313172
+  },
+  "visible_frame_average_distance_ADD_mm": {
+    "samples": 220,
+    "median": 4.806528465813065,
+    "p90": 9.025688293569978
+  },
+  "nearest_true_surface_sample_mm": {
+    "samples": 354827,
+    "median": 1.8715299298401247,
+    "p90": 5.289870970080921
+  },
+  "first_pose_anchored_sample_identity_error_mm": {
+    "samples": 354827,
+    "median": 11.29096057730861,
+    "p90": 17.401880450094808
+  },
+  "normal_error_deg": {
+    "samples": 354827,
+    "median": 4.7563352639157985,
+    "p90": 10.719835541228928
+  },
+  "view_direction_error_deg": {
+    "samples": 354827,
+    "median": 5.619456855250826,
+    "p90": 11.471603243540283
+  },
+  "state_labels": [
+    "unknown",
+    "red",
+    "yellow",
+    "green"
+  ],
+  "state_rows_oracle_columns_estimated": [
+    [
+      413,
+      211,
+      253,
+      210
+    ],
+    [
+      150,
+      69,
+      2,
+      71
+    ],
+    [
+      240,
+      198,
+      252,
+      118
+    ],
+    [
+      1455,
+      734,
+      1908,
+      1716
+    ]
+  ],
+  "exact_state_share_on_oracle_seen_samples": 0.2946622305800665,
+  "estimated_unknown_share_on_oracle_seen_samples": 0.26688847099667296,
+  "estimated_green_share_unsupported_by_oracle_green": 0.18865248226950354,
+  "estimated_green_recall_on_oracle_green": 0.2952004128677103,
+  "estimated_green_share_of_samples": 0.264375
+}

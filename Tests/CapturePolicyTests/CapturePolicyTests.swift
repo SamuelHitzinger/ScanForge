@@ -79,10 +79,92 @@ final class CapturePolicyTests: XCTestCase {
         XCTAssertFalse(burst.motion(fast, at: 0.2))                                // the hold restarts after a calm frame
     }
     func testExposureClampAndDefault() {
+        XCTAssertNil(CaptureExposurePolicy.automatic.requestedSeconds)
         XCTAssertNil(CaptureExposurePolicy.legacy.ceiling(minimum: 0.001, maximum: 1))
         XCTAssertEqual(CaptureExposurePolicy.cap8.ceiling(minimum: 0.01, maximum: 1), 0.01)
         XCTAssertEqual(CaptureExposurePolicy.cap4.ceiling(minimum: 0.001, maximum: 0.003), 0.003)
         XCTAssertNil(CaptureExposurePolicy.cap8.ceiling(minimum: -1, maximum: 1))
+    }
+    func testAutomaticExposureBalancesLightWithinTheMotionBound() throws {
+        func plan(_ workflow: CaptureWorkflow, brightness: Double, maxISO: Double = 5_184,
+                  meterOffset: Double = 0, minShutter: Double = 0.0001, maxShutter: Double = 0.033) throws -> AutomaticCameraSetup.Exposure {
+            try XCTUnwrap(AutomaticCameraSetup.exposure(meterSeconds: 0.01, meterISO: brightness / 0.01,
+                meterOffset: meterOffset, workflow: workflow, minSeconds: minShutter, maxSeconds: maxShutter,
+                minISO: 50, maxISO: maxISO))
+        }
+        let standing = try plan(.stationary, brightness: 5.6)
+        XCTAssertEqual(standing.shutter, 0.010)
+        XCTAssertEqual(standing.iso, 560, accuracy: 1e-10)
+        XCTAssertEqual(standing.reason, "motion_bound")
+        XCTAssertEqual(standing.lightAdvice, .moreLight)
+        let inHand = try plan(.inHand, brightness: 5.6)
+        XCTAssertEqual(inHand.shutter, 0.014, accuracy: 1e-12)
+        XCTAssertEqual(inHand.iso, 400, accuracy: 1e-10)
+        XCTAssertEqual(inHand.lightAdvice, .good)
+        let daytime = try plan(.stationary, brightness: 1)
+        XCTAssertEqual(daytime.shutter, 0.0025, accuracy: 1e-12)
+        XCTAssertEqual(daytime.iso, 400)
+        let dark = try plan(.stationary, brightness: 20, maxISO: 800)
+        XCTAssertEqual(dark.shutter, 0.010)
+        XCTAssertEqual(dark.iso, 800)
+        XCTAssertEqual(dark.lightAdvice, .tooDark)
+        XCTAssertEqual(try plan(.inHand, brightness: 2, meterOffset: -1.5).lightAdvice, .tooDark)
+        let bright = try plan(.inHand, brightness: 0.01)
+        XCTAssertEqual(bright.shutter, 0.0002, accuracy: 1e-12)
+        XCTAssertEqual(bright.iso, 50, accuracy: 1e-10)
+        XCTAssertEqual(bright.shutter * bright.iso, 0.01, accuracy: 1e-12)
+        XCTAssertEqual(bright.reason, "minimum_iso_bright_light")
+        let veryBright = try plan(.inHand, brightness: 0.001)
+        XCTAssertEqual(veryBright.shutter, 0.0001, accuracy: 1e-12)
+        XCTAssertEqual(veryBright.iso, 50, accuracy: 1e-10)
+        XCTAssertEqual(try plan(.stationary, brightness: 6, maxShutter: 0.005).shutter, 0.005)
+        XCTAssertNil(AutomaticCameraSetup.exposure(meterSeconds: 0.01, meterISO: 600, meterOffset: 0,
+            workflow: .stationary, minSeconds: 0.011, maxSeconds: 0.033, minISO: 50, maxISO: 5_184))
+        XCTAssertNil(AutomaticCameraSetup.exposure(meterSeconds: .nan, meterISO: 600, meterOffset: 0,
+            workflow: .stationary, minSeconds: 0.0001, maxSeconds: 0.033, minISO: 50, maxISO: 5_184))
+    }
+    func testAutomaticResolutionEligibilityAndHealth() {
+        typealias Setup = AutomaticCameraSetup
+        XCTAssertNil(Setup.resolutionFallback(previousFailure: nil, thermalEligible: true, fullAvailable: true, enoughStorage: true))
+        XCTAssertEqual(Setup.resolutionFallback(previousFailure: "previous_full_depth_gaps",
+            thermalEligible: true, fullAvailable: true, enoughStorage: true), "previous_full_depth_gaps")
+        XCTAssertEqual(Setup.resolutionFallback(previousFailure: nil, thermalEligible: false,
+            fullAvailable: true, enoughStorage: true), "thermal_state")
+        XCTAssertEqual(Setup.resolutionFallback(previousFailure: nil, thermalEligible: true,
+            fullAvailable: false, enoughStorage: true), "full_format_unavailable")
+        XCTAssertEqual(Setup.resolutionFallback(previousFailure: nil, thermalEligible: true,
+            fullAvailable: true, enoughStorage: false), "insufficient_full_resolution_storage")
+        XCTAssertNil(Setup.fullResolutionFailure(rgbAttempts: 200, rgbDrops: 1, rgbWithDepth: 170, thermalSerious: false))
+        XCTAssertEqual(Setup.fullResolutionFailure(rgbAttempts: 200, rgbDrops: 2, rgbWithDepth: 198, thermalSerious: false),
+                       "previous_full_rgb_drops")
+        XCTAssertEqual(Setup.fullResolutionFailure(rgbAttempts: 200, rgbDrops: 0, rgbWithDepth: 169, thermalSerious: false),
+                       "previous_full_depth_gaps")
+        XCTAssertEqual(Setup.fullResolutionFailure(rgbAttempts: 0, rgbDrops: 0, rgbWithDepth: 0, thermalSerious: true),
+                       "previous_full_thermal")
+    }
+    func testFocusRangeUsesOpticalScaleAndWarnsWithFreshReads() throws {
+        typealias W = CaptureWarnings
+        let normal = try XCTUnwrap(W.FocusRange(focusMetres: 0.25, focalLengthMM: 6.77, fNumber: 1.78,
+            focalPixelsPerWidth: 1410.0 / 1920, minimumFocusMetres: 0.2))
+        XCTAssertEqual(normal.near, 0.21, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(normal.far), 0.322, accuracy: 0.002)
+        let full = try XCTUnwrap(W.FocusRange(focusMetres: 0.25, focalLengthMM: 6.77, fNumber: 1.78,
+            focalPixelsPerWidth: (1410.0 * 2.1) / 4032, minimumFocusMetres: 0.2))
+        XCTAssertEqual(try XCTUnwrap(full.far), try XCTUnwrap(normal.far), accuracy: 1e-12)
+        let range = try XCTUnwrap(W.FocusRange(focusMetres: 0.30, focalLengthMM: 6.77, fNumber: 1.78,
+            focalPixelsPerWidth: 1410.0 / 1920, minimumFocusMetres: 0.2))
+        var monitor = W.Monitor()
+        XCTAssertNil(monitor.warningForDistance(0.22, minimumFocusMetres: 0.2, focusRange: range, at: 0))
+        XCTAssertNil(monitor.warningForDistance(0.22, minimumFocusMetres: 0.2, focusRange: range, at: 0.1))
+        XCTAssertNil(monitor.warningForDistance(nil, minimumFocusMetres: 0.2, focusRange: range, at: 0.15))
+        XCTAssertNil(monitor.warningForDistance(0.22, minimumFocusMetres: 0.2, focusRange: range, at: 0.2))
+        XCTAssertEqual(monitor.warningForDistance(0.22, minimumFocusMetres: 0.2, focusRange: range, at: 0.3), .nearerThanFocus)
+        monitor.resetDistance()
+        XCTAssertNil(monitor.warningForDistance(0.5, minimumFocusMetres: 0.2, focusRange: range, at: 1))
+        XCTAssertNil(monitor.warningForDistance(0.5, minimumFocusMetres: 0.2, focusRange: range, at: 1.26)) // stale gap resets hold
+        XCTAssertNil(monitor.warningForDistance(0.5, minimumFocusMetres: 0.2, focusRange: range, at: 1.36))
+        XCTAssertNil(monitor.warningForDistance(0.5, minimumFocusMetres: 0.2, focusRange: range, at: 1.46))
+        XCTAssertEqual(monitor.warningForDistance(0.5, minimumFocusMetres: 0.2, focusRange: range, at: 1.56), .fartherThanFocus)
     }
     func testSettleResetsStabilityAndTimesOut() {
         var s = CapturePolicy.Settle(started: 0)

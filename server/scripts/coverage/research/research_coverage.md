@@ -1,0 +1,22 @@
+# Live scan coverage research (summary; see chat reply for sources)
+Verified = read in fetched source. Inference/recollection = marked.
+
+## A. Products
+- Apple ObjectCaptureSession (WWDC23 10191, notes via wwdcnotes.com): capture dial around object shows areas still needing images; optional ObjectCapturePointCloudView previews scanned parts since last placement/flip; feedback enum (objectTooClose, objectTooFar, environmentTooDark, moving too fast, etc.); 3 scan passes, flip prompts. No numeric thresholds published. Per DIRECTION (dial segments), not per surface.
+- RealityScan mobile (Epic docs): Review step toggles point cloud colour vs quality mode; quality is red->green scale (docs page for step-by-step gives no semantics/thresholds). v1.8 (2025-11) added live AR guidance: quality point cloud overlay + camera position visualisation (release notes/press). Limits: 300 images, analysis starts after 20. Rule of thumb: >=half the image shows object, circles at multiple heights, "anything not visible in multiple images won't appear". Per POINT (quality of SfM points).
+- Scaniverse (Niantic docs): live mesh; qualitative cues only (patchy/missing/wobbly mesh => slow down, overlap). No colours/thresholds.
+- Polycam: LiDAR mode relies on live mesh preview; third-party tutorial claims green/red (UNCONFIRMED); official: slows-you-down prompt. A 2025 academic comparison (scitepress 132598) says photo mode gives only image count.
+- KIRI Engine (vendor blog): point-cloud indicator at bottom shows areas with sufficient coverage; >=3 heights orbit advice. Vendor claim.
+- 3D Scanner App, Record3D, Luma: no primary docs found (not verified).
+- Pattern: none documents numeric thresholds; all are qualitative.
+
+## B. Metric evidence
+- Hoppe et al. BMVC 2012 (read PDF): mesh from sparse SfM points (Labatut graph-cut); per-triangle (1) GSD R = min over cameras of A(T)/P(T,C) (area per pixel; best resolution), (2) redundancy = number of cameras in which triangle visible (visible if <50% occluded); GPU id-buffer render, ~50 ms per viewpoint; colormap trimmed at 10% quantile because SfM scale arbitrary. Fig 6 colourmap: black <3 views, blue = few, red >30. SfM triangulation min angle 2 deg to avoid points at infinity.
+- Schönberger ECCV 2016 (poster text): priors per pixel for view selection: triangulation P=1-(min(a,abar)-abar)^2/abar^2 (plotted abar 2,5,10,15 deg; flat 1 above abar), resolution P=min(b,1/b) with b relative resolution of source vs ref patch, incident P=exp(-k^2/2 s^2) sigma 15/30/45 plotted (k = incident angle, plotted to 150 deg), plus occlusion prior. COLMAP defaults (patch_match_options.h): min_triangulation_angle 1.0, incident_angle_sigma 0.9 (rad), num_samples 15, filter_min_ncc 0.1, filter_min_triangulation_angle 3.0, filter_min_num_consistent 2, geom_consistency_max_cost 3.0 (filter 1.0), window_radius 5. => in COLMAP a depth is kept only if >=2 other consistent views and >=3 deg triangulation.
+- Review arXiv 2205.03716: MVS needs every surface seen from multiple views (theory >=2), grazing optical-axis/normal angle disfavoured, large parallax improves triangulation but hurts matchability. Smith 2018 / Roberts 2017 / Hepp 2018 use MVS heuristics (parallax, distance, focus); I did not retrieve exact formulas (inference: these use per-point reconstructability from view pairs with parallax weighted around 10-20 deg peak, saturating; unverified).
+- Photogrammetry rules of thumb (5-30 deg, incidence 60-70, >=3 views): NOT confirmed by my searches; only found close-range guidance of min 4-6 photos for self-calibration. Treat those numbers as folklore/inference. Smith/Hoppe's own "<3 views" threshold (Hoppe Fig 6) is a published one.
+- Per-voxel stats on mobile (INFERENCE, not sourced): TSDF stores tsdf+weight(+colour); extend with count (uint8) and a small direction bitmask/histogram (e.g. 8-26 bins octahedral) = 1-4 bytes/voxel; surfels: count + direction bins; cost small vs ARKit mesh; per-frame update only for visible voxels.
+
+## C. ARKit mesh
+- ARMeshAnchor: mesh split into anchors, constantly refined, per-face classification (floor, table, seat, window, ceiling) which apps colour by classificationId; ARKit flattens mesh on detected planes. Small objects poorly captured (blog claim only). No numeric resolution/range verified (recollection: ~5 m LiDAR range, mesh few cm).
+- Practical: raycast/use mesh faces as surface proxy; colour per face from view count.

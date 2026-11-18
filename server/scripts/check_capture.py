@@ -2,7 +2,7 @@
 
 Reads what the app wrote (manifest.json, frames.jsonl, video/) and prints one block per recording: the format
 asked for and the size the camera delivered, frame rate, dropped frames, depth cadence, heat, file size, how often
-each capture warning was shown, and the pass bookkeeping (group, index, role). Nothing is judged from the
+each capture warning was shown, automatic setup and coverage telemetry, and pass bookkeeping. Nothing is judged from the
 picture; every number comes from the recording itself.
 
     python check_capture.py 20261118-150000-abcdef ...    # job ids under data/jobs (or --jobs-dir)
@@ -12,7 +12,9 @@ picture; every number comes from the recording itself.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left
 import json
+import math
 import statistics
 import sys
 from pathlib import Path
@@ -52,6 +54,127 @@ def runs(flags: list[bool], fps: float) -> dict:
             "longest_s": round(longest / fps, 1) if fps else None}
 
 
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def timestamp_check(rows: list[dict], stream: str, nominal_fps) -> dict:
+    """Inspect every delivered interval, including long discontinuities, in recorded order."""
+    key = f"t_{stream}"
+    storage_key = "seg" if stream == "rgb" else "chunk"
+    samples = [r for r in rows if key in r or storage_key in r]
+    valid = [r for r in samples if _number(r.get(key))]
+    invalid = [r.get("id") for r in samples if not _number(r.get(key))]
+    gaps, nonincreasing = [], []
+    declared_interval = 1 / nominal_fps if _number(nominal_fps) and nominal_fps > 0 else None
+    inspected = 0
+    for a, b in zip(valid, valid[1:]):
+        ta, tb = a.get(key), b.get(key)
+        dt = tb - ta
+        expected = a.get(f"{stream}_sample_duration_s")
+        if not (_number(expected) and expected > 0):
+            expected = declared_interval
+        event = {"after_frame_id": a.get("id"), "before_frame_id": b.get("id"), "dt_s": dt}
+        if dt <= 0:
+            nonincreasing.append(event)
+        if expected is None:
+            continue
+        inspected += 1
+        if dt >= 1.5 * expected:
+            event["expected_interval_s"] = expected
+            gaps.append(event)
+    return {
+        "samples": len(samples), "intervals_with_reference": inspected,
+        "declared_interval_s": declared_interval, "invalid_timestamp_frame_ids": invalid,
+        "nonincreasing_intervals": nonincreasing if len(valid) > 1 else None,
+        "gaps": gaps if inspected else None,
+        "gap_definition": "interval at least 1.5 times the sample duration or declared period; cause unknown",
+    }
+
+
+def drop_rows(rows: list[dict]) -> dict:
+    """Flagged callback rows are evidence separate from the capture counters and timestamp gaps."""
+    keys = ("rgb_sync_state", "depth_sync_state", "rgb_storage_state", "rgb_dropped", "depth_missing")
+    if not any(any(key in r for key in keys) for r in rows):
+        return {"events": None, "counts": None}
+    events, counts = [], {}
+    for row in rows:
+        states = {key: row[key] for key in keys if key in row and (
+            row[key] is True or isinstance(row[key], str) and row[key] not in ("delivered", "stored"))}
+        if states:
+            events.append({"frame_id": row.get("id"), "callback_id": row.get("callback_id"), **states})
+            for key, value in states.items():
+                label = f"{key}:{value}" if isinstance(value, str) else key
+                counts[label] = counts.get(label, 0) + 1
+    return {"events": events, "counts": counts}
+
+
+def coverage_metrics(raw, rows: list[dict]) -> dict | None:
+    manifest = dict(raw) if isinstance(raw, dict) else {}
+    logged = manifest.pop("samples", None)
+    poses = ([s["live_pose"] for s in logged if isinstance(s, dict) and isinstance(s.get("live_pose"), dict)]
+             if isinstance(logged, list) else
+             [f["live_pose"] for f in rows if isinstance(f.get("live_pose"), dict)])
+    if not manifest and not poses and not isinstance(logged, list):
+        return None
+    tracked = sum(p.get("tracking") is True for p in poses)
+    known = sum(type(p.get("tracking")) is bool for p in poses)
+    diagnostics = {}
+    if isinstance(logged, list):
+        samples = [s for s in logged if isinstance(s, dict)]
+        rgb = sorted(r["t_rgb"] for r in rows if "seg" in r and _number(r.get("t_rgb")))
+        depth = sorted(r["t_depth"] for r in rows if "chunk" in r and _number(r.get("t_depth")))
+
+        def committed(value, times):
+            if not _number(value):
+                return False
+            i = bisect_left(times, value)
+            return any(abs(times[j] - value) <= 1e-6 for j in (i - 1, i) if 0 <= j < len(times))
+
+        faults = []
+        previous = None
+        tracked_times = []
+        for i, sample in enumerate(samples):
+            t = sample.get("rgb_time")
+            issues = []
+            if not committed(t, rgb):
+                issues.append("rgb_not_committed")
+            if "depth_time" in sample and not committed(sample["depth_time"], depth):
+                issues.append("depth_not_committed")
+            if sample.get("geometry_available") is True and "depth_time" not in sample:
+                issues.append("geometry_without_depth")
+            pose = sample.get("live_pose")
+            if isinstance(pose, dict):
+                pt = pose.get("timestamp")
+                if not (_number(t) and _number(pt) and abs(t - pt) <= 1e-6):
+                    issues.append("pose_timestamp_mismatch")
+                if pose.get("tracking") is True and _number(t):
+                    tracked_times.append(t)
+            if "mask_time" in sample and not (_number(t) and _number(sample["mask_time"])
+                                               and abs(t - sample["mask_time"]) <= 1e-6):
+                issues.append("mask_timestamp_mismatch")
+            if _number(t):
+                if previous is not None and t <= previous:
+                    issues.append("nonincreasing_timestamp")
+                previous = t
+            if issues:
+                faults.append({"sample_index": i, "rgb_time": t, "issues": issues})
+        intervals = [b - a for a, b in zip(tracked_times, tracked_times[1:]) if b > a]
+        latencies = [s["processing_ms"] for s in samples if _number(s.get("processing_ms"))]
+        mask_ages = [s["mask_processing_age_s"] for s in samples if _number(s.get("mask_processing_age_s"))]
+        diagnostics = {
+            "sample_integrity_faults": faults,
+            "tracked_interval_max_s": max(intervals, default=None),
+            "worker_processing_median_ms": statistics.median(latencies) if latencies else None,
+            "mask_processing_age_max_s": max(mask_ages, default=None),
+            "qualified_surface_samples": sum(s.get("observation_eligible") is True for s in samples),
+        }
+    return {**manifest, "pose_samples": len(poses) if poses or isinstance(logged, list) else None,
+            "pose_samples_tracked": tracked if known else None,
+            "pose_samples_with_tracking_state": known if poses else None,
+            "pose_sample_tracked_share": tracked / known if known else None, **diagnostics}
+
+
 def check(folder: Path) -> dict:
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     rows = [json.loads(line) for line in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -66,10 +189,13 @@ def check(folder: Path) -> dict:
     fps = rgb_frames / duration if duration else None
 
     # Depth cadence: gaps between frames that carry depth, counted in frames.
-    with_depth = [i for i, r in enumerate(rows) if not r.get("depth_missing")]
+    with_depth = [i for i, r in enumerate(rows) if "chunk" in r and _number(r.get("t_depth"))]
     gaps = [b - a for a, b in zip(with_depth, with_depth[1:])]
     pressure = [r.get("system_pressure_level", "") for r in rows]
-    worst_pressure = max((next((i for i, p in enumerate(PRESSURE) if p in level), 0) for level in pressure), default=0)
+    observed_pressure = [i for level in pressure if isinstance(level, str)
+                         for i, p in enumerate(PRESSURE) if p in level]
+    worst_pressure = max(observed_pressure) if observed_pressure else None
+    thermal = stats.get("thermal_max")
 
     video = folder / "video"
     video_bytes = sum(p.stat().st_size for p in video.glob("*") if p.is_file()) if video.exists() else 0
@@ -111,8 +237,13 @@ def check(folder: Path) -> dict:
             "depth_gap_median_frames": statistics.median(gaps) if gaps else None,
             "depth_gap_max_frames": max(gaps) if gaps else None,
         },
-        "heat": {"thermal_max": THERMAL.get(int(stats.get("thermal_max") or 0)),
-                 "system_pressure_max": PRESSURE[worst_pressure]},
+        "cadence": {"rgb": timestamp_check(rows, "rgb", fmt.get("fps")),
+                    "depth": timestamp_check(rows, "depth", (manifest.get("depth_format") or {}).get("fps"))},
+        "drops": drop_rows(rows),
+        "auto_setup": settings.get("auto_setup") if isinstance(settings.get("auto_setup"), dict) else None,
+        "coverage": coverage_metrics(manifest.get("coverage"), rows),
+        "heat": {"thermal_max": THERMAL.get(thermal) if _number(thermal) else None,
+                 "system_pressure_max": PRESSURE[worst_pressure] if worst_pressure is not None else None},
         "size": {"video_mb": round(video_bytes / 1e6, 1), "recording_mb": round(total_bytes / 1e6, 1),
                  "mb_per_minute": round(total_bytes / 1e6 / (duration / 60), 1) if duration else None,
                  "bitrate_mbps": round(segments[0]["bitrate"] / 1e6, 1) if segments and segments[0].get("bitrate") else None,
@@ -121,6 +252,10 @@ def check(folder: Path) -> dict:
             "recorded": has_warning_fields,
             "moving_too_fast": runs(too_fast, fps or 30) if has_warning_fields else None,
             "too_close": runs(too_close, fps or 30) if has_warning_fields else None,
+            **{name: runs([r[key] for r in rows if type(r.get(key)) is bool], fps or 30)
+               if any(type(r.get(key)) is bool for r in rows) else None
+               for name, key in (("too_far_for_focus", "warning_too_far_for_focus"),
+                                 ("too_close_for_focus", "warning_too_close_for_focus"))},
             "gyro_rad_s_p90": round(sorted(gyro)[int(0.9 * (len(gyro) - 1))], 2) if gyro else None,
             "minimum_focus_distance_mm": (manifest.get("camera_setup") or {}).get("minimum_focus_distance_mm"),
             "too_close_limit_m": next((r["near_focus_guidance_m"] for r in rows if r.get("near_focus_guidance_m")), None),
@@ -142,9 +277,21 @@ def problems(r: dict) -> list[str]:
         out.append(f"video segments are {res['video_segments']}, format {res['format']}")
     if fr["rgb_fps"] is not None and not 29.0 <= fr["rgb_fps"] <= 30.5:
         out.append(f"RGB at {fr['rgb_fps']} fps (expected 30)")
-    dropped = (fr["rgb_dropped_source"] or 0) + (fr["rgb_dropped_writer"] or 0)
-    if fr["rgb_frames"] and dropped > 0.005 * fr["rgb_frames"]:
-        out.append(f"{dropped} RGB frames dropped ({dropped / fr['rgb_frames']:.1%})")
+    drop_counters = {"RGB source drops": fr["rgb_dropped_source"],
+                     "RGB writer drops": fr["rgb_dropped_writer"], "depth source drops": fr["depth_dropped_source"]}
+    for name, count in drop_counters.items():
+        if _number(count) and count > 0:
+            out.append(f"{name} {count}")
+    if counts := r["drops"]["counts"]:
+        out.append("callback flags " + ", ".join(f"{key}={value}" for key, value in counts.items()))
+    for stream, cadence in r["cadence"].items():
+        if cadence["gaps"]:
+            longest = max(gap["dt_s"] for gap in cadence["gaps"])
+            out.append(f"{stream} timestamp gaps {len(cadence['gaps'])}, longest {longest:.3f} s")
+        if cadence["nonincreasing_intervals"]:
+            out.append(f"{stream} non-increasing timestamps {len(cadence['nonincreasing_intervals'])}")
+        if cadence["invalid_timestamp_frame_ids"]:
+            out.append(f"{stream} invalid timestamps {len(cadence['invalid_timestamp_frame_ids'])}")
     if fr["depth_share"] is not None and fr["depth_share"] < 0.85:
         out.append(f"depth on only {fr['depth_share']:.0%} of RGB frames")
     if fr["depth_gap_max_frames"] and fr["depth_gap_max_frames"] > 15:
@@ -163,6 +310,12 @@ def show(r: dict) -> str:
              f"   device {r['device']}, created {r['created']}, status {r['status']} ({r['stop_reason']})"]
     for key in ("pass", "resolution", "frames", "heat", "size", "warnings"):
         lines.append(f"   {key}: " + ", ".join(f"{k}={v}" for k, v in r[key].items()))
+    for stream, cadence in r["cadence"].items():
+        gaps = len(cadence["gaps"]) if cadence["gaps"] is not None else "unknown"
+        lines.append(f"   {stream} cadence: {cadence['samples']} delivered timestamps, {gaps} gaps")
+    lines.append(f"   callback drop evidence: {r['drops']['counts'] if r['drops']['counts'] is not None else 'unknown'}")
+    for key in ("auto_setup", "coverage"):
+        lines.append(f"   {key}: {json.dumps(r[key]) if r[key] is not None else 'unknown'}")
     lines.append("   problems: " + ("none" if not r["problems"] else "; ".join(r["problems"])))
     return "\n".join(lines)
 

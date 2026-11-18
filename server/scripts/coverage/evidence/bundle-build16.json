@@ -1,0 +1,82 @@
+{
+  "recording": "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\jobs\\20261110-150300-da36b2\\bundle",
+  "pose_source": "offline_sfm_oracle",
+  "causal_pose_input": false,
+  "target": "focus",
+  "device_validated": false,
+  "status": "estimated",
+  "reason": null,
+  "phase_scope": "scan",
+  "rgb_frames_considered": 1800,
+  "frames": {
+    "usable_pose": 215,
+    "no_pose_sample": 1585,
+    "no_timestamp_matched_depth": 12
+  },
+  "config": {
+    "voxel_m": 0.01,
+    "max_voxels": 300000,
+    "min_angle_deg": 25.0,
+    "min_baseline_m": 0.01,
+    "max_incidence_deg": 70.0,
+    "max_motion_blur_px_1920": 4.8,
+    "max_depth_m": 3.0
+  },
+  "focus_source": "explicit_offline_assumption",
+  "motion_sources": {
+    "unknown": 106,
+    "recorded_roi_predicted_blur": 97
+  },
+  "coverage": {
+    "voxels": 921,
+    "voxel_counts": {
+      "unknown": 513,
+      "red": 218,
+      "yellow": 67,
+      "green": 123
+    },
+    "seen_voxel_shares": {
+      "unknown": 0.5570032573289903,
+      "red": 0.23669923995656894,
+      "yellow": 0.0727470141150923,
+      "green": 0.13355048859934854
+    },
+    "frames_accepted": 203,
+    "frames_with_quality": 97,
+    "frames_pose_unusable": 0,
+    "capacity_omissions": 0,
+    "unknown_unseen_extent": true
+  },
+  "depth_source": "offline_timestamp_associated_depth",
+  "stereo_support": {
+    "status": "measured",
+    "source": "stereo_supported_reconstruction_vertices",
+    "points": 47893,
+    "by_state": {
+      "unknown": {
+        "voxels": 513,
+        "points_per_voxel_mean": 8.635477582846004,
+        "points_per_voxel_median": 0.0,
+        "voxel_share_with_stereo_support": 0.031189083820662766
+      },
+      "red": {
+        "voxels": 218,
+        "points_per_voxel_mean": 57.055045871559635,
+        "points_per_voxel_median": 0.0,
+        "voxel_share_with_stereo_support": 0.1926605504587156
+      },
+      "yellow": {
+        "voxels": 67,
+        "points_per_voxel_mean": 98.14925373134328,
+        "points_per_voxel_median": 0.0,
+        "voxel_share_with_stereo_support": 0.3283582089552239
+      },
+      "green": {
+        "voxels": 123,
+        "points_per_voxel_mean": 198.77235772357724,
+        "points_per_voxel_median": 21.0,
+        "voxel_share_with_stereo_support": 0.6260162601626016
+      }
+    }
+  }
+}

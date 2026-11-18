@@ -25,6 +25,9 @@ struct HandheldCaptureView: View {
                         VStack(alignment: .leading, spacing: 20) {
                             Text("Recording saved").font(.title2)
                             if let error = model.error { Text(error).foregroundStyle(.orange) }
+                            if model.usesSurfaceViewMap {
+                                SurfaceCoverageSummary(snapshot: model.surfaceCoverage)
+                            }
                             HandheldProjectActions(projectID: model.projectID)
                             Button("Keep for later", action: onFinish).buttonStyle(.borderedProminent)
                             Button("Record flip pass (turn the object over)") { model.recordFlipPass() }
@@ -66,6 +69,8 @@ struct HandheldCaptureView: View {
             }
             Section {
                 Text(HandheldCaptureModel.introCopy).font(.headline)
+                Text("Use daylight from a window or a bright room. Avoid direct sun and spotlights. Keep the flashlight off.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Text("For rigid, matte, textured objects, 5–30 cm across. Glossy, transparent, symmetric or deformable objects may not reconstruct reliably. Show an asymmetric feature, add removable texture, or use static Object Capture.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -78,17 +83,21 @@ struct HandheldCaptureView: View {
                 }
                 Text("If you flip or reposition a stationary object, stop and start a new pass. Passes are linked for organization; alignment is separate.")
                     .font(.footnote).foregroundStyle(.secondary)
-                if model.sensor == .avfLiDAR {
+            }
+            if model.sensor == .avfLiDAR {
+                DisclosureGroup("Advanced") {
                     Picker("Resolution", selection: $model.resolution) {
                         ForEach(CaptureResolution.allCases) { Text($0.title).tag($0) }
                     }
-                    Text("4032 × 3024 is an A/B trial: the same LiDAR depth, 2.1× the pixels across, about 4× the file size. Record each print both ways in a random order.")
-                        .font(.footnote).foregroundStyle(.secondary)
                     Picker("Exposure", selection: $model.exposurePolicy) {
                         ForEach(CaptureExposurePolicy.allCases) { Text($0.title).tag($0) }
                     }
-                    Text("Shorter exposure may reduce motion blur and increase noise. Experimental ceilings need device comparison.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Global tone mapping (test)", isOn: $model.globalToneMappingEnabled)
+                    if model.fullResolutionSuspension != nil {
+                        Text("Automatic resolution is using 1920 × 1440 after a full-resolution recording had delivery or heat issues.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Button("Retry full resolution automatically") { model.resetAutomaticResolution() }
+                    }
                 }
             }
             Section("Depth source") {
@@ -104,7 +113,17 @@ struct HandheldCaptureView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Live guidance") {
-                Toggle("Segmentation, depth preview and heuristic directions", isOn: $model.liveGuidanceEnabled)
+                if model.sensor == .avfLiDAR {
+                    Toggle("Experimental surface view map", isOn: $model.surfaceCoverageEnabled)
+                    Text("Shows view diversity on measured depth samples in both workflows. In-hand tracking requires EdgeTAM.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("Heuristic depth preview and directions", isOn: $model.liveGuidanceEnabled)
+                    .disabled(model.usesSurfaceViewMap)
+                if model.usesSurfaceViewMap {
+                    Text("Heuristic directions are available when the surface view map is off.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(model.modelStatus).font(.caption)
                 Button(model.installingModels ? "Installing…" : "Install EdgeTAM from paired PC") { model.installLiveModels() }
                     .disabled(model.installingModels)
@@ -117,7 +136,10 @@ struct HandheldCaptureView: View {
 
     private var capture: some View {
         VStack(spacing: 12) {
-            HandheldPreview(live: model.live, front: model.sensor == .frontTrueDepth, onSelect: { point, frame in model.select(point: point, frame: frame) })
+            HandheldPreview(live: model.live, front: model.sensor == .frontTrueDepth,
+                            coverage: model.usesSurfaceViewMap ? model.surfaceCoverage : nil,
+                            coverageNeedsExactFrame: model.workflow == .inHand,
+                            onSelect: { point, frame in model.select(point: point, frame: frame) })
                 .overlay {
                     if let number = model.countdown {
                         Text("\(number)").font(.system(size: 96, weight: .bold)).foregroundStyle(.white).shadow(radius: 8)
@@ -127,10 +149,14 @@ struct HandheldCaptureView: View {
             VStack(spacing: 10) {
                 Text(instruction).font(.headline).multilineTextAlignment(.center)
                 if model.state == .tapSeed {
-                    Text("Recording is running. Tap the object in the preview.").font(.caption).foregroundStyle(.secondary)
+                    Text("Recording is running.").font(.caption).foregroundStyle(.secondary)
                 }
-                Text(model.feedbackText).font(.footnote).multilineTextAlignment(.center)
-                if model.liveGuidanceEnabled { LiveGuidanceView(snapshot: model.guidance) }
+                Text(model.lightAdvice ?? model.feedbackText).font(.footnote).multilineTextAlignment(.center)
+                if model.usesLegacyLiveGuidance { LiveGuidanceView(snapshot: model.guidance) }
+                if model.usesSurfaceViewMap {
+                    SurfaceCoverageSummary(snapshot: model.surfaceCoverage)
+                    Text(model.surfaceCoverage.prompt).font(.caption)
+                }
                 TimelineView(.periodic(from: .now, by: 0.05)) { _ in
                     let now = HostClock.now()
                     if let feedback = model.live.feedback, let distance = feedback.freshDistance(at: now) {
@@ -145,8 +171,13 @@ struct HandheldCaptureView: View {
                     Text(String(format: "%.0f / 60 s", model.scanElapsed)).monospacedDigit()
                 }
                 Text(model.captureLabel).font(.caption2).foregroundStyle(.secondary)
-                Text(model.liveGuidanceEnabled ? "Live guidance is heuristic, not a reconstruction or completeness measurement." : "Feedback is approximate. It does not measure how many sides have been seen.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if model.usesSurfaceViewMap {
+                    Text("Experimental map of independent views on measured depth samples.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if model.usesLegacyLiveGuidance {
+                    Text("Approximate depth and viewing directions.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button("Stop and keep recording") { model.stop() }.buttonStyle(.borderedProminent)
                 if model.preparationRetry {
                     Text(model.error ?? "Camera preparation timed out.").foregroundStyle(.orange)
@@ -159,9 +190,9 @@ struct HandheldCaptureView: View {
     private var instruction: String {
         switch model.state {
         case .tapSeed: return HandheldCaptureModel.tapCopy
-        case .countdown: return model.countdown == nil ? "Hold still while the camera settles." : "Get ready"
+        case .countdown: return model.countdown == nil && model.lightAdvice == nil ? "Hold still while the camera settles." : "Get ready"
         case .upright: return HandheldCaptureModel.uprightCopy
-        case .scanning: return HandheldCaptureModel.scanCopy
+        case .scanning: return model.scanInstruction
         default: return ""
         }
     }
@@ -173,6 +204,8 @@ struct HandheldPreview: View {
     let live: LabLive
     var front = false
     var aspectFill = true
+    var coverage: SurfaceCoverageSnapshot?
+    var coverageNeedsExactFrame = false
     var onSelect: ((CGPoint, LabSeedFrame) -> Void)?
 
     var body: some View {
@@ -188,6 +221,12 @@ struct HandheldPreview: View {
                     .aspectRatio(rotated.width / rotated.height, contentMode: aspectFill ? .fill : .fit)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .overlay {
+                        if let coverage, let time = coverage.time, let frameTime = live.frameTime,
+                           coverageNeedsExactFrame ? abs(frameTime - time) <= 1e-6
+                               : frameTime >= time && frameTime - time < 0.12 {
+                            SurfaceCoverageTint(snapshot: coverage, rotation: rotation, mirrored: front, aspectFill: aspectFill)
+                                .allowsHitTesting(false)
+                        }
                         if let feedback = live.feedback, feedback.tracking, let roi = feedback.roi {
                             let box = HandheldCoordinates.previewBox(roi, view: geometry.size, native: native,
                                                                       rotation: rotation, mirrored: front, aspectFill: aspectFill)

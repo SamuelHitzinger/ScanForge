@@ -21,9 +21,11 @@ final class HandheldFeedback {
         /// The box keeps a margin to the image edges.
         var inFrame = true
         var blurry = false
-        /// The two capture warnings (CaptureWarnings): already held and debounced, ready to show.
+        /// Capture warnings after the policy's hold and display windows.
         var tooFast = false
         var tooClose = false
+        var tooCloseForFocus = false
+        var tooFarForFocus = false
         /// Median depth in the box (m).
         var distance: Double?
         var distanceState = "unavailable"
@@ -74,6 +76,7 @@ final class HandheldFeedback {
     private var grid: Grid?
     private var best: (value: Double, t: Double)?
     private var warnings = CaptureWarnings.Monitor()
+    private var lockedFocusRange: CaptureWarnings.FocusRange?
     private let calibratedRear: Bool
     private let fps: Double
     private var distanceAssociation = CalibratedDistance()
@@ -95,29 +98,44 @@ final class HandheldFeedback {
     private func clearDistanceAssociation(reason: String) {
         distanceAssociation.reset(); lastDistance = nil
         state.distance = nil; state.distanceAge = nil; state.distanceExpiresAt = nil; state.distanceState = "reset"
+        warnings.resetDistance()
+        state.tooClose = false; state.tooCloseForFocus = false; state.tooFarForFocus = false
         associationResetReason = reason
     }
 
+    /// Capture queue. The range belongs to a verified camera lock and survives phase changes.
+    func setLockedFocusRange(_ range: CaptureWarnings.FocusRange?) {
+        lockedFocusRange = range
+        warnings.resetDistance()
+        state.tooClose = false; state.tooCloseForFocus = false; state.tooFarForFocus = false
+    }
+
     /// Segment precisely the recorded image the user tapped, not a later capture frame.
-    func seed(at point: CGPoint, frame: LabSeedFrame, completion: @escaping (CGRect) -> Void) {
+    func seed(at point: CGPoint, frame: LabSeedFrame,
+              completion: @escaping (_ box: CGRect, _ roiSource: String, _ livePrompt: String?) -> Void) {
         queue.async { [self] in
-            liveGuidance?.seed(at: point, frame: frame)
             let generation = UUID()
             seedGeneration = generation
             request = nil
             clearDistanceAssociation(reason: "seed")
             let useSeedDepth = !calibratedRear
             seedQueue.async { [weak self] in
-                let box = Self.instanceBox(frame.pixelBuffer, at: point)
-                    ?? Self.fallbackBox(at: point, frame: frame, useDepth: useSeedDepth)
+                let instance = Self.instanceBox(frame.pixelBuffer, at: point)
+                let box = instance ?? Self.fallbackBox(at: point, frame: frame, useDepth: useSeedDepth)
                 self?.queue.async { [weak self] in
                     guard let self, self.seedGeneration == generation else { return }
+                    var livePrompt: String?
+                    if let guidance = self.liveGuidance,
+                       let prompt = CaptureSeedPrompt(tap: point, instanceROI: instance) {
+                        guidance.seed(prompt, frame: frame)
+                        livePrompt = prompt.provenance
+                    }
                     self.startTracker(box, time: frame.time, keepLost: false)
                     // Initialise the sequence on the immutable seed image before live frames.
                     if let request = self.request {
                         try? self.handler.perform([request], on: frame.pixelBuffer, orientation: .up)
                     }
-                    completion(box)
+                    completion(box, instance == nil ? "fallback" : "vision_instance", livePrompt)
                 }
             }
         }
@@ -130,6 +148,7 @@ final class HandheldFeedback {
             lostAt = nil
             request = nil
             grid = nil
+            lockedFocusRange = nil
             state = State()
             clearDistanceAssociation(reason: "tracker_reset")
         }
@@ -174,6 +193,8 @@ final class HandheldFeedback {
             state.blurry = false
             state.tooFast = false
             state.tooClose = false
+            state.tooCloseForFocus = false
+            state.tooFarForFocus = false
             warnings.reset()
             lastCentre = nil
             return
@@ -207,10 +228,23 @@ final class HandheldFeedback {
         if !state.tracking {
             result.state = "target_not_tracked"; result.median = nil; lastDistance = nil
         } else if let value = result.median, let time = result.depthTime { lastDistance = (value, time) }
-        // "Too close": the median of the fresh readings of the last 0.5 s (CaptureWarnings).
-        state.tooClose = state.tracking && warnings.distance(result.median, minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, at: now)
-        if state.tracking { frame.info["warning_too_close"] = state.tooClose }
-        else if !["no_depth", "depth_flagged_drop", "no_roi_within_tolerance", "roi_not_yet_available"].contains(result.state) { lastDistance = nil }
+        if state.tracking {
+            let warning = warnings.warningForDistance(result.median,
+                minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, focusRange: lockedFocusRange, at: now)
+            state.tooCloseForFocus = warning == .nearerThanFocus
+            state.tooFarForFocus = warning == .fartherThanFocus
+            state.tooClose = warning == .nearLensLimit || state.tooCloseForFocus
+            frame.info["warning_too_close"] = state.tooClose
+            frame.info["warning_too_close_for_focus"] = state.tooCloseForFocus
+            frame.info["warning_too_far_for_focus"] = state.tooFarForFocus
+        } else if !["no_depth", "depth_flagged_drop", "no_roi_within_tolerance", "roi_not_yet_available"].contains(result.state) {
+            lastDistance = nil
+        }
+        if let lockedFocusRange {
+            frame.info["focus_distance_m"] = lockedFocusRange.focusMetres
+            frame.info["focus_sharp_range_m"] = [lockedFocusRange.near as Any,
+                lockedFocusRange.far.map { $0 as Any } ?? NSNull()]
+        }
         state.distance = nil; state.distanceAge = nil; state.distanceExpiresAt = nil; state.distanceState = result.state
         if let lastDistance, now >= lastDistance.time, now - lastDistance.time <= CalibratedDistance.displaySeconds {
             state.distance = lastDistance.value; state.distanceAge = now - lastDistance.time

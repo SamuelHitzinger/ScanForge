@@ -2,6 +2,6 @@
 import PackageDescription
 
 let package = Package(name: "ScanForgeCapturePolicies", products: [], targets: [
-    .target(name: "CapturePolicies", path: "ScanForge/Lab", sources: ["CapturePolicy.swift", "CalibratedDistance.swift"]),
+    .target(name: "CapturePolicies", path: "ScanForge/Lab", sources: ["CapturePolicy.swift", "CaptureSeedPrompt.swift", "CoverageFrameJoin.swift", "CaptureRecoveryMetadata.swift", "CalibratedDistance.swift", "SurfaceCoveragePolicy.swift", "VisualFeatureTracking.swift", "RGBDWindowOptimizer.swift", "MetricRigidAlignment.swift", "ObjectPlaneTracking.swift", "ObjectVisualTracker.swift", "StationaryVisualTracker.swift", "StationaryImageDepth.swift"]),
     .testTarget(name: "CapturePolicyTests", dependencies: ["CapturePolicies"], path: "Tests/CapturePolicyTests")
 ])

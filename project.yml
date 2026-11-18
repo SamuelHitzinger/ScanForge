@@ -37,7 +37,18 @@ targets:
     platform: iOS
     sources:
       - path: ScanForge/Lab/CapturePolicy.swift
+      - path: ScanForge/Lab/CaptureSeedPrompt.swift
+      - path: ScanForge/Lab/CoverageFrameJoin.swift
+      - path: ScanForge/Lab/CaptureRecoveryMetadata.swift
       - path: ScanForge/Lab/CalibratedDistance.swift
+      - path: ScanForge/Lab/SurfaceCoveragePolicy.swift
+      - path: ScanForge/Lab/VisualFeatureTracking.swift
+      - path: ScanForge/Lab/RGBDWindowOptimizer.swift
+      - path: ScanForge/Lab/MetricRigidAlignment.swift
+      - path: ScanForge/Lab/ObjectPlaneTracking.swift
+      - path: ScanForge/Lab/ObjectVisualTracker.swift
+      - path: ScanForge/Lab/StationaryVisualTracker.swift
+      - path: ScanForge/Lab/StationaryImageDepth.swift
       - path: Tests/CapturePolicyTests
     settings:
       base:
