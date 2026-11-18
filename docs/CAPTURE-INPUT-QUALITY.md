@@ -115,7 +115,34 @@ every second frame only.
 
 ### Device test protocol (to run on the phone)
 
-Pending; see the final report of 2026-11-18 and PRINT-BENCHMARK.md "Scan (2026-11-18 protocol)".
+Nothing here has run on the phone yet (2026-11-18). The app build is GitHub run 44295753262 (`dist/ScanForge.ipa`,
+installed with Sideloadly). Every number is read on the PC from the uploaded recording with
+`server/scripts/check_capture.py <job id> ...`, not judged from the screen. The script exits non-zero and lists
+problems for: delivered size ≠ format, RGB outside 29–30.5 fps, more than 0.5 % RGB frames dropped, depth on fewer
+than 85 % of frames or a depth gap above 15 frames, thermal state or camera pressure "serious" or worse, an
+incomplete video segment, and missing per-frame warning fields.
+
+1. **Format, cool phone.** Leave the phone idle and unplugged for 10 min. Rear LiDAR, In hand, Resolution
+   "4032 × 3024 (A/B trial)". Record any textured object for 60 s, moving normally. Send it to the PC.
+2. **Format, warm phone.** Immediately record two more 60 s takes at 4032, then one at "1920 × 1440 (default)".
+   Send all three. Pass if each 4032 take shows delivered 4032×3024, about 30 fps, no drops and depth on most
+   frames, and the warm takes stay at "fair" or better. Report file size per minute (expected about 4× the 1920
+   take, which is about 275 MB/min).
+3. **Moving too fast.** One 1920 take of 40 s: 10 s slow, 10 s fast swings, 10 s slow, 10 s fast shaking. The
+   banner "Moving too fast. Slow down." should appear during the fast parts only and stay at least half a second.
+   The check script reports how often and how long it was shown.
+4. **Too close.** One 1920 take: start at about 30 cm, move in to about 12 cm for 5 s, back out. "Too close. Move
+   back to at least 21 cm." should appear only near the object (the script prints the limit the phone used:
+   minimum focus 200 mm + 10 mm).
+5. **Flip pass and retake.** In a project, record pass 1. On the done screen tap "Record flip pass (turn the
+   object over)", turn the object over and record pass 2. Then "Retake this pass" once and record again. Send all
+   three. On the PC, `GET /api/groups/<capture group id>` must list three passes: first (1), flip (2) and a retake
+   that replaces pass 2, with pass 2 marked as replaced. The project screen on the phone must list the earlier
+   passes.
+6. **Server path at 4032.** Process one 4032 take normally. Check `report.json` → `resolution`
+   (`image_width` 4032, `full_resolution` false: the 1920 feature and stereo budgets, the default). Full size is
+   a separate PC run (`evaluate_job.py --set full_resolution=true`) while watching memory: the synthetic run
+   needed 49.8 GB RAM and 15.7 GB GPU memory for 100 views (RECONSTRUCTION.md, 2026-11-18).
 
 ## 2026-11-08 build14 follow-up
 

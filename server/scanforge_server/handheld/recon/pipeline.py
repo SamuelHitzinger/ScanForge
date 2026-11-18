@@ -184,7 +184,9 @@ class ReconConfig:
     # 1920 px images COLMAP's default of 1600 px stays) and stereo crops may be as many times larger than
     # mvs.max_side as the image is wider than 1920 px. Off: the same pixel budgets as a 1920 px recording.
     # Only explicit settings are left alone (a max_image_side already set, an mvs.max_side other than its default).
-    full_resolution: bool = True
+    # Off by default (2026-11-18): on the synthetic duck (100 views) full size took 78 min and 49.8 GB RAM of 61.5
+    # against 29 min and 27 GB with the 1920 budgets, which kept most of the gain (RECONSTRUCTION.md).
+    full_resolution: bool = False
 
 
 STANDARD_WIDTH = 1920

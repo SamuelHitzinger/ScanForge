@@ -1616,7 +1616,8 @@ features; that stays the default for 1920 recordings (changing it would change e
   working size as before (`adapter.working_side`, `build_camera`). Segmentation still runs on
   `hh_track_side` (1024) frames. The decoded-storage limit grows with the working pixels (× 4.4).
   The new setting enters the ingest fingerprint only for such recordings.
-- Reconstruction: `ReconConfig.full_resolution` (on): images wider than 1920 px get features at
+- Reconstruction: `ReconConfig.full_resolution` (off by default since the synthetic result below; turn it on
+  per run with `evaluate_job.py --set full_resolution=true`): images wider than 1920 px get features at
   their own width (`SfmConfig.max_image_side`, left out of the solve's fingerprint while unset) and
   stereo crops up to `1100 × width / 1920` px (2310 at 4032). Off, a 4032 recording is processed with
   the 1920 budgets on its full-size images. `report.resolution` records image width, feature size,
@@ -1629,8 +1630,38 @@ features; that stays the default for 1920 recordings (changing it would change e
 
 Tests: `test_full_resolution.py` (working size, intrinsics against a reduced copy, storage limit,
 ingest fingerprint unchanged for 1920 jobs and read-only, explicit feature size, the policy).
-Synthetic end to end (the same scene rendered at 1920 × 1440 and 4032 × 3024, full pipeline, scored
-against truth, with time, memory and disk): *pending*.
+Synthetic end to end, measured 2026-11-18 (`data/experiments/preprint-20261118/synth4k.py`, frozen code;
+`results.json`, `recon/<arm>/evaluation.json`). The printed-duck fixture (preset `b_smoke`, 120 frames, 100
+used) was rendered at both sizes, packed as a phone recording (LiDAR noise model), ingested, segmented and
+reconstructed against truth. The `r4032 budget` arm is the same 4032 job with `full_resolution=false`.
+
+| | r1920 | r4032 full | r4032 budget |
+|---|---|---|---|
+| reconstruction time | 1309 s | 4662 s | 1729 s |
+| of which pose solve / stereo (from file times) | ~1 / ~15 min | ~41 / ~31 min | ~2 / ~22 min |
+| peak RAM (process tree) | 26.8 GB | **49.8 GB** of 61.5 | 27.1 GB |
+| peak GPU memory | 11.5 GB | 15.7 GB of 16 | 11.1 GB |
+| output on disk | 1.5 GB | 6.1 GB | 3.4 GB |
+| recording / job after ingest | 43 MB / 0.40 GB | 148 MB / 0.75 GB | (same job) |
+| ingest + segmentation | 155 s | 205 s | — |
+| pose ADD median / p90 | 0.52 / — mm | 0.40 / 0.81 mm | 0.47 / 0.96 mm |
+| scale error | +0.90 % | +0.68 % | +0.80 % |
+| accuracy median / p90 | 1.16 / 18.22 mm | 0.79 / 4.90 mm | 0.82 / 10.00 mm |
+| completeness median / p90 | 1.68 / 12.87 mm | 1.47 / 8.88 mm | 1.53 / 9.52 mm |
+| F@1 mm / F@2 mm | 0.373 / 0.609 | 0.474 / 0.671 | 0.462 / 0.636 |
+| stereo check: points, median gap | 1307, 0.38 mm | 3282, 0.18 mm | 1682, 0.31 mm |
+
+All arms registered 100 of 100 views and passed the stereo check. Measured: the 4032 path runs end to end;
+most of the median gain is already there with the 1920 budgets (F@1 0.462 against 0.474); processing at
+full size mainly halves the p90 error (10.0 → 4.9 mm), at 2.7 × the time and 1.8 × the RAM of the budget arm.
+Inferred, not measured: (1) one render per size and the mapper is not repeatable; this r1920 is below the suite's
+`fixture_b_smoke` of the same preset (F@1 0.47), so differences of ~0.1 in F@1 are within what one fresh render
+can move. (2) Renders have no motion blur, rolling shutter or real sensor noise, so the real gain is likely
+smaller. (3) The RAM peak is the risk for real scans: 100 views took 49.8 GB; a 260-view scan at full
+resolution may exceed the PC's 61.5 GB. Which stage peaks was not recorded (the sampler kept only the
+maximum); the pose solve is the stage that grew most in time (≈ 40 ×). Decision (user, 2026-11-18):
+`full_resolution` is off by default; a 4032 recording is processed with the 1920 budgets on its full-size
+images, and full size is turned on per run once a real scan shows the memory fits.
 
 ### Passes of one object
 

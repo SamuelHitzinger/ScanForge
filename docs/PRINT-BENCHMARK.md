@@ -129,7 +129,10 @@ measured values used instead of the nominal ones.
 ### Scan protocol (2026-11-18)
 
 The capture app of 2026-11-18 (CAPTURE-INPUT-QUALITY.md, "2026-11-18") is frozen for the series: same build,
-same settings, for every print. Its device checks (protocol in the 2026-11-18 report) must pass first.
+same settings, for every print. Its device checks (CAPTURE-INPUT-QUALITY.md, "Device test protocol";
+`server/scripts/check_capture.py`) must pass first. 4032 recordings are processed with the 1920 budgets by
+default; full size (`--set full_resolution=true`) needed 49.8 GB RAM for 100 synthetic views (RECONSTRUCTION.md,
+"Full-resolution recordings"), so try it on one real scan while watching memory before using it for the series.
 
 1. **Before scanning, measure each print** with calipers and fill `measured_mm` in `inspection_sheet.csv` (a
    copy per print, named after it). Measure each value three times and write the median. For `ball_bar` also note

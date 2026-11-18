@@ -92,7 +92,12 @@ def test_feature_size_is_explicit_and_old_stamps_still_match(tmp_path):
 
 
 def test_resolution_policy():
-    config = pipeline.ReconConfig()
+    # Off by default: a 4032 recording keeps the 1920 budgets unless full_resolution is turned on.
+    default = pipeline.ReconConfig()
+    assert not default.full_resolution
+    same, record = pipeline.resolution_policy(default, 4032)
+    assert same is default and not record["full_resolution"]
+    config = replace(default, full_resolution=True)
     same, record = pipeline.resolution_policy(config, 1920)
     assert same is config and not record["full_resolution"]
     full, record = pipeline.resolution_policy(config, 4032)
