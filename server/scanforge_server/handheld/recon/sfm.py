@@ -52,6 +52,20 @@ class SfmConfig:
     pairs: str = "exhaustive"
     overlap: int = 10
     recover_fraction: float = 0.9
+    # Longest image side the feature network sees. None leaves COLMAP's own default, which reduces every image to
+    # 1600 px for ALIKED (measured 2026-11-18 with COLMAP 4.2.1: a 1920 px frame gives the same 789 features with
+    # the default and with 1600, 997 at 1920; a 4032 px frame 802 with the default, 2262 at 4032). Every solve
+    # before 2026-11-18 ran with None. Full-resolution recordings set it to their width (pipeline.full_resolution).
+    max_image_side: int | None = None
+
+
+def config_identity(config: SfmConfig) -> dict:
+    """The settings as fingerprints read them: a setting added later is left out while it has its old meaning
+    (None), so every earlier solve keeps matching its stamp."""
+    settings = asdict(config)
+    if settings.get("max_image_side") is None:
+        settings.pop("max_image_side", None)
+    return settings
 
 
 @dataclass
@@ -251,7 +265,8 @@ def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[s
           "--ImageReader.mask_path", str(work / "masks"), "--ImageReader.camera_model", "PINHOLE",
           "--ImageReader.single_camera", "1", "--ImageReader.camera_params", params,
           "--FeatureExtraction.type", config.feature, "--AlikedExtraction.max_num_features", str(config.max_features),
-          "--AlikedExtraction.min_score", str(config.min_score), "--default_random_seed", seed]),
+          "--AlikedExtraction.min_score", str(config.min_score), "--default_random_seed", seed,
+          *(["--FeatureExtraction.max_image_size", str(config.max_image_side)] if config.max_image_side else [])]),
         (0.2, "Matching views", _matcher(database, config)),
         (0.7, "Solving camera poses",
          ["mapper", "--database_path", database, "--image_path", str(work / "images"),
@@ -272,7 +287,7 @@ def _fingerprint(work: Path, kept, size, K, segment, config: SfmConfig, revision
     """Identity of one pose problem: dataset, frames, intrinsics, settings and the masks actually
     and images actually written (masks differ when labels are overridden), the tool, and the exact
     commands it is given (a changed option must not reuse an old solve)."""
-    digest = hashlib.sha256(repr((revision, segment, asdict(config), list(kept), tuple(size),
+    digest = hashlib.sha256(repr((revision, segment, config_identity(config), list(kept), tuple(size),
                                   np.asarray(K, float).round(9).tolist())).encode())
     digest.update(repr((tool_identity(), command_identity(work, commands))).encode())
     if any("--SequentialMatching.vocab_tree_path" in args for _, _, args in commands):
@@ -360,6 +375,24 @@ def explain_refusal(summary: dict | None) -> str:
     return ""
 
 
+def _again_fingerprint(work: Path, source: Path, keep, remove, names: dict, config: SfmConfig, commands) -> str:
+    """Identity of a second pass: the first pass's own stamp (dataset, frames, masks, images, settings and tool, i.e.
+    everything its database was built from), the bytes of the model it continues, which views stay and which are
+    taken out, the settings and the exact commands. Not the database file: COLMAP's mapper writes to it on every
+    run (its modification time moves), so its bytes are no identity of the matches in it."""
+    digest = hashlib.sha256()
+    first_stamp = work / "inputs.sha256"
+    digest.update(repr(("second-pass-v1", first_stamp.read_text() if first_stamp.is_file() else None)).encode())
+    for path in sorted(source.iterdir()):
+        if path.is_file():
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+    digest.update(repr((sorted(int(i) for i in keep), sorted(int(i) for i in remove),
+                        sorted((int(k), v) for k, v in names.items()), config_identity(config))).encode())
+    digest.update(repr((tool_identity(), [[a.replace(str(work), "<work>") for a in args] for args in commands])).encode())
+    return digest.hexdigest()
+
+
 def continue_solve(work: Path, first: SfmResult, keep, *, config: SfmConfig | None = None, cancel=None,
                    progress=None) -> SfmResult | None:
     """A second pass of the pose solve in ``work``: the model of the views in ``keep`` (those the
@@ -390,24 +423,45 @@ def continue_solve(work: Path, first: SfmResult, keep, *, config: SfmConfig | No
         return None
     names = {int(p.stem.split("_")[1]): p.name for p in images.iterdir()}
     again = work / "again"
+    colmap, env, log = str(colmap_executable()), tool_env(), work / "colmap.log"
+    commands = [
+        ["image_deleter", "--input_path", str(source), "--output_path", str(again / "kept"),
+         "--image_names_path", str(again / "remove.txt")],
+        ["mapper", "--database_path", str(database), "--image_path", str(images),
+         "--input_path", str(again / "kept"), "--output_path", str(again / "model"),
+         "--Mapper.ba_refine_focal_length", "0", "--Mapper.ba_refine_principal_point", "0",
+         "--Mapper.ba_refine_extra_params", "0", "--Mapper.min_num_matches", str(config.min_num_matches),
+         "--Mapper.fix_existing_frames", "1", "--default_random_seed", str(config.seed)],
+        ["model_converter", "--input_path", str(again / "model"), "--output_path", str(again / "text"),
+         "--output_type", "TXT"]]
+    # COLMAP's mapper is not repeatable (multi-threaded bundle adjustment): solved again, the same views come out a
+    # little elsewhere, and every later step that hashes the poses (stereo: ~30 min on the hand-turned duck scan2) is
+    # computed again and the model moves by tenths of a mm. So the second pass is kept with the identity of
+    # everything it read and reused while that is unchanged (2026-11-18): an unchanged rerun gives the same model.
+    fingerprint = _again_fingerprint(work, source, keep, remove, names, config, commands)
+    stamp = again / "inputs.json"
+    try:
+        stored = json.loads(stamp.read_text(encoding="utf-8")) if stamp.is_file() else None
+    except (OSError, ValueError):
+        stored = None
+    if isinstance(stored, dict) and stored.get("fingerprint") == fingerprint:
+        if stored.get("continuation") is False:
+            return None
+        if (again / "sfm.npz").is_file():
+            if progress:
+                progress(1.0, "Views registered again (reused)")
+            return SfmResult.load(again / "sfm.npz")
     shutil.rmtree(again, ignore_errors=True)
     for folder in ("kept", "model", "text"):
         (again / folder).mkdir(parents=True)
     (again / "remove.txt").write_text("\n".join(names[i] for i in remove) + "\n", encoding="utf-8")
-    colmap, env, log = str(colmap_executable()), tool_env(), work / "colmap.log"
     if progress:
         progress(0.2, "Registering the views that did not fit again")
-    run([colmap, "image_deleter", "--input_path", str(source), "--output_path", str(again / "kept"),
-         "--image_names_path", str(again / "remove.txt")], log, env=env, cancel=cancel)
-    run([colmap, "mapper", "--database_path", str(database), "--image_path", str(images),
-         "--input_path", str(again / "kept"), "--output_path", str(again / "model"),
-         "--Mapper.ba_refine_focal_length", "0", "--Mapper.ba_refine_principal_point", "0",
-         "--Mapper.ba_refine_extra_params", "0", "--Mapper.min_num_matches", str(config.min_num_matches),
-         "--Mapper.fix_existing_frames", "1", "--default_random_seed", str(config.seed)], log, env=env, cancel=cancel)
-    run([colmap, "model_converter", "--input_path", str(again / "model"), "--output_path", str(again / "text"),
-         "--output_type", "TXT"], log, env=env, cancel=cancel)
+    for args in commands:
+        run([colmap, *args], log, env=env, cancel=cancel)
     result = _read(again / "text", first.K, first.size)
     if not set(keep) <= set(result.poses):                 # not a continuation of the trusted model: nothing to offer
+        stamp.write_text(json.dumps({"fingerprint": fingerprint, "continuation": False}), encoding="utf-8")
         return None
     back = sorted(set(remove) & set(result.poses))
     result.stats = {**first.stats, "frames_registered": len(result.poses),
@@ -418,6 +472,7 @@ def continue_solve(work: Path, first: SfmResult, keep, *, config: SfmConfig | No
                     "second_pass": {"kept": len(set(keep) & set(result.poses)), "removed": len(remove),
                                     "registered_again": len(back), "first_pass_models": listed}}
     result.save(again / "sfm.npz")                         # beside the first pass's sfm.npz, which stays what it was
+    stamp.write_text(json.dumps({"fingerprint": fingerprint, "continuation": True}), encoding="utf-8")
     if progress:
         progress(1.0, "Views registered again")
     return result

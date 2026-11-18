@@ -40,9 +40,28 @@ SETTINGS = (
 )
 
 
+def _native_side(ctx):
+    """The recording's longer native RGB side, from its manifest; None when it cannot be read yet."""
+    job = Path(ctx.job_dir)
+    named = (getattr(ctx, "job", None) or {}).get("recording", {}).get("root")
+    try:                                        # read only: never extracts an upload (unlike _locate)
+        root = find_root(job / named) if named and (job / named).exists() else find_root(job / "bundle")
+        fmt = json.loads((root / "manifest.json").read_text(encoding="utf-8")).get("rgb_format") or {}
+        return max(int(fmt["width"]), int(fmt["height"]))
+    except (BundleError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def _config(ctx):
     config = {k: getattr(settings, k) for k in SETTINGS}
     config.update(hh_route="v2", ingest_contract_version=INGEST_CONTRACT)
+    # Only a recording above hh_max_side reads hh_full_res_max_side (adapter.working_side); every other job keeps
+    # the fingerprint it had before the setting existed.
+    # Read with getattr on purpose: provenance fingerprints the values of every literal ``settings.<name>`` read in
+    # the stage's code, which would tie every job to this setting again (Sol's review, 2026-11-18).
+    native = _native_side(ctx)
+    if native is not None and native > settings.hh_max_side:
+        config["hh_full_res_max_side"] = getattr(settings, "hh_full_res_max_side")
     return config
 
 
@@ -124,6 +143,14 @@ def _depth(path, data):
         os.replace(tmp, path)
     finally:
         Path(tmp).unlink(missing_ok=True)
+
+
+def decoded_limit(sp, cfg=settings):
+    """hh_max_decoded_bytes, which was set for 1920x1440 working images, grown with the working images' pixels for a
+    full-resolution recording (4032x3024: 4.4 times). The estimate bounds uncompressed bytes; the JPEGs written are a
+    fraction of it."""
+    W, H = sp["working"]
+    return int(cfg.hh_max_decoded_bytes * max(1.0, (W * H) / (1920 * 1440)))
 
 
 def estimate_storage(bundle, cam, sp, cfg=settings):
@@ -281,9 +308,10 @@ def st_ingest(ctx):
         bundle = Bundle.load(root)
         cam, sp = a.build_camera(bundle)
         estimated = estimate_storage(bundle, cam, sp)
-        if estimated > settings.hh_max_decoded_bytes:
+        limit = decoded_limit(sp)
+        if estimated > limit:
             raise ToolError(
-                f"Handheld decoded-storage limit exceeded: estimated {estimated:,} bytes, limit {settings.hh_max_decoded_bytes:,}. Reduce frame size/budgets or increase hh_max_decoded_bytes."
+                f"Handheld decoded-storage limit exceeded: estimated {estimated:,} bytes, limit {limit:,}. Reduce frame size/budgets or increase hh_max_decoded_bytes."
             )
         verification = bundle.verify()
         errors = bundle.validate_for_handheld(verification)

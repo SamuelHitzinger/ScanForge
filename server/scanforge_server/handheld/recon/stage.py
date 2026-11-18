@@ -171,6 +171,11 @@ def summary(report: dict) -> dict:
         "scale": {"metres_per_unit": get("scale", "metres_per_unit"),
                   "relative_mad": get("scale", "relative_mad")},
         "stereo_fill": get("stereo", "fill_median"),
+        # "used" (shapes the model), "not_checked" (used without the check against the pose solve's points),
+        # "refused" (measured off and not used), "unused" (no depth, or the outline guard refused it).
+        "stereo_status": ("not_checked" if get("stereo", "not_checked") else "used" if get("stereo", "used")
+                          else "refused" if get("stereo", "refused") else "unused"),
+        "stereo_check": get("stereo", "check"),
         "support": get("surface", "support_vertex_fraction"),
         "unobserved_fraction": get("surface", "unobserved_area_fraction"),
     }

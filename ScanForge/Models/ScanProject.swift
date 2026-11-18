@@ -36,8 +36,11 @@ struct ScanProject: Codable, Identifiable, Hashable {
     /// Axis-aligned extent of the model in metres (x, y, z; y is up). Approximate.
     var dimensions: [Float]?
     var errorMessage: String?
-    /// Handheld mode: the recording and its upload / PC job.
+    /// Handheld mode: the recording and its upload / PC job (the latest pass).
     var handheld: HandheldInfo?
+    /// Earlier passes of the same object, oldest first (2026-11-18): a flip pass keeps the pass before it here, with
+    /// its own recording, upload and PC job. Every pass is processed on its own on the PC.
+    var earlierPasses: [HandheldInfo] = []
     /// Temporary reference collection: original static Object Capture, reconstructed on PC.
     var reference: ReferenceInfo?
 
@@ -56,7 +59,25 @@ struct ScanProject: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, createdAt, status, captureMode, prompt, lowTexture, captureForPC, imageCount, hasOBJ
-        case dimensions, errorMessage, handheld, reference
+        case dimensions, errorMessage, handheld, reference, earlierPasses
+    }
+
+    /// Every pass with a recording slot, oldest first: the earlier passes, then the latest.
+    var allPasses: [HandheldInfo] { earlierPasses + (handheld.map { [$0] } ?? []) }
+
+    /// The pass recorded in `folder` (nil: the latest).
+    func pass(_ folder: String?) -> HandheldInfo? {
+        guard let folder else { return handheld }
+        return allPasses.first { $0.bundleFolder == folder }
+    }
+
+    /// Replaces the pass with the same recording folder; false if there is none.
+    @discardableResult
+    mutating func setPass(_ info: HandheldInfo) -> Bool {
+        if handheld?.bundleFolder == info.bundleFolder { handheld = info; return true }
+        guard let index = earlierPasses.firstIndex(where: { $0.bundleFolder == info.bundleFolder }) else { return false }
+        earlierPasses[index] = info
+        return true
     }
 
     /// Backward compatible: project.json files written before handheld scans existed (no
@@ -77,6 +98,7 @@ struct ScanProject: Codable, Identifiable, Hashable {
         errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
         handheld = try? c.decodeIfPresent(HandheldInfo.self, forKey: .handheld)
         reference = try c.decodeIfPresent(ReferenceInfo.self, forKey: .reference)
+        earlierPasses = (try? c.decodeIfPresent([HandheldInfo].self, forKey: .earlierPasses)) ?? []
     }
 }
 
@@ -129,6 +151,20 @@ struct HandheldInfo: Codable, Hashable {
     var sentAt: Date?
     /// Explicit new processing jobs retain every previous PC identity and result link.
     var previousPCJobs: [PreviousPCJob] = []
+    /// The recording's pass identity as written to its manifest (2026-11-18; nil for older recordings).
+    var passID: String?
+    var passIndex: Int?
+    var passRole: String?
+    /// Colour resolution it was recorded at, e.g. "1920x1440".
+    var resolution: String?
+
+    /// "Pass 2 · flip · 4032x3024", for lists and PC job names.
+    var passTitle: String {
+        var parts = ["Pass \(passIndex ?? 1)"]
+        if let passRole, passRole != "first" { parts.append(passRole == "flip" ? "flip (turned over)" : passRole) }
+        if let resolution { parts.append(resolution.replacingOccurrences(of: "x", with: "×")) }
+        return parts.joined(separator: " · ")
+    }
 
     mutating func prepareNewPCJob() {
         if pcJobID != nil || resultURL != nil || upload?.jobID != nil {
@@ -149,6 +185,7 @@ struct HandheldInfo: Codable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case bundleFolder, bundleState, stopReason, durationS, frames, sizeBytes, sensor, upload, pcJobID, resultURL, sentAt, previousPCJobs
+        case passID, passIndex, passRole, resolution
     }
 
     init(from decoder: Decoder) throws {
@@ -165,6 +202,10 @@ struct HandheldInfo: Codable, Hashable {
         resultURL = try? c.decodeIfPresent(URL.self, forKey: .resultURL)
         sentAt = try? c.decodeIfPresent(Date.self, forKey: .sentAt)
         previousPCJobs = try c.decodeIfPresent([PreviousPCJob].self, forKey: .previousPCJobs) ?? []
+        passID = try? c.decodeIfPresent(String.self, forKey: .passID)
+        passIndex = try? c.decodeIfPresent(Int.self, forKey: .passIndex)
+        passRole = try? c.decodeIfPresent(String.self, forKey: .passRole)
+        resolution = try? c.decodeIfPresent(String.self, forKey: .resolution)
     }
 
     var isPartial: Bool { bundleState == .interrupted }

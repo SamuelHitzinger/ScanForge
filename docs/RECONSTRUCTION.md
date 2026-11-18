@@ -1530,6 +1530,116 @@ Tests: `test_recon_core.py::test_one_stereo_rule_whatever_the_pose_route`, `::te
 a hand-turned analytic capture through the whole pipeline: true depth is used on both routes; depth 2 mm too deep in
 every view is refused on both, with the poses not objected to; without a limit the same depth is used.
 
+## Before the printed benchmark: caches, unchecked stereo, full resolution, passes (2026-11-18)
+
+Four PC-side changes made before the prints are scanned (EXISTING-PRODUCTS.md R2, R7, R11; the
+capture side is in CAPTURE-INPUT-QUALITY.md, "2026-11-18"). Processing of existing 1920 × 1440
+recordings is unchanged: same code path, same cache identities; only report fields were added.
+Results: `data/experiments/preprint-20261118/`.
+
+**Regression suite** (measured 2026-11-18, frozen code, `regression-preprint.md`): 9 of 9 pass with every
+metric equal to its baseline and no bound moved; all seven model meshes are bit-identical to unify-stereo's final
+runs of 2026-11-17 (same `model.ply` SHA-256). Every stereo case reports `check.state` "passed" (the two standing
+ducks "refused", as before) and none is `not_checked`; no case is above 1920 px, so `full_resolution` never applied.
+
+### The second pass is reused, so a rerun gives the same model
+
+`sfm.continue_solve` (the second pass that registers dropped views again, "Views attached wrongly")
+ran COLMAP's mapper on every run. The mapper is not repeatable, so every rerun of a hand-turned scan
+with dropped views moved its poses, recomputed its stereo (about 30 min on scan2) and moved the
+model by tenths of a mm (found in "One stereo rule", above). Now the second pass is kept in
+`sfm/again/` with `inputs.json`, the identity of everything it reads:
+
+- the first pass's own stamp `sfm/inputs.sha256` (dataset, frames, masks, images, settings,
+  COLMAP: everything its database was built from);
+- the bytes of the first-pass model it continues;
+- which views stay and which are taken out, the frame-to-image names;
+- the SfM settings and the exact commands; the COLMAP executable's identity.
+
+Not the database file: COLMAP's mapper writes to it on every run (its time stamp moved on scan2), so
+its bytes are no identity of the matches in it. An answer that is no continuation of the trusted
+model is remembered too. The consensus still judges the reused result each run, so adoption follows
+the current settings. The shape prior's generator (a GPU diffusion run with a seed) is kept the same
+way (`prior/generate.inputs.sha256`: condition photo, conditioning points, generator script,
+settings, and, after Sol's review, the model code's commit and files and the weights' size and
+date), because seeded GPU generation need not repeat bit for bit.
+
+Tests: `test_recon_second_pass_cache.py` (a COLMAP stand-in that answers differently on every call:
+an unchanged rerun runs nothing and returns identical poses, points and files; a changed trusted
+set, first pass, model, setting or image set each solves again; a refused continuation is
+remembered).
+
+Real check (measured 2026-11-18; scan2, the duck turned in the hand, job 20261112-221207-2a4ad0, run
+twice into one folder from a frozen copy of the code, `queue.py` steps `scan2_run1/2`,
+`cache_check.json`). Both runs start from unify-stereo's first pose solve.
+
+| | run 1 | run 2 (unchanged rerun) |
+|---|---:|---:|
+| second pass | computed: 48 dropped views registered again, 250 → 262 trusted, adopted | reused, same record |
+| stereo | 1,682 s (new poses, recomputed) | 32 s (reused) |
+| shape prior | 283 s | 85 s (generation reused) |
+| whole run | 2,095 s | 239 s |
+| model.glb / .ply / .stl, model_support.glb, surface_object.ply, registration.npz, support.npz | | **bit-identical** (same SHA-256) |
+
+Run 1's model is not identical to unify-stereo's final run of the same scan (its second pass was
+computed again once more, for the last time): 120 stereo views instead of 119, extent 78.97 × 77.59 ×
+105.00 mm against 78.74 × 77.76 × 105.03, the same size of difference as described in "One stereo
+rule". From now on a rerun of this folder repeats run 1 exactly.
+
+### "Stereo not checked" (R11)
+
+With fewer than `stereo_min_agreement_points` (200) distinct pose-solve points carrying a stereo
+depth, the stereo rule ("One stereo rule") measures nothing and uses the depth anyway; with
+`stereo_max_point_gap_mm=None` it is not measured either. Such depth only meets the outline guard.
+Now `report.stereo.check` says `{checked, state: passed | refused | too_few_points | gate_off,
+points, min_points, abs_median_mm, limit_mm, reason}`, `report.stereo.not_checked` is true when
+depth shaped the model unchecked, a warning starting "Stereo not checked:" is added, and the job's
+model summary carries `stereo_status` (`used`, `not_checked`, `refused`, `unused`) and the check.
+The web page (which the app opens for a PC result) shows "Stereo not checked" in warning colour,
+or the measured agreement when it was checked. No model changes. Tests:
+`test_recon_core.py::test_stereo_check_states` (199/200 boundary, missing count, gate off) and
+`::test_stereo_not_checked_is_reported` (whole pipeline: the same true depth unchecked with a huge
+point minimum, checked and passed with the default; no stereo, no flag),
+`test_capture_passes.py::test_web_page_names_the_passes` (the web note).
+
+### Full-resolution recordings (R2)
+
+A 4032 × 3024 recording used to be reduced to 1920 × 1440 at ingest (`hh_max_side`), silently.
+Found on the way: COLMAP 4.2.1's ALIKED extractor reduces every image to 1600 px unless told
+otherwise (`FeatureExtraction.max_image_size=-1`). Measured 2026-11-18 on one frame: a 1920 px
+frame gives 789 features with the default and with 1600, 997 at 1920; the same frame enlarged to
+4032 gives 802 with the default, 2262 at 4032 and 422 at 1024. So every solve so far used 1600 px
+features; that stays the default for 1920 recordings (changing it would change every solve).
+
+- Ingest: a recording whose longer side is above `hh_max_side` and at most
+  `hh_full_res_max_side` (4032) keeps its native size as the working size; intrinsics follow the
+  working size as before (`adapter.working_side`, `build_camera`). Segmentation still runs on
+  `hh_track_side` (1024) frames. The decoded-storage limit grows with the working pixels (× 4.4).
+  The new setting enters the ingest fingerprint only for such recordings.
+- Reconstruction: `ReconConfig.full_resolution` (on): images wider than 1920 px get features at
+  their own width (`SfmConfig.max_image_side`, left out of the solve's fingerprint while unset) and
+  stereo crops up to `1100 × width / 1920` px (2310 at 4032). Off, a 4032 recording is processed with
+  the 1920 budgets on its full-size images. `report.resolution` records image width, feature size,
+  stereo size and outline width for every run.
+- Not scaled (open): pixel tolerances such as PatchMatch's 1 px geometric consistency and the stereo
+  rule's 1.5 px point error mean half the angle at 4032. The hull still carves at 960 px.
+- For a fair A/B, process both arms the same way and also process the 4032 recording with
+  `full_resolution=false` and with `hh_full_res_max_side=0` (its own 1920 copy): that separates what
+  the capture gives from what the processing budget gives.
+
+Tests: `test_full_resolution.py` (working size, intrinsics against a reduced copy, storage limit,
+ingest fingerprint unchanged for 1920 jobs and read-only, explicit feature size, the policy).
+Synthetic end to end (the same scene rendered at 1920 × 1440 and 4032 × 3024, full pipeline, scored
+against truth, with time, memory and disk): *pending*.
+
+### Passes of one object
+
+Every job records its recording's `capture` identity (`handheld/passes.py`): group (the app's
+project UUID), pass id, index, role (first / flip), previous and replaced pass, size and capture
+settings. `GET /api/groups/{group}` lists the passes of an object in order with where each
+recording, dataset and model is; the job page lists the other passes. Each pass is processed on
+its own; no joint solve (EXISTING-PRODUCTS.md R7 remains open). Tests: `test_capture_passes.py`.
+
 ## The static scene
 
 A room is not an object with an outline, so this

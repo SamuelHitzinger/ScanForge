@@ -9,7 +9,7 @@ import zipfile
 import zlib
 from pathlib import Path
 from scanforge_server.tools import ToolError
-from . import bundle as hb
+from . import bundle as hb, passes as hp
 
 VERSION = 3
 ROUTE = "v2"
@@ -165,8 +165,16 @@ def prepare(store, job_id: str) -> bool:
         )
         return False
 
+    # Which object (capture group) and which pass the recording is: the app's project UUID and pass fields
+    # (passes.py). Recorded for every job; processing does not read it.
+    try:
+        capture = hp.capture_identity(json.loads((root / "manifest.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        capture = None
+
     def keep(job):
         job["recording"] = info
+        job["capture"] = capture
         job["error"] = None
         job["warnings"] = list(dict.fromkeys(job.get("warnings", []) + warnings))
 

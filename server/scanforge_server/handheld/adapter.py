@@ -76,6 +76,16 @@ def gravity_in_camera(frame, camera_position):
     return np.asarray(R_CAM_FROM_DEVICE[camera_position], float) @ g
 
 
+def working_side(size, cfg=settings):
+    """The longer side of the working images: hh_max_side, or the native side of a full-resolution recording
+    (longer side above hh_max_side and at most hh_full_res_max_side, e.g. 4032x3024)."""
+    native = max(size)
+    full = getattr(cfg, 'hh_full_res_max_side', None)
+    if full and cfg.hh_max_side < native <= full:
+        return native
+    return cfg.hh_max_side
+
+
 def fit_size(size, side):
     s = min(1., side / max(size))
     return tuple(max(1, round(v*s)) for v in size)
@@ -105,7 +115,7 @@ def build_camera(bundle, cfg=settings):
     if not fmt:
         raise ToolError('Recording needs RGB dimensions for calibrated decoding')
     size = (fmt['width'], fmt['height'])
-    working = fit_size(size, cfg.hh_max_side)
+    working = fit_size(size, working_side(size, cfg))
     tracking = fit_size(working, cfg.hh_track_side)
     rows = [f for f in bundle.frames if 'seg' in f]
     ks = {str(f['id']): source_K(f, cal, size) for f in rows}
@@ -126,6 +136,11 @@ def build_camera(bundle, cfg=settings):
             raise ToolError(f"Unusable RGB observation {f['id']}: invalid associated depth calibration LUT: {e}") from e
     states = {frame_lenses.get(str(f['id']), lens)['state'] for f in rows}
     state = next(iter(states)) if len(states) == 1 else 'per_frame'
+    # The encoder writes what the camera delivered; a recording whose video is another size than its rgb_format
+    # (AVFoundation may resize output buffers) would be decoded and calibrated wrongly (2026-11-18).
+    for seg in bundle.manifest.get('video_segments', []):
+        if seg.get('width') and seg.get('height') and (seg['width'], seg['height']) != size:
+            raise ToolError(f"Recorded video is {seg['width']}x{seg['height']}, but the recording says {size[0]}x{size[1]}")
     df = bundle.depth_format or {}
     for chunk in bundle.manifest.get('depth_chunks', []):
         if df and (chunk['width'], chunk['height']) != (df['width'], df['height']):

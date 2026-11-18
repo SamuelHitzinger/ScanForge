@@ -660,6 +660,67 @@ def test_one_stereo_rule_whatever_the_pose_route():
     assert pipeline.depth_verdict(pipeline.ReconConfig(stereo_max_point_gap_mm=None), {"abs_median_mm": 5.0, "points": many})[0]
 
 
+def test_stereo_check_states():
+    """R11 (2026-11-18): depth used without the check against the pose solve's points is named as such."""
+    from scanforge_server.handheld.recon import pipeline
+
+    config = pipeline.ReconConfig()
+    many = config.stereo_min_agreement_points
+    passed = pipeline.stereo_check(config, {"abs_median_mm": 0.2, "points": many})
+    assert passed["checked"] and passed["state"] == "passed"
+    assert pipeline.stereo_check(config, {"abs_median_mm": 5.0, "points": many})["state"] == "refused"
+    few = pipeline.stereo_check(config, {"abs_median_mm": 5.0, "points": many - 1})
+    assert not few["checked"] and few["state"] == "too_few_points" and f"only {many - 1} distinct" in few["reason"]
+    assert pipeline.stereo_check(config, {"abs_median_mm": None, "points": 0})["state"] == "too_few_points"
+    off = pipeline.stereo_check(pipeline.ReconConfig(stereo_max_point_gap_mm=None), {"abs_median_mm": 0.1, "points": many})
+    assert not off["checked"] and off["state"] == "gate_off"
+    # The boundary: 199 distinct points are not a check, 200 are; the verdict agrees with depth_verdict on both sides.
+    for points, checked in ((many - 1, False), (many, True)):
+        agreement = {"abs_median_mm": 0.3, "points": points}
+        assert pipeline.stereo_check(config, agreement)["checked"] is checked
+        assert pipeline.depth_verdict(config, agreement) == (True, None)
+    assert pipeline.stereo_check(config, {"abs_median_mm": 0.3})["points"] == 0          # missing count: not checked
+    assert not pipeline.stereo_check(config, {"abs_median_mm": 0.3})["checked"]
+
+
+def test_stereo_not_checked_is_reported(scene, tmp_path, monkeypatch):
+    """True depth with too few pose-solve points to measure it is used, and report.json, its summary and the
+    warnings say "stereo not checked"; with enough points the same depth is checked and passes."""
+    from scanforge_server.handheld.recon import mvs, pipeline, stage
+
+    vertices, faces, poses, depth, labels = scene
+    sfm, _ = sparse_result(scene)
+
+    def fake_sfm(obs, segment, work, **kwargs):
+        sfm.stats = {"frames_used": len(poses), "frames_registered": len(poses)}
+        return sfm
+
+    def true_mvs(obs, sfm_m, trusted, segment, work, **kwargs):
+        return [mvs.StereoView(i, K, trusted[i], depth[i].astype(np.float32), labels[i] > 0) for i in trusted]
+
+    monkeypatch.setattr(pipeline.F, "run_sfm", fake_sfm)
+    monkeypatch.setattr(pipeline.M, "run_mvs", true_mvs)
+    base = dict(grid=110, coarse_grid=140, hull_width=SIZE[0], shape_prior=False)
+    unchecked = pipeline.reconstruct(SceneObs(scene), tmp_path / "few",
+                                     pipeline.ReconConfig(**base, stereo_min_agreement_points=10**9))
+    stereo = unchecked["stereo"]
+    assert stereo["used"] and stereo["not_checked"]
+    assert stereo["check"]["state"] == "too_few_points" and not stereo["check"]["checked"]
+    assert any(w.startswith("Stereo not checked") for w in unchecked["warnings"])
+    assert stage.summary(unchecked)["stereo_status"] == "not_checked"
+
+    checked = pipeline.reconstruct(SceneObs(scene), tmp_path / "many", pipeline.ReconConfig(**base))
+    assert checked["stereo"]["used"] and not checked["stereo"]["not_checked"]
+    assert checked["stereo"]["check"]["state"] == "passed"
+    assert not any(w.startswith("Stereo not checked") for w in checked["warnings"])
+    assert stage.summary(checked)["stereo_status"] == "used"
+
+    # Without stereo there is nothing to check and nothing is flagged.
+    none = pipeline.reconstruct(SceneObs(scene), tmp_path / "none", pipeline.ReconConfig(**base, use_stereo=False))
+    assert not none["stereo"]["used"] and not none["stereo"]["not_checked"]
+    assert stage.summary(none)["stereo_status"] == "unused"
+
+
 def test_stereo_agreement_with_the_solves_points():
     """mvs.point_agreement: stereo depth minus the depth of the solve's points, at their pixels, only inside the
     mask, only for points the view observes and that the solve measured well."""

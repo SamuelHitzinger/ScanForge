@@ -27,6 +27,123 @@ enum CaptureWorkflow: String, CaseIterable, Identifiable {
     var title: String { self == .inHand ? "In hand" : "Stationary object" }
 }
 
+/// Colour resolution of a rear LiDAR recording (2026-11-18, EXISTING-PRODUCTS.md R2 A/B trial). Both formats pair
+/// with 320×240 LiDAR depth at 30 fps on the iPhone 16 Pro Max (2026-11-08 capabilities.json). 1920×1440 stays the
+/// default until the A/B result is in; 4032×3024 is the unbinned full sensor readout.
+enum CaptureResolution: String, CaseIterable, Identifiable {
+    case standard = "1920x1440", full = "4032x3024"
+    var id: String { rawValue }
+    var width: Int { self == .standard ? 1920 : 4032 }
+    var height: Int { self == .standard ? 1440 : 3024 }
+    var title: String { self == .standard ? "1920 × 1440 (default)" : "4032 × 3024 (A/B trial)" }
+}
+
+/// Why a recording was made, within one project (capture group). Written to the manifest as `pass_role`.
+enum CapturePassRole: String {
+    /// The project's first recording.
+    case first
+    /// The object was turned over after an earlier pass, to show its underside (EXISTING-PRODUCTS.md R7).
+    case flip
+    /// A replacement for the latest recording, which stays on disk. Only the trigger: the manifest records the role of
+    /// the pass it replaces and `replaces_pass_id`.
+    case retake
+}
+
+/// The two capture warnings (2026-11-18, EXISTING-PRODUCTS.md R5 subset): "moving too fast" and "too close". Nothing
+/// else is added, so that the capture does not change during the printed-benchmark test series. The thresholds come
+/// from six real recordings (docs/CAPTURE-INPUT-QUALITY.md, "Capture warnings (2026-11-18)"): views whose predicted
+/// blur passed about 6 px (1920 px) lost SfM observations (standing: 44 % weak at 8-12 px), in-hand already from 4-6 px.
+enum CaptureWarnings {
+    static let version = 1
+    /// Predicted blur inside the object box (normal flow × exposure) as a share of the image width: 4.8 px at 1920,
+    /// 10.1 px at 4032, i.e. the same physical motion warns the same at both resolutions.
+    static let maxBlurWidthFraction = 0.0025
+    /// The phone's rotation during one exposure, |gyro| × exposure (rad). Raw rate does not work: 1.1 rad/s did no harm
+    /// at 8 ms, 0.6 rad/s did at 30 ms. Blind to an object turned in the hand; the blur term covers that.
+    static let maxGyroBlurRadians = 0.015
+    /// Sharpness inside the box below this share of the recent best (decaying over 10 s) is blur (the earlier
+    /// "blurry" rule, now part of "moving too fast").
+    static let minSharpnessRatio = 0.35
+    /// A term counts once it has held this long: the server keeps the steadiest frame of every 0.2 s, so shorter
+    /// bursts cost nothing.
+    static let holdSeconds = 0.25
+    /// A warning, once shown, stays at least this long (no flicker).
+    static let minimumShowSeconds = 0.5
+    /// Too close: the median object distance over `distanceWindowSeconds` below the lens's minimum focus distance plus
+    /// this margin (0.21 m on the iPhone 16 Pro Max: edge width rose 3.7-4.6 px at 0.20-0.21 m, 1.6-1.8 px at 0.21-0.22).
+    static let nearFocusMarginMetres = 0.010
+    static let distanceWindowSeconds = 0.5
+    /// Used when the lens reports no minimum focus distance.
+    static let fallbackNearMetres = 0.21
+
+    /// The raw "too fast" terms of one measurement (nil inputs never warn).
+    struct Motion {
+        var blur = false, gyro = false, sharpness = false
+        init(flowPxPerSecond: Double?, gyroRadPerSecond: Double?, exposureSeconds: Double?, imageWidth: Int,
+             sharpnessRatio: Double?) {
+            if let exposure = exposureSeconds, exposure.isFinite, exposure > 0 {
+                if let flow = flowPxPerSecond, flow.isFinite, flow >= 0, imageWidth > 0 {
+                    blur = flow * exposure / Double(imageWidth) > CaptureWarnings.maxBlurWidthFraction
+                }
+                if let rate = gyroRadPerSecond, rate.isFinite, rate >= 0 {
+                    gyro = rate * exposure > CaptureWarnings.maxGyroBlurRadians
+                }
+            }
+            if let ratio = sharpnessRatio, ratio.isFinite { sharpness = ratio < CaptureWarnings.minSharpnessRatio }
+        }
+    }
+
+    static func nearLimit(minimumFocusMetres: Double?) -> Double {
+        guard let minimum = minimumFocusMetres, minimum.isFinite, minimum > 0 else { return fallbackNearMetres }
+        return minimum + nearFocusMarginMetres
+    }
+
+    /// One term held for `holdSeconds` before it counts; cleared at once.
+    struct Hold {
+        private var since: Double?
+        init() {}
+        mutating func update(_ raw: Bool, at time: Double) -> Bool {
+            guard raw, time.isFinite else { since = nil; return false }
+            if since == nil { since = time }
+            return time - (since ?? time) >= CaptureWarnings.holdSeconds - 1e-9
+        }
+    }
+
+    /// Both warnings over time: feed every measurement, read what to show.
+    struct Monitor {
+        private var blur = Hold(), gyro = Hold(), sharpness = Hold()
+        private var fastShownUntil = -Double.infinity
+        private var closeShownUntil = -Double.infinity
+        private var distances: [(t: Double, d: Double)] = []
+        init() {}
+
+        /// "Moving too fast" after this measurement.
+        mutating func motion(_ m: Motion, at time: Double) -> Bool {
+            let held = [blur.update(m.blur, at: time), gyro.update(m.gyro, at: time), sharpness.update(m.sharpness, at: time)]
+            if held.contains(true) { fastShownUntil = time + CaptureWarnings.minimumShowSeconds }
+            return time < fastShownUntil
+        }
+
+        /// "Too close" after this distance reading (nil: no reading; the window still moves on).
+        mutating func distance(_ metres: Double?, minimumFocusMetres: Double?, at time: Double) -> Bool {
+            guard time.isFinite else { return false }
+            if let metres, metres.isFinite, metres > 0 { distances.append((time, metres)) }
+            distances.removeAll { time - $0.t > CaptureWarnings.distanceWindowSeconds }
+            if !distances.isEmpty {
+                let sorted = distances.map(\.d).sorted()
+                let median = sorted.count % 2 == 1 ? sorted[sorted.count / 2]
+                    : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+                if median < CaptureWarnings.nearLimit(minimumFocusMetres: minimumFocusMetres) {
+                    closeShownUntil = time + CaptureWarnings.minimumShowSeconds
+                }
+            }
+            return time < closeShownUntil
+        }
+
+        mutating func reset() { self = Monitor() }
+    }
+}
+
 enum CapturePolicy {
     static let version = 2
     static let payloadLimit = 64 * 1024 * 1024
@@ -51,6 +168,14 @@ enum CapturePolicy {
     static func preferredFormat(_ formats: [FormatCandidate]) -> Int? {
         let at30 = formats.filter { abs($0.rate - 30) < 0.001 }
         return (at30.isEmpty ? formats : at30).min { formatRank($0).lexicographicallyPrecedes(formatRank($1)) }?.index
+    }
+    /// The format for a requested resolution. Standard keeps the rule above (and its fallbacks). Full takes only an
+    /// exact, unbinned 4032×3024 format at 30 fps (lowest index among equals) and is nil otherwise: an A/B arm is
+    /// never silently recorded at another size or from a binned readout.
+    static func preferredFormat(_ formats: [FormatCandidate], resolution: CaptureResolution) -> Int? {
+        guard resolution == .full else { return preferredFormat(formats) }
+        return formats.filter { $0.width == resolution.width && $0.height == resolution.height && !$0.binned
+            && abs($0.rate - 30) < 0.001 }.map(\.index).min()
     }
     struct PayloadBudget {
         let limit: Int

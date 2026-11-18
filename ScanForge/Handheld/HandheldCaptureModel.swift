@@ -22,6 +22,12 @@ final class HandheldCaptureModel {
     var sensor = HandheldSensor.current
     var exposurePolicy: CaptureExposurePolicy = .legacy
     var workflow: CaptureWorkflow = .inHand
+    /// Colour resolution of the next recording (rear LiDAR only). 1920×1440 unless chosen; a flip pass starts at the
+    /// resolution of the pass before it, so both passes of an A/B arm match.
+    var resolution: CaptureResolution = .standard
+    /// Why the next recording is made: the project's first pass, a flip pass after the object was turned over, or a
+    /// retake that replaces the latest pass.
+    private(set) var passRole: CapturePassRole = .first
     private var passID = UUID()
     private var selectedPoint: CGPoint?
     private(set) var preparationRetry = false
@@ -70,8 +76,28 @@ final class HandheldCaptureModel {
         self.projectID = projectID
         self.store = store
         prompt = store.project(id: projectID)?.prompt ?? ""
+        if let latest = store.project(id: projectID)?.handheld, latest.hasRecording {
+            // Opened from the project with a recording: the next recording is a flip pass of the same object.
+            passRole = .flip
+            resolution = latest.resolution.flatMap(CaptureResolution.init(rawValue:)) ?? .standard
+            // ... recorded the way the pass before it was (standing or in hand), unless changed on the intro screen.
+            let folder = store.paths(for: projectID).handheldBundle(latest.bundleFolder)
+            if let raw = HandheldFiles.manifest(folder)?["workflow"] as? String, let previous = CaptureWorkflow(rawValue: raw) {
+                workflow = previous
+            }
+        }
         if !experimentalARKit && sensor == .arkitSceneDepth { sensor = .avfLiDAR }
         if !experimentalSelfie && sensor == .frontTrueDepth { sensor = .avfLiDAR }
+    }
+
+    /// "Flip pass · 4032 × 3024", shown while recording so the A/B arm is never in doubt.
+    var captureLabel: String {
+        let size = sensor == .avfLiDAR ? resolution.title.components(separatedBy: " (").first ?? resolution.rawValue : "default size"
+        switch passRole {
+        case .first: return "First pass · \(size)"
+        case .flip: return "Flip pass · \(size)"
+        case .retake: return "Retake · \(size)"
+        }
     }
 
     var isRecording: Bool {
@@ -97,8 +123,11 @@ final class HandheldCaptureModel {
         guard sensor != .frontTrueDepth || experimentalSelfie else { error = "Enable experimental selfie mode first."; return }
         let arkit = sensor == .arkitSceneDepth
         let formats = arkit ? LabFormat.arFormats() : (sensor.labMode.captureDevice().map(LabFormat.avFormats(for:)) ?? [])
-        guard let format = HandheldConfig.pickFormat(formats, arkit: arkit) else {
-            error = "The selected depth camera is not available on this device."
+        let requested: CaptureResolution = sensor == .avfLiDAR ? resolution : .standard
+        guard let format = HandheldConfig.pickFormat(formats, arkit: arkit, resolution: requested) else {
+            error = requested == .full
+                ? "4032 × 3024 with LiDAR depth at 30 fps is not available on this device. Choose 1920 × 1440."
+                : "The selected depth camera is not available on this device."
             return
         }
         let estimate = HandheldConfig.sizeEstimate(for: format, arkit: arkit)
@@ -111,6 +140,29 @@ final class HandheldCaptureModel {
             return
         }
         HandheldSensor.current = sensor
+        // Pass bookkeeping (2026-11-18): a flip pass keeps the pass before it in the project; a retake replaces it.
+        let previous = project.handheld
+        let previousFolder = previous.map { store.paths(for: projectID).handheldBundle($0.bundleFolder) }
+        let previousManifest = previousFolder.flatMap { HandheldFiles.manifest($0) }
+        var previousPassID = previous?.passID ?? previousManifest?["pass_id"] as? String
+        var replacesPassID: String?
+        // A retake keeps the role of the pass it replaces (a retaken flip pass is still the flip pass).
+        var manifestRole = passRole
+        var passIndex = 1
+        switch passRole {
+        case .first:
+            passIndex = project.earlierPasses.count + 1
+        case .flip:
+            if let previous, previous.hasRecording { project.earlierPasses.append(previous) }
+            passIndex = project.earlierPasses.count + 1
+        case .retake:
+            passIndex = previous?.passIndex ?? project.earlierPasses.count + 1
+            manifestRole = (previous?.passRole).flatMap(CapturePassRole.init(rawValue:)) ?? (passIndex > 1 ? .flip : .first)
+            if manifestRole == .retake { manifestRole = passIndex > 1 ? .flip : .first }
+            replacesPassID = previousPassID
+            previousPassID = previousManifest?["previous_pass_id"] as? String
+        }
+        let recorded = "\(format.width)x\(format.height)"
         let folderName = UUID().uuidString
         let folder = store.paths(for: projectID).handheldBundle(folderName)
         let fps = HandheldConfig.fps(for: format, arkit: arkit)
@@ -118,7 +170,7 @@ final class HandheldCaptureModel {
                      "fps": fps, "stabilization": arkit ? "uncontrolled (ARKit)" : "off",
                      "camera": sensor == .frontTrueDepth ? "front_truedepth" : "back_wide", "auto_macro": false,
                      "locks": ["focus": false, "exposure": false, "white_balance": false]]
-        let manifest: [String: Any] = [
+        var manifest: [String: Any] = [
             "format": "scanforge-rgbd", "version": 1, "capture_mode": "handheld",
             "mode": sensor.rawValue, "clock_domain": "host_uptime_s", "app": HandheldConfig.appInfo,
             "created": ISO8601DateFormatter().string(from: Date()), "device": LabCapabilities.deviceInfo(),
@@ -128,15 +180,36 @@ final class HandheldCaptureModel {
                             "interface": "portrait", "camera_position": sensor == .frontTrueDepth ? "front" : "back"],
             "size_estimate": estimate.manifest,
             "workflow": workflow.rawValue, "capture_group_id": projectID.uuidString, "pass_id": passID.uuidString,
+            "pass_index": passIndex, "pass_role": manifestRole.rawValue,
+            "capture_settings": ["version": 1, "resolution": recorded, "resolution_requested": requested.rawValue,
+                                 "resolution_default": CaptureResolution.standard.rawValue,
+                                 // The same bits per pixel at both resolutions, so compression is not an A/B variable.
+                                 "video_bitrate_bps": RGBDRecordingWriter.videoBitrate(width: format.width, height: format.height, fps: fps),
+                                 "video_bits_per_pixel_frame": 0.25,
+                                 "warnings": ["version": CaptureWarnings.version, "kinds": ["moving_too_fast", "too_close"],
+                                              "max_blur_width_fraction": CaptureWarnings.maxBlurWidthFraction,
+                                              "max_gyro_blur_rad": CaptureWarnings.maxGyroBlurRadians,
+                                              "min_sharpness_ratio": CaptureWarnings.minSharpnessRatio,
+                                              "hold_s": CaptureWarnings.holdSeconds,
+                                              "minimum_show_s": CaptureWarnings.minimumShowSeconds,
+                                              "near_focus_margin_m": CaptureWarnings.nearFocusMarginMetres,
+                                              "distance_window_s": CaptureWarnings.distanceWindowSeconds]],
             "capture_policy": ["version": CapturePolicy.version, "exposure": sensor == .avfLiDAR ? exposurePolicy.rawValue : "uncontrolled_experimental_source",
                 "origin_boundary": "documented_depth_corner; RGB_attachment_assumed_corner_experimental; raw_metadata_retained",
                 "default": "legacy", "physical_validation": "unvalidated", "synchronizer_main": "video"],
         ]
+        if let previousPassID, manifestRole != .first { manifest["previous_pass_id"] = previousPassID }
+        if let replacesPassID { manifest["replaces_pass_id"] = replacesPassID }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let capabilities = try JSONSerialization.data(withJSONObject: LabCapabilities.report(), options: [.sortedKeys])
             try capabilities.write(to: folder.appendingPathComponent("capabilities.json"), options: .atomic)
-            project.handheld = HandheldInfo(bundleFolder: folderName, bundleState: .recording, sensor: sensor.rawValue)
+            var info = HandheldInfo(bundleFolder: folderName, bundleState: .recording, sensor: sensor.rawValue)
+            info.passID = passID.uuidString
+            info.passIndex = passIndex
+            info.passRole = manifestRole.rawValue
+            info.resolution = recorded
+            project.handheld = info
             project.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             project.status = .new
             project.errorMessage = nil
@@ -340,9 +413,12 @@ final class HandheldCaptureModel {
         let distance = feedback.freshDistance(at: HostClock.now())
         if !tracking && lostSeconds > 0 { text = "Object lost. Keep it in view." }
         else if !feedback.inFrame { text = "Keep the whole object in view." }
-        else if feedback.tooFast { text = "Move more slowly." }
-        else if feedback.blurry { text = "The object looks blurry. Hold still briefly." }
-        else if let distance, distance < (live.nearFocusMetres ?? HandheldConfig.tooClose) { text = "Move a little farther away." }
+        // The two capture warnings (CaptureWarnings, 2026-11-18): moving too fast, too close.
+        // "Blurry" is part of "moving too fast" since then.
+        else if feedback.tooFast { text = "Moving too fast. Slow down." }
+        else if feedback.tooClose {
+            text = String(format: "Too close. Move back to at least %.0f cm.", 100 * (live.nearFocusMetres ?? CaptureWarnings.fallbackNearMetres))
+        }
         else if let distance, distance > HandheldConfig.tooFar { text = "Move a little closer." }
         else if let warning = live.exposureWarning { text = warning }
         else { text = "Keep the object in view. Feedback is approximate." }
@@ -423,8 +499,25 @@ final class HandheldCaptureModel {
         state = .done
     }
 
+    /// Records the object again after it was turned over (EXISTING-PRODUCTS.md R7): the pass just recorded stays in
+    /// the project with its own upload and PC job; the new recording is the next pass of the same capture group.
+    func recordFlipPass() {
+        guard state == .done else { return }
+        let latest = store.project(id: projectID)?.handheld
+        guard latest?.hasRecording == true else { retake(); return }
+        resolution = latest?.resolution.flatMap(CaptureResolution.init(rawValue:)) ?? resolution
+        resetForNextRecording()
+        passRole = .flip
+    }
+
     func retake() {
         guard state == .done || state == .failed else { return }
+        resetForNextRecording()
+        // Replaces the latest pass (its files stay on disk); a project without any recording starts with its first.
+        passRole = store.project(id: projectID)?.handheld == nil ? .first : .retake
+    }
+
+    private func resetForNextRecording() {
         // A new UUID recording leaves the previous recording/archive on disk until deletion.
         phases = []; scanStart = nil; selectedAt = nil; scanElapsed = 0
         passID = UUID(); selectedPoint = nil; preparationRetry = false

@@ -61,6 +61,25 @@ enum HandheldConfig {
 
     /// Colour format for the recording: 1920×1440 at 30 fps (the PC works at ≤1920 px), else the
     /// largest 4:3 format up to 1920 wide, else the largest at 30 fps. ARKit: the wide camera.
+    static func pickFormat(_ formats: [LabFormat], arkit: Bool, resolution: CaptureResolution) -> LabFormat? {
+        guard resolution == .full, !arkit else { return pickFormat(formats, arkit: arkit) }
+        // The full readout only as itself: an exact 4032×3024 format at 30 fps with paired depth, full-range when
+        // offered (as the default path prefers), else nil so the app says so instead of recording another size.
+        // Exact size with paired depth at 30 fps first; only then prefer full-range among those (Sol's review).
+        var pool = formats.filter { $0.avFrameDuration != nil && $0.avDepthFormat != nil
+            && $0.width == resolution.width && $0.height == resolution.height && abs(fps(for: $0, arkit: false) - 30) < 0.001
+            && !($0.avFormat?.isVideoBinned ?? false) }
+        let fullRange = pool.filter { f in
+            guard let av = f.avFormat else { return false }
+            return CMFormatDescriptionGetMediaSubType(av.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        }
+        if !fullRange.isEmpty { pool = fullRange }
+        let choices = pool.map { CapturePolicy.FormatCandidate(index: $0.id, width: $0.width, height: $0.height,
+            binned: $0.avFormat?.isVideoBinned ?? false, rate: fps(for: $0, arkit: false)) }
+        guard let index = CapturePolicy.preferredFormat(choices, resolution: .full) else { return nil }
+        return pool.first { $0.id == index }
+    }
+
     static func pickFormat(_ formats: [LabFormat], arkit: Bool) -> LabFormat? {
         var pool = arkit ? formats.filter { $0.fps >= 30 } : formats.filter { $0.avFrameDuration != nil }
         if !arkit, let distance = pool.map({ abs($0.fps - 30) }).min() {

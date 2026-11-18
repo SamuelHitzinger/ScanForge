@@ -35,6 +35,11 @@ class Settings:
     hh_track_side: int = 1024
     hh_max_pose_frames: int = 300
     hh_max_side: int = 1920
+    # Recordings whose longer side is above hh_max_side and at most this keep their native size as the working size
+    # (2026-11-18, EXISTING-PRODUCTS.md R2: the 4032x3024 A/B trial), so features, stereo and colour read the full
+    # readout instead of a silent 1920 px copy. Segmentation still runs on hh_track_side frames. Larger recordings
+    # (none exist) are reduced to hh_max_side as before. Enters the ingest fingerprint only for such recordings.
+    hh_full_res_max_side: int = 4032
     hh_max_decoded_bytes: int = 8 * 1024**3
     hh_clock_bound_ms: float = 2.0
     # Mask segmenter of NEW handheld jobs: "tracker" (docs/SEGMENTATION-TRACKER.md) or

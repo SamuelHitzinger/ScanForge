@@ -4,6 +4,8 @@ import SwiftUI
 /// foreground view is active; every acknowledged offset and both IDs survive its lifetime.
 struct HandheldProjectActions: View {
     let projectID: UUID
+    /// The pass (its recording folder); nil is the latest pass.
+    var folder: String? = nil
     @Environment(ProjectStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -13,8 +15,8 @@ struct HandheldProjectActions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let info = store.project(id: projectID)?.handheld {
-                Text("Handheld — processed on your PC").font(.subheadline)
+            if let project = store.project(id: projectID), let info = project.pass(folder) {
+                Text(project.allPasses.count > 1 || info.passIndex != nil ? "\(info.passTitle) — processed on your PC" : "Handheld — processed on your PC").font(.subheadline)
                 if let reason = HandheldInfo.stopText(info.stopReason) { Text(reason).font(.footnote) }
                 if let seconds = info.durationS { Text(String(format: "%.1f s · %d frames", seconds, info.frames ?? 0)).font(.caption) }
                 if let progress = info.upload, progress.size > 0 {
@@ -23,14 +25,14 @@ struct HandheldProjectActions: View {
                         .font(.caption).monospacedDigit()
                 }
                 Button("Send to PC") {
-                    if let config { uploader.send(projectID: projectID, store: store, config: config) }
+                    if let config { uploader.send(projectID: projectID, folder: info.bundleFolder, store: store, config: config) }
                     else { showSetup = true }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(uploader.busy || !info.hasRecording || info.pcJobID != nil)
                 if info.pcJobID != nil || info.upload?.jobID != nil {
                     Button("Prepare as a new v2 job") {
-                        if let config { uploader.sendAsNewV2Job(projectID: projectID, store: store, config: config) }
+                        if let config { uploader.sendAsNewV2Job(projectID: projectID, folder: info.bundleFolder, store: store, config: config) }
                         else { showSetup = true }
                     }
                     .disabled(uploader.busy || !info.hasRecording)

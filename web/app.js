@@ -141,6 +141,14 @@ async function edit(job,body){
  try{await api(`/api/jobs/${job.id}/segmentation/corrections`,{method:'POST',body:JSON.stringify({...body,expected_revision:job.handheld.mask_revision})});await renderJob(job.id);}
  catch(e){document.getElementById('reviewError').textContent=e.message;}
 }
+const ROLES={first:'first pass',flip:'flip pass (object turned over)',retake:'retake'};
+function passesNote(job){
+ // Recordings of the same object (the app's project). Each is processed on its own; nothing joins them yet.
+ const list=job.passes||[], c=job.capture||{};
+ const res=Array.isArray(c.rgb_size)?` · recorded at ${c.rgb_size.join(' × ')}`:'';
+ if(list.length<2)return c.pass_index?`<p class="small">Pass ${c.pass_index}${c.pass_role?` (${esc(ROLES[c.pass_role]||c.pass_role)})`:''}${res}</p>`:(res?`<p class="small">${res.slice(3)}</p>`:'');
+ return `<h2>Passes of this object</h2><ol class="small">${list.map(p=>`<li>${p.job_id===job.id?'<b>this scan</b>':`<a href="#/job/${encodeURIComponent(p.job_id)}">${esc(p.name||p.job_id)}</a>`} — ${esc(ROLES[p.pass_role]||'pass')}${p.superseded?' (replaced by a retake)':''}${Array.isArray(p.rgb_size)?` · ${p.rgb_size.join(' × ')}`:''} · ${esc(p.status||'')}</li>`).join('')}</ol><p class="small muted">Each pass is reconstructed on its own; joining the passes into one model is not available yet.</p>`;
+}
 async function renderJob(id){
  const job=await api(`/api/jobs/${encodeURIComponent(id)}`);
  $view.innerHTML=`<a href="#/">All scans</a><h1>${esc(job.name)}</h1><p>${esc(job.stage_text||job.status)}</p>${job.error?`<p class="err">${esc(job.error)}</p>`:''}
@@ -149,7 +157,7 @@ async function renderJob(id){
  ${job.saved_outputs.map(n=>`<p><a href="/api/jobs/${encodeURIComponent(id)}/output/${encodeURIComponent(n)}">Saved ${esc(n)}</a></p>`).join('')}
  ${job.status==='done'&&job.result?.kind?.startsWith('scanforge-segmented-observations-')?`<p><a href="/api/jobs/${encodeURIComponent(id)}/dataset">Segmented scan data manifest</a></p>`:''}
  <p><a href="/api/jobs/${encodeURIComponent(id)}/datasets">Saved observation dataset revisions</a></p>
- <p>${(job.warnings||[]).map(esc).join('<br>')}</p>`;
+ <p>${(job.warnings||[]).map(esc).join('<br>')}</p>${passesNote(job)}`;
  if(!job.read_only&&job.status==='done')renderModel(document.getElementById('model'),job);
  if(!job.read_only&&job.status==='done'&&job.handheld.mask_revision)renderSegmentation(document.getElementById('segmentation'),job);
  if(!job.read_only&&['queued','running','uploading'].includes(job.status))pollTimer=setTimeout(()=>renderJob(id).catch(e=>{$conn.textContent=e.message;}),2000);
@@ -163,12 +171,20 @@ function modelQuality(s){
  if(s.support?.stereo!=null)parts.push(`${Math.round(s.support.stereo*100)} % of the surface stereo-supported`);
  return parts.join(' · ');
 }
+function stereoNote(s){
+ // R11: depth that shapes the model without the check against the pose solve's own points.
+ if(s.stereo_status==='not_checked')return `<p class="warn"><b>Stereo not checked.</b> ${esc(s.stereo_check?.reason||'The stereo depth was not compared with the pose solve.')}; only the outline guard judged it.</p>`;
+ if(s.stereo_status==='refused')return '<p class="small">Stereo depth measured and refused: the model is the outline shape.</p>';
+ if(s.stereo_status==='used'&&s.stereo_check?.checked)return `<p class="small">Stereo checked against the pose solve: ${Number(s.stereo_check.abs_median_mm).toFixed(2)} mm (limit ${Number(s.stereo_check.limit_mm).toFixed(2)} mm, ${s.stereo_check.points} points).</p>`;
+ return '';
+}
 function renderModel(main,job){
  const m=job.model, id=encodeURIComponent(job.id), base=`/api/jobs/${id}/model/files/`, chosen=job.reconstruction?.segment||'focus';
  let body='';
  if(m?.status==='ready'){const f=m.files||{}, r=encodeURIComponent(m.revision);
   body=`<model-viewer src="${base}model.glb?r=${r}" ${f['thumbnail.jpg']?`poster="${base}thumbnail.jpg?r=${r}"`:''} camera-controls touch-action="pan-y" alt="3D model of ${esc(job.name)}"></model-viewer>
   <p class="small">${esc(SEGMENTS[m.segment]||m.segment)} · ${esc(modelQuality(m.summary||{}))}</p>
+  ${stereoNote(m.summary||{})}
   <div class="downloads">${['model.glb','model.ply','model.stl'].filter(n=>f[n]).map(n=>`<a class="btn" href="${base}${n}?download=1">${n.split('.').pop().toUpperCase()}</a>`).join('')}</div>
   <ul class="hint-list" id="modelLimits"></ul>`;}
  else if(m?.status==='unavailable')body=`<p class="warn">No model could be built: ${esc(m.reason)}</p>`;

@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from . import __version__
 from .config import settings
-from .handheld import stages as hh_stages, provenance as hh_provenance
+from .handheld import stages as hh_stages, provenance as hh_provenance, passes as hh_passes
 from .handheld.recon import stage as hh_recon
 from .jobs import JobStore, Worker, stage_names_for, stages_for
 
@@ -205,7 +205,30 @@ def get_job(job_id: str):
         "stages": [{"name": n, "label": l} for n, _, l in stages_for(job)],
         "handheld": _handheld_extras(root),
         "saved_outputs": [p.name for p in (root / "output").glob("*") if p.is_file()],
+        "capture": hh_passes.job_capture(job, root),
+        "passes": _sibling_passes(job, root),
     }
+
+
+def _sibling_passes(job, root):
+    """The other recordings of the same object (the app's project), each still its own job (handheld/passes.py)."""
+    capture = hh_passes.job_capture(job, root)
+    group = (capture or {}).get("capture_group_id")
+    if not group:
+        return []
+    return [p for p in hh_passes.passes(store, group)]
+
+
+@app.get("/api/groups/{group_id}")
+def get_group(group_id: str):
+    """Every recording of one object (the app's project UUID), in pass order, with where its recording, dataset and
+    model are. Each pass is processed on its own; nothing joins them yet."""
+    if not hh_passes.valid_group_id(group_id):
+        raise HTTPException(400, "A capture group is the project's UUID")
+    group = hh_passes.group_summary(store, group_id)
+    if not group["passes"]:
+        raise HTTPException(404, "No recording of this capture group is on this PC")
+    return group
 
 
 def _is_handheld(job):

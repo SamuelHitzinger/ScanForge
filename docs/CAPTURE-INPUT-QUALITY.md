@@ -5,6 +5,118 @@ accuracy and the benefit of a shorter shutter remain **unvalidated on a phone**.
 Legacy exposure remains the production default. No saved reconstruction or capture
 has been rerun, replaced or used as independent ground truth.
 
+## 2026-11-18: resolution switch, flip pass, two capture warnings
+
+These change how a scan is recorded, so they had to exist before the printed benchmark objects
+(PRINT-BENCHMARK.md) are scanned (EXISTING-PRODUCTS.md R2, R5, R7). Measured here: the
+warning thresholds on six existing recordings, the server path on synthetic recordings. **Not
+yet measured: anything on the phone** (encoder throughput, drops, depth sync, heat, file size at
+4032×3024; the warnings live). That needs the device protocol at the end of this section.
+
+### Resolution switch (R2)
+
+- The intro screen has a **Resolution** picker for rear AVFoundation LiDAR: 1920 × 1440
+  (default, unchanged) or 4032 × 3024 (A/B trial). It is not remembered between captures; a
+  flip pass starts at the resolution of the pass before it.
+- 4032 × 3024 takes only an exact 4032 × 3024 format at 30 fps with paired depth (full-range
+  when offered, unbinned preferred; `CapturePolicy.preferredFormat(_:resolution:)`). If none
+  exists, the capture refuses with a message; it never records another size. The 2026-11-08
+  `capabilities.json` lists formats 43/44 (420v/420f, 1-30 fps) with 320 × 240 depth at 1-30 fps.
+- Only an **unbinned** format counts for the 4032 arm. The video output is told not to resize
+  buffers (`automaticallyConfiguresOutputBufferDimensions = false`,
+  `deliversPreviewSizedOutputBuffers = false`); the first delivered buffer's size is written to the
+  manifest (`rgb_delivered_size`) and, on the rear LiDAR camera, a size other than the selected
+  format stops the recording with a failure. The server refuses a recording whose video segments
+  are another size than its `rgb_format` (none of the 2,542 recordings on disk is, apart from
+  deliberately broken test fixtures). These three guards come from Sol's review.
+- The encoder keeps 0.25 bits per pixel per frame at both sizes (≈ 20.7 Mbit/s at 1920,
+  ≈ 91 Mbit/s at 4032), so compression is not an A/B variable.
+- Manifest, additive: `capture_settings` = `{version, resolution (recorded), resolution_requested,
+  resolution_default, video_bitrate_bps, video_bits_per_pixel_frame, warnings{...}}`. ARKit and
+  the front camera ignore the choice and record their default.
+- The capture screen shows "First pass · 4032 × 3024" (or flip/retake) throughout.
+
+### Flip pass (R7, phone side)
+
+- After a pass, **Record flip pass (turn the object over)** records the object again in the
+  same project. Before 2026-11-18 a new recording replaced the project's single `handheld`
+  record (the old folder stayed on disk, but the project lost its upload and PC job). Now the
+  pass before is kept in `earlierPasses`, each with its own Send to PC, upload state and PC job.
+  The project screen lists every pass.
+- Manifest, additive: `pass_index` (1-based), `pass_role` (`first` or `flip`),
+  `previous_pass_id`. A **retake** replaces the latest pass, keeps its index and role, and adds
+  `replaces_pass_id`; the replaced recording stays on the phone. `capture_group_id` (the project
+  UUID) and `pass_id` are unchanged.
+- The flip pass takes the workflow (standing / in hand) and resolution of the pass before it.
+- The PC job of a later pass is named "<project> · Pass 2 · flip (turned over) · 4032×3024".
+- Server: each job records `capture` (group, pass, role, size, settings) when its upload is
+  checked; `GET /api/groups/{project UUID}` and the job page list the passes of the object, a
+  retake marks the recording it replaces `superseded`. Each pass is still processed on its own.
+  No joint solve: passes share no pose gauge.
+
+### Two capture warnings (R5 subset)
+
+Only "moving too fast" and "too close" were added or changed; nothing else (no coverage dial, no
+multi-height prompt), so the capture does not change during the test series. The existing
+"object lost", "keep the whole object in view", "move a little closer" (beyond 0.45 m) and
+exposure messages are unchanged. The separate "looks blurry" message is now part of "moving too
+fast". Code: `CaptureWarnings` in `CapturePolicy.swift`, used by `HandheldFeedback`.
+
+**Rule.** "Moving too fast" when any of these has held for 0.25 s (the server keeps the steadiest
+frame of each 0.2 s, so shorter bursts cost nothing):
+
+| term | definition | limit |
+|---|---|---|
+| predicted blur | `roi_flow_px_per_s × exposure_s / image width` | > 0.0025 (4.8 px at 1920, 10.1 px at 4032) |
+| phone rotation during the exposure | `|gyro| × exposure_s` | > 0.015 rad |
+| sharpness | box sharpness / recent best (decaying over 10 s), after 1 s of tracking | < 0.35 (the old "blurry" rule) |
+
+"Too close" when the median calibrated object distance of the last 0.5 s is below the lens's
+`minimumFocusDistance` + 10 mm (0.21 m on this phone; it was + 20 mm). Each warning stays at least
+0.5 s once shown. New per-frame metadata: `gyro_rad_s`, `warning_moving_too_fast`,
+`warning_too_close`, `minimum_focus_distance_m`.
+
+**Measured** (`data/experiments/preprint-20261118/warnings/`, `thresholds.json`, `tables.md`,
+`warn_sim.md`): six real recordings with reconstructions, all 1920 × 1440, three in hand (build16
+8 ms exposure, toy 30 ms, scan2 8 ms) and three standing (cap8 8 ms, baseline 30 ms, scan1 8 ms);
+88 runs matched to them by dataset revision. The SfM frame ids are the recordings' frame ids.
+Outcome per selected view: unregistered (1 of 1,594: no signal), distrusted by the outline
+consensus, and "weak" (fewer than half the SfM observations of its neighbours). Real blur was
+measured as excess edge width in the object mask (checked on synthetic blur).
+
+| predicted blur (px at 1920) | standing: weak views, obs. ratio, measured excess width | in hand: weak views, measured excess |
+|---|---|---|
+| 0-2 | 0 %, 1.0, 2.0-2.9 px | 5 %, 2.0-2.6 px |
+| 2-4 | 1-4 %, 1.0, 2.5-5.0 | 2-3 %, 2.1-3.3 |
+| 4-6 | 4 %, 1.03, 4.1-4.7 | **19 %**, 5.2-5.5 |
+| 6-8 | 6 %, **0.84**, 8.5 | 0 % (7 views), 7.7 |
+| 8-12 | **44 %**, **0.54**, 13 | — |
+
+- Gyro × exposure, standing: weak views ≤ 1 % below 0.01 rad, 7 % at 0.01-0.015, 19 % at
+  0.015-0.02, 27 % above. Raw rate does not work: 1.1 rad/s did no harm at 8 ms, 0.6 rad/s did at
+  30 ms. In hand the phone barely turns (median 0.03 rad/s) and the gyro cannot see the object
+  turn: the blur term does the work there.
+- Distrusted views are equally common in every motion bin: they come in long runs (59 frames on
+  scan1, 9-12 and 16 elsewhere), i.e. wrongly attached segments, not blur.
+- Too close: in low-motion frames edge width rose by 3.7-4.6 px at 0.20-0.21 m (build16, scan1)
+  and by 1.6-1.8 px at 0.21-0.22 m; cap8 stayed sharp to 0.18 m and scan2 (focus locked nearest)
+  to 0.16 m. Close frames did not lose SfM quality.
+- Share of scan time the rule would have warned (old app rule in brackets): build16 0 % (41 %),
+  cap8 4 % (82 %), baseline 56 % (77 %), toy 29 % (60 %), scan1 2 % (88 %), scan2 0 % (75 %). At
+  8 ms the old 90 px/s flow limit was 0.7 px of blur, so it fired most of the time. Too close
+  (< 0.21 m): 7, 21, 17, 9, 22 and 76 % (scan2 was held close).
+
+**Inferred, not measured.** Above 4 px each bin comes from one 30 ms recording (baseline or toy);
+the 0.015 rad limit rests on baseline alone; six recordings, two objects. Resolution independence
+follows from the units, not from a 4032 recording (none exists yet). The thresholds are a
+judgement between the registration effect and the 0.7 mm target (0.7 mm at 0.25 m ≈ 3.9 px),
+not fitted cut-offs. Outcomes are censored by the steadiest-frame pick. Flow and sharpness exist
+every second frame only.
+
+### Device test protocol (to run on the phone)
+
+Pending; see the final report of 2026-11-18 and PRINT-BENCHMARK.md "Scan (2026-11-18 protocol)".
+
 ## 2026-11-08 build14 follow-up
 
 Two real recordings were independently analysed in the preserved

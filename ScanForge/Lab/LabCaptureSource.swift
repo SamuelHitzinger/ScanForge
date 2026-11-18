@@ -95,6 +95,8 @@ class LabCaptureSource: NSObject {
     /// A disk write failed while recording; the owner should stop the recording.
     var onWriteFailure: ((String) -> Void)?
     private var reportedWriteFailure = false
+    /// The first delivered RGB buffer of a recording has been compared with the selected format.
+    private var checkedRGBSize = false
     private var seedSelected = false
     private var recordingDeadline: Double?
     private var reachedDeadline = false
@@ -109,6 +111,8 @@ class LabCaptureSource: NSObject {
     /// The last ~2 s of CoreMotion samples, for the per-frame attitude/gravity (any thread).
     private let motionLock = NSLock()
     private var recentMotion: [(t: Double, q: [Double], g: [Double])] = []
+    /// |rotation rate| (rad/s) of recent CoreMotion samples, for the "moving too fast" warning.
+    private var recentGyro: [(t: Double, rate: Double)] = []
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var lastPreview = 0.0
     private var centerHistory: [(t: Double, d: Double)] = []
@@ -153,6 +157,7 @@ class LabCaptureSource: NSObject {
             self.writer = writer
             describeNext = true
             reportedWriteFailure = false
+            checkedRGBSize = false
             seedSelected = false
             recordingDeadline = nil
             reachedDeadline = false
@@ -161,6 +166,7 @@ class LabCaptureSource: NSObject {
             droppedDepth = 0
             motionLock.lock()
             recentMotion.removeAll()
+            recentGyro.removeAll()
             motionLock.unlock()
             startMotion(writer)
         }
@@ -227,15 +233,26 @@ class LabCaptureSource: NSObject {
                 "rot_rate": [m.rotationRate.x, m.rotationRate.y, m.rotationRate.z],
                 "user_acc": [m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z],
             ])
-            self?.remember(t: m.timestamp, q: quaternion, g: gravity)
+            let r = m.rotationRate
+            self?.remember(t: m.timestamp, q: quaternion, g: gravity, gyro: (r.x * r.x + r.y * r.y + r.z * r.z).squareRoot())
         }
     }
 
-    private func remember(t: Double, q: [Double], g: [Double]) {
+    private func remember(t: Double, q: [Double], g: [Double], gyro: Double) {
         motionLock.lock()
         recentMotion.append((t, q, g))
         if recentMotion.count > 200 { recentMotion.removeFirst(recentMotion.count - 200) }
+        recentGyro.append((t, gyro))
+        if recentGyro.count > 200 { recentGyro.removeFirst(recentGyro.count - 200) }
         motionLock.unlock()
+    }
+
+    /// Mean |rotation rate| of the CoreMotion samples within 20 ms of `t` (rad/s), nil without any.
+    private func gyroRate(around t: Double) -> Double? {
+        motionLock.lock()
+        defer { motionLock.unlock() }
+        let near = recentGyro.filter { abs($0.t - t) <= 0.02 }.map(\.rate)
+        return near.isEmpty ? nil : near.reduce(0, +) / Double(near.count)
     }
 
     /// The CoreMotion sample nearest to `t`, if one is within 50 ms.
@@ -260,6 +277,8 @@ class LabCaptureSource: NSObject {
         rgbTimes.removeAll { now - $0 > 1 }
         depthTimes.removeAll { now - $0 > 1 }
         let thermal = ProcessInfo.processInfo.thermalState
+        // The phone's rotation rate at this frame, for the "moving too fast" warning; recorded as frame metadata.
+        if frame.rgbTime != nil, let gyro = gyroRate(around: now) { frame.info["gyro_rad_s"] = gyro }
         feedback?.process(&frame)
         var written: (id: Int, rgbStored: Bool)?
         if let writer {
@@ -274,6 +293,17 @@ class LabCaptureSource: NSObject {
                 f.info["motion_association_error_s"] = m.t - now
             }
             f.info["writer_payload_bytes"] = writer.payloadBytes
+            if !checkedRGBSize, let pb = frame.pixelBuffer {
+                // The recording must be the size its manifest names: stop with a failure instead of recording another.
+                checkedRGBSize = true
+                let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+                writer.setManifestValue("rgb_delivered_size", [w, h])
+                if mode == .rearLiDAR, format.avFormat != nil, w != format.width || h != format.height, !reportedWriteFailure {
+                    reportedWriteFailure = true
+                    onWriteFailure?("The camera delivered \(w)×\(h) images instead of the selected \(format.width)×\(format.height). The recording was stopped; choose the other resolution or retake.")
+                    return
+                }
+            }
             written = writer.append(f)
             let failure = writer.failure ?? (profile == .handheld ? writer.videoFailure : nil)
             if let failure, !reportedWriteFailure {
@@ -604,6 +634,10 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         session.addInput(input)
         videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
         videoOut.alwaysDiscardsLateVideoFrames = true
+        // Buffers at the active format's full size, never resized by the system (2026-11-18: the 4032×3024 arm must
+        // be what it says; Apple may otherwise configure smaller output buffers automatically).
+        videoOut.automaticallyConfiguresOutputBufferDimensions = false
+        videoOut.deliversPreviewSizedOutputBuffers = false
         guard session.canAddOutput(videoOut) else { throw LabError.configuration("video output") }
         session.addOutput(videoOut)
         depthOut.isFilteringEnabled = filtered
@@ -926,8 +960,10 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             frame.info["system_pressure_factors"] = device.systemPressureState.factors.rawValue
             let minimum = device.minimumFocusDistance
             frame.info["minimum_focus_distance_mm"] = minimum
-            frame.info["near_focus_guidance_m"] = minimum > 0 ? Double(minimum + 20) / 1000 : HandheldConfig.tooClose
-            frame.info["near_focus_guidance_source"] = minimum > 0 ? "runtime_minimum_plus_provisional_20mm" : "fallback_220mm_unknown_minimum"
+            let minimumMetres: Double? = minimum > 0 ? Double(minimum) / 1000 : nil
+            if let minimumMetres { frame.info["minimum_focus_distance_m"] = minimumMetres }
+            frame.info["near_focus_guidance_m"] = CaptureWarnings.nearLimit(minimumFocusMetres: minimumMetres)
+            frame.info["near_focus_guidance_source"] = minimum > 0 ? "runtime_minimum_plus_10mm_capture_warnings_v1" : "fallback_210mm_unknown_minimum"
             if device.iso >= device.activeFormat.maxISO * 0.95 || device.exposureTargetOffset < -1 {
                 frame.info["exposure_warning"] = "Light may be insufficient: high ISO or underexposure. Add light or pause."
             }

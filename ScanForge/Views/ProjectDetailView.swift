@@ -15,8 +15,12 @@ struct ProjectDetailView: View {
                     if project.captureMode == .handheld && project.reference == nil {
                         Section { HandheldProjectActions(projectID: project.id) }
                         if let error = project.errorMessage { Text(error).foregroundStyle(.orange) }
+                        // Earlier passes (a flip pass keeps the pass before it): each is sent and processed on its own.
+                        ForEach(project.earlierPasses.reversed(), id: \.bundleFolder) { pass in
+                            Section { HandheldProjectActions(projectID: project.id, folder: pass.bundleFolder) }
+                        }
                         Section {
-                            Button("Record another pass") { onRescan(project) }
+                            Button(project.handheld?.hasRecording == true ? "Record flip pass (object turned over)" : "Record a pass") { onRescan(project) }
                             Button("Delete scan", role: .destructive) { confirmDelete = true }
                         }
                     } else {

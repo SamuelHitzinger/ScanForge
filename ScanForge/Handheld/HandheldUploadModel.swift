@@ -10,46 +10,52 @@ final class HandheldUploadModel {
     private var task: Task<Void, Never>?
 
     /// Explicitly start new processing without deleting the recording or old PC identity.
-    func sendAsNewV2Job(projectID: UUID, store: ProjectStore, config: PCServerConfig) {
-        guard !busy, var project = store.project(id: projectID), project.handheld?.hasRecording == true else { return }
-        project.handheld?.prepareNewPCJob()
+    /// `folder` names the pass (its recording folder); nil is the latest pass.
+    func sendAsNewV2Job(projectID: UUID, folder: String? = nil, store: ProjectStore, config: PCServerConfig) {
+        guard !busy, var project = store.project(id: projectID), var info = project.pass(folder), info.hasRecording else { return }
+        info.prepareNewPCJob()
+        project.setPass(info)
         do { try store.save(project) }
         catch { self.error = error.localizedDescription; return }
-        send(projectID: projectID, store: store, config: config)
+        send(projectID: projectID, folder: info.bundleFolder, store: store, config: config)
     }
 
-    func send(projectID: UUID, store: ProjectStore, config: PCServerConfig) {
-        guard !busy, let project = store.project(id: projectID), let info = project.handheld,
+    func send(projectID: UUID, folder: String? = nil, store: ProjectStore, config: PCServerConfig) {
+        guard !busy, let project = store.project(id: projectID), let info = project.pass(folder),
               info.hasRecording else { return }
+        // Every pass is its own PC job; the name says which pass it is (the server groups them by project UUID).
+        let jobName = project.allPasses.count > 1 || info.passRole == "flip" ? "\(project.name) · \(info.passTitle)" : project.name
         busy = true
         error = nil
         message = "Packing recording…"
         let paths = store.paths(for: projectID)
-        let folder = paths.handheldBundle(info.bundleFolder)
+        let recording = paths.handheldBundle(info.bundleFolder)
         let archive = paths.handheldArchive(info.bundleFolder)
         task = Task { [weak self] in
             guard let self else { return }
             defer { self.busy = false; self.task = nil }
             do {
-                guard let manifest = HandheldFiles.manifest(folder), manifest["seed"] != nil else {
+                guard let manifest = HandheldFiles.manifest(recording), manifest["seed"] != nil else {
                     throw LabError.configuration("The recording has no committed object selection. Retake it before sending.")
                 }
-                try await Self.prepareArchive(folder: folder, archive: archive)
+                try await Self.prepareArchive(folder: recording, archive: archive)
                 try Task.checkCancellation()
                 let client = PCServerClient(config: config)
-                let (jobID, result) = try await client.sendHandheld(zip: archive, name: project.name, prompt: project.prompt,
+                let (jobID, result) = try await client.sendHandheld(zip: archive, name: jobName, prompt: project.prompt,
                                                                   resume: info.upload ?? HandheldUploadState()) { state in
-                    guard var current = store.project(id: projectID), current.handheld?.bundleFolder == info.bundleFolder else {
+                    guard var current = store.project(id: projectID), var pass = current.pass(info.bundleFolder) else {
                         throw CancellationError()
                     }
-                    current.handheld?.upload = state
+                    pass.upload = state
+                    current.setPass(pass)
                     try store.save(current)
                     self.message = "Sending to PC… \(Int(state.fraction * 100))%"
                 }
-                guard var current = store.project(id: projectID), current.handheld?.bundleFolder == info.bundleFolder else { return }
-                current.handheld?.pcJobID = jobID
-                current.handheld?.resultURL = result
-                current.handheld?.sentAt = Date()
+                guard var current = store.project(id: projectID), var pass = current.pass(info.bundleFolder) else { return }
+                pass.pcJobID = jobID
+                pass.resultURL = result
+                pass.sentAt = Date()
+                current.setPass(pass)
                 try store.save(current)
                 self.message = "Sent to PC. Segmented scan data will publish automatically; open the result to inspect it."
             } catch is CancellationError {

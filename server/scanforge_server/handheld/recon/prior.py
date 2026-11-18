@@ -39,6 +39,7 @@ the outline guard never stop the reconstruction: the model is built without the 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -181,6 +182,31 @@ def generate(work: Path, cfg: PriorConfig, *, cancel=None) -> Path:
     env = {**os.environ, "HF_HOME": str(root / "hf"), "HF_HUB_OFFLINE": "1", "PYTHONNOUSERSITE": "1"}
     cmd = [str(interpreter(root)), str(script), "--root", str(root), "--work", str(work), "--seed", str(cfg.seed),
            "--steps", str(cfg.steps), "--octree", str(cfg.octree), "--guidance", str(cfg.guidance)]
+    # The generator runs on the GPU and need not give the same bytes twice from the same seed, so a result is kept
+    # with the identity of its inputs (condition photo, conditioning points, generator script and settings) and reused
+    # while they are unchanged (2026-11-18): an unchanged rerun of a scan then gives the same model.
+    out = work / "gen_normalised.ply"
+    stamp = work / "generate.inputs.sha256"
+    # The generator's own code, every weight and configuration file it can load (main model, VAE, conditioning
+    # encoder, scheduler, image processor, the HF cache), by path, size and date: an update at the same installation
+    # path must not reuse a mesh (Sol's reviews, 2026-11-18).
+    def listing(folder, keep=lambda p: True):
+        folder = root / folder
+        if not folder.is_dir():
+            return None
+        return [(p.relative_to(folder).as_posix(), p.stat().st_size, p.stat().st_mtime_ns)
+                for p in sorted(folder.rglob("*")) if p.is_file() and ".git" not in p.parts and keep(p)]
+
+    digest = hashlib.sha256(repr(("prior-generate-v3", cmd[0], cmd[6:], str(root), runtime_identity(),
+                                  listing("Hunyuan3D-Omni", lambda p: p.suffix in (".py", ".yaml", ".yml", ".json")),
+                                  listing("weights"), listing("hf"))).encode())
+    for path in (script, work / "condition.png", work / "points.npy"):
+        digest.update(path.read_bytes() if path.is_file() else b"<missing>")
+    fingerprint = digest.hexdigest()
+    if out.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8") == fingerprint:
+        return out
+    stamp.unlink(missing_ok=True)
+    out.unlink(missing_ok=True)
     log = open(work / "generate.log", "w", encoding="utf-8")
     proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=str(work))
     started = time.monotonic()
@@ -195,10 +221,10 @@ def generate(work: Path, cfg: PriorConfig, *, cancel=None) -> Path:
             time.sleep(0.5)
     finally:
         log.close()
-    out = work / "gen_normalised.ply"
     if proc.returncode != 0 or not out.is_file():
         tail = (work / "generate.log").read_text(encoding="utf-8", errors="replace")[-600:]
         raise RuntimeError(f"generator exited with {proc.returncode}: {tail}")
+    stamp.write_text(fingerprint, encoding="utf-8")
     return out
 
 

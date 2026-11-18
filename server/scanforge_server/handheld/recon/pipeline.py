@@ -179,6 +179,33 @@ class ReconConfig:
     #       earlier scan). Use it only to have unseen surface filled at that risk.
     prior_mode: str = "intersect"
     prior: PR.PriorConfig = field(default_factory=PR.PriorConfig)
+    # Images wider than STANDARD_WIDTH (the 4032x3024 A/B recordings, 2026-11-18, EXISTING-PRODUCTS.md R2) are used
+    # at their own resolution, not silently reduced: the feature network sees the full width (sfm.max_image_side; for
+    # 1920 px images COLMAP's default of 1600 px stays) and stereo crops may be as many times larger than
+    # mvs.max_side as the image is wider than 1920 px. Off: the same pixel budgets as a 1920 px recording.
+    # Only explicit settings are left alone (a max_image_side already set, an mvs.max_side other than its default).
+    full_resolution: bool = True
+
+
+STANDARD_WIDTH = 1920
+
+
+def resolution_policy(config: ReconConfig, width: int) -> tuple[ReconConfig, dict]:
+    """(the config for images ``width`` px wide, a record for the report). Below or at STANDARD_WIDTH, or with
+    full_resolution off, the config is returned unchanged."""
+    from dataclasses import replace
+
+    record = {"image_width": int(width), "full_resolution": False,
+              "feature_max_side": config.sfm.max_image_side or "COLMAP default (1600 px for ALIKED)",
+              "stereo_max_side": config.mvs.max_side, "outline_width": config.hull_width}
+    if not config.full_resolution or width <= STANDARD_WIDTH:
+        return config, record
+    sfm = config.sfm if config.sfm.max_image_side else replace(config.sfm, max_image_side=int(width))
+    default_mvs = M.MvsConfig().max_side
+    mvs = (replace(config.mvs, max_side=int(round(default_mvs * width / STANDARD_WIDTH)))
+           if config.mvs.max_side == default_mvs else config.mvs)
+    record.update(full_resolution=True, feature_max_side=sfm.max_image_side, stereo_max_side=mvs.max_side)
+    return replace(config, sfm=sfm, mvs=mvs), record
 
 
 def depth_verdict(config: ReconConfig, agreement: dict) -> tuple[bool, str | None]:
@@ -196,6 +223,28 @@ def depth_verdict(config: ReconConfig, agreement: dict) -> tuple[bool, str | Non
     return False, (f"at the pose solve's own surface points the stereo depth is a median {gap:.2f} mm off "
                    f"(limit {limit:.2f} mm; {agreement['points']} points, {agreement.get('observations', 0)} "
                    f"observations)")
+
+
+def stereo_check(config: ReconConfig, agreement: dict) -> dict:
+    """Whether the stereo depth was checked against the pose solve's own points (``depth_verdict``), for the report.
+
+    ``checked`` is False when the depth went in unmeasured: fewer than ``stereo_min_agreement_points`` distinct points
+    carry a stereo depth (``state`` "too_few_points"), or the gate is turned off ("gate_off"). Such depth is still
+    judged by the outline guard, but nothing compared it with the solve's points: the gap that refused the real
+    standing ducks (0.85-1.44 mm) would go unnoticed (docs/RECONSTRUCTION.md, "Stereo that was never checked")."""
+    limit = config.stereo_max_point_gap_mm
+    points = int(agreement.get("points") or 0)
+    gap = agreement.get("abs_median_mm")
+    record = {"points": points, "min_points": config.stereo_min_agreement_points, "abs_median_mm": gap,
+              "limit_mm": limit}
+    if limit is None:
+        return {**record, "checked": False, "state": "gate_off",
+                "reason": "the check against the pose solve's points is turned off (stereo_max_point_gap_mm=None)"}
+    if gap is None or points < config.stereo_min_agreement_points:
+        return {**record, "checked": False, "state": "too_few_points",
+                "reason": (f"only {points} distinct pose-solve points carry a stereo depth, fewer than the "
+                           f"{config.stereo_min_agreement_points} needed to measure its agreement")}
+    return {**record, "checked": True, "state": "passed" if gap <= limit else "refused"}
 
 
 def _json(path: Path, value) -> None:
@@ -320,6 +369,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     """One attempt. ``state`` receives the pose source that was used; ``forced`` is the pose-source
     record of a second attempt, which solves the object from its own pixels without asking again."""
     config = config or ReconConfig()
+    config, resolution = resolution_policy(config, int(obs.size[0]))
     state = {} if state is None else state
     segment = segment_value(config.segment)
     if segment == 0:        # the static scene is open, not an object with an outline: its own method
@@ -506,7 +556,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
                       "sampling": config.stereo_sampling, "behind_m": behind,
                       "min_views": min_views,
                       "point_agreement": {k: v for k, v in agreement.items() if k != "per_view"},
-                      "depth_trusted": depth_ok, "point_gap_limit_mm": config.stereo_max_point_gap_mm}
+                      "depth_trusted": depth_ok, "point_gap_limit_mm": config.stereo_max_point_gap_mm,
+                      "check": stereo_check(config, agreement)}
         else:
             stereo = {"used": False, "views": 0}
             if not notes:
@@ -579,6 +630,13 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
                          f"per-view loss p90 {p90_loss:.2f}) and was not "
                          "used; the camera poses are probably less exact than the outline check alone shows. The "
                          "surface is bounded by outlines only.")
+    # Depth that shapes the model without having been compared with the solve's points is said so, in the report
+    # and as a warning: "stereo not checked" (EXISTING-PRODUCTS.md R11).
+    check = stereo.get("check") or {}
+    stereo["not_checked"] = bool(stereo.get("used") and check.get("checked") is False)
+    if stereo["not_checked"]:
+        notes.append(f"Stereo not checked: {check['reason']}. The depth shapes the model with only the outline "
+                     "guard to judge it; its accuracy against the pose solve is unknown.")
     timed("stereo")
 
     def surface(field_in, trim: bool = True):
@@ -754,6 +812,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
                               + ("up is against gravity as the phone's motion sensor measured it" if measured_up is not None
                                  else "the up direction is a guess for display, not a measurement")},
         "pose_source": pose_source,
+        "resolution": resolution,
         "registration": {k: v for k, v in sfm.stats.items() if k != "config"},
         "scale": {k: v for k, v in metric.items() if k != "per_frame"},
         "consensus": agreed.summary(),

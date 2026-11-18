@@ -156,7 +156,8 @@ def test_publish_pointer_last_prunes_work_and_reuses_identical_revision(scan, pi
     assert model["summary"] == {
         "extent_mm": [80.4, 50.2, 30.1], "frames_registered": 12, "frames_trusted": 10,
         "scale": {"metres_per_unit": 0.01, "relative_mad": 0.02}, "stereo_fill": 0.7,
-        "support": {"unobserved": 0.0, "silhouette": 0.4, "stereo": 0.6}, "unobserved_fraction": 0.01}
+        "support": {"unobserved": 0.0, "silhouette": 0.4, "stereo": 0.6}, "unobserved_fraction": 0.01,
+        "stereo_status": "used", "stereo_check": None}       # the fake report has no check (2026-11-18 fields)
     folder = model_dir(root, job)
     kept = sorted(f.relative_to(folder).as_posix() for f in folder.rglob("*") if f.is_file())
     assert [f for f in kept if f.startswith(("sfm/", "mvs/"))] == ["mvs/colmap.log", "sfm/colmap.log", "sfm/sfm.npz"]

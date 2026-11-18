@@ -27,7 +27,10 @@ struct HandheldCaptureView: View {
                             if let error = model.error { Text(error).foregroundStyle(.orange) }
                             HandheldProjectActions(projectID: model.projectID)
                             Button("Keep for later", action: onFinish).buttonStyle(.borderedProminent)
-                            Button(model.workflow == .stationary ? "Record another pass" : "Retake") { model.retake() }
+                            Button("Record flip pass (turn the object over)") { model.recordFlipPass() }
+                            Text("Turn the object upside down where it stands and record it again. Both passes stay in this scan; each is sent and processed on its own.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("Retake this pass") { model.retake() }
                         }.padding()
                     }
                 case .failed:
@@ -54,6 +57,13 @@ struct HandheldCaptureView: View {
 
     private var intro: some View {
         Form {
+            if model.passRole != .first {
+                Section(model.passRole == .flip ? "Flip pass" : "Retake") {
+                    Text(model.passRole == .flip
+                         ? "Turn the object over (upside down) so the side it stood on faces up, put it back in the same place, then record it like the first pass."
+                         : "This recording replaces the latest pass. The earlier recording stays on this iPhone.")
+                }
+            }
             Section {
                 Text(HandheldCaptureModel.introCopy).font(.headline)
                 Text("For rigid, matte, textured objects, 5–30 cm across. Glossy, transparent, symmetric or deformable objects may not reconstruct reliably. Show an asymmetric feature, add removable texture, or use static Object Capture.")
@@ -69,6 +79,11 @@ struct HandheldCaptureView: View {
                 Text("If you flip or reposition a stationary object, stop and start a new pass. Passes are linked for organization; alignment is separate.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if model.sensor == .avfLiDAR {
+                    Picker("Resolution", selection: $model.resolution) {
+                        ForEach(CaptureResolution.allCases) { Text($0.title).tag($0) }
+                    }
+                    Text("4032 × 3024 is an A/B trial: the same LiDAR depth, 2.1× the pixels across, about 4× the file size. Record each print both ways in a random order.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Picker("Exposure", selection: $model.exposurePolicy) {
                         ForEach(CaptureExposurePolicy.allCases) { Text($0.title).tag($0) }
                     }
@@ -129,6 +144,7 @@ struct HandheldCaptureView: View {
                 if model.state == .scanning {
                     Text(String(format: "%.0f / 60 s", model.scanElapsed)).monospacedDigit()
                 }
+                Text(model.captureLabel).font(.caption2).foregroundStyle(.secondary)
                 Text(model.liveGuidanceEnabled ? "Live guidance is heuristic, not a reconstruction or completeness measurement." : "Feedback is approximate. It does not measure how many sides have been seen.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Stop and keep recording") { model.stop() }.buttonStyle(.borderedProminent)

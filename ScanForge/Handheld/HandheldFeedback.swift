@@ -21,7 +21,9 @@ final class HandheldFeedback {
         /// The box keeps a margin to the image edges.
         var inFrame = true
         var blurry = false
+        /// The two capture warnings (CaptureWarnings): already held and debounced, ready to show.
         var tooFast = false
+        var tooClose = false
         /// Median depth in the box (m).
         var distance: Double?
         var distanceState = "unavailable"
@@ -41,10 +43,8 @@ final class HandheldFeedback {
         static let edgeMargin: CGFloat = 0.02
         /// Sharpness below this share of the recent best (decaying over ~10 s) is "blurry".
         static let blurRatio = 0.35
-        /// Normal flow in the box, native pixels per second (~3 px per frame at 30 fps).
-        static let maxFlowPxPerSecond = 90.0
-        /// Box centre speed, image heights per second.
-        static let maxBoxSpeed = 0.6
+        // Until 2026-11-18 "too fast" was also box speed > 0.6 image heights/s or flow > 90 native px/s; it is now
+        // CaptureWarnings.tooFast (gyro rate or predicted blur, thresholds from recordings).
         /// Tracker and measurements run on every n-th RGB frame.
         static let every = 2
         /// Grid cell (native pixels) of the frame-difference flow.
@@ -73,6 +73,7 @@ final class HandheldFeedback {
     private var lastCentre: (p: CGPoint, t: Double)?
     private var grid: Grid?
     private var best: (value: Double, t: Double)?
+    private var warnings = CaptureWarnings.Monitor()
     private let calibratedRear: Bool
     private let fps: Double
     private var distanceAssociation = CalibratedDistance()
@@ -172,6 +173,8 @@ final class HandheldFeedback {
             state.lostSeconds = max(0, t - (lostAt ?? t))
             state.blurry = false
             state.tooFast = false
+            state.tooClose = false
+            warnings.reset()
             lastCentre = nil
             return
         }
@@ -204,6 +207,9 @@ final class HandheldFeedback {
         if !state.tracking {
             result.state = "target_not_tracked"; result.median = nil; lastDistance = nil
         } else if let value = result.median, let time = result.depthTime { lastDistance = (value, time) }
+        // "Too close": the median of the fresh readings of the last 0.5 s (CaptureWarnings).
+        state.tooClose = state.tracking && warnings.distance(result.median, minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, at: now)
+        if state.tracking { frame.info["warning_too_close"] = state.tooClose }
         else if !["no_depth", "depth_flagged_drop", "no_roi_within_tolerance", "roi_not_yet_available"].contains(result.state) { lastDistance = nil }
         state.distance = nil; state.distanceAge = nil; state.distanceExpiresAt = nil; state.distanceState = result.state
         if let lastDistance, now >= lastDistance.time, now - lastDistance.time <= CalibratedDistance.displaySeconds {
@@ -220,19 +226,18 @@ final class HandheldFeedback {
     }
 
     private func measure(_ pb: CVPixelBuffer, box: CGRect, time t: Double, frame: inout RGBDRecordingWriter.Frame) {
-        let aspect = Double(CVPixelBufferGetWidth(pb)) / Double(max(CVPixelBufferGetHeight(pb), 1))
-        var tooFast = false
-        let centre = CGPoint(x: box.midX, y: box.midY)
-        if let last = lastCentre, t > last.t {
-            let dx = Double(centre.x - last.p.x) * aspect, dy = Double(centre.y - last.p.y)
-            tooFast = (dx * dx + dy * dy).squareRoot() / (t - last.t) > Limits.maxBoxSpeed
-        }
-        lastCentre = (centre, t)
+        let width = CVPixelBufferGetWidth(pb)
+        lastCentre = (CGPoint(x: box.midX, y: box.midY), t)
+        // "Moving too fast" (2026-11-18, CaptureWarnings): predicted blur of the object (normal flow in its box times
+        // the exposure) as a share of the image width, the phone's rotation during the exposure, or sharpness well
+        // below the recent best; each held 0.25 s.
+        var flowPxPerSecond: Double?
+        var sharpnessRatio: Double?
 
         if let luma = Self.luma(pb, box: box, previous: grid) {
             if let flow = luma.flowCells, let previous = grid, t > previous.t {
                 let pxPerSecond = flow * Double(Limits.cell) / (t - previous.t)
-                tooFast = tooFast || pxPerSecond > Limits.maxFlowPxPerSecond
+                flowPxPerSecond = pxPerSecond
                 frame.info["roi_flow_px_per_s"] = pxPerSecond
                 if let exposure = frame.info["exposure_s"] as? Double {
                     frame.info["roi_predicted_blur_px"] = pxPerSecond * exposure
@@ -251,12 +256,18 @@ final class HandheldFeedback {
             best = (max(decayed, luma.sharpness), t)
             let settled = trackingSince.map { t - $0 > 1 } ?? false
             state.blurry = settled && luma.sharpness < Limits.blurRatio * (best?.value ?? 0)
+            if settled, let top = best?.value, top > 0 { sharpnessRatio = luma.sharpness / top }
         }
-        state.tooFast = tooFast
+        let motion = CaptureWarnings.Motion(flowPxPerSecond: flowPxPerSecond, gyroRadPerSecond: frame.info["gyro_rad_s"] as? Double,
+                                            exposureSeconds: frame.info["exposure_s"] as? Double, imageWidth: width,
+                                            sharpnessRatio: sharpnessRatio)
+        state.tooFast = warnings.motion(motion, at: t)
+        frame.info["warning_moving_too_fast"] = state.tooFast
         if !calibratedRear { state.distance = nil }
         if !calibratedRear, let depth = frame.depth, let size = frame.depthSize {
             state.distance = Self.medianDepth(depth, width: size.0, height: size.1, box: box)
             if let distance = state.distance { frame.info["roi_distance_m"] = distance }
+            state.tooClose = warnings.distance(state.distance, minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, at: t)
         }
     }
 
@@ -275,6 +286,7 @@ final class HandheldFeedback {
             lastCentre = nil
             best = nil
             grid = nil
+            warnings.reset()
             state = State(roi: box, tracking: true)
         }
     }
