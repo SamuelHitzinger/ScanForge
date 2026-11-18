@@ -149,6 +149,178 @@ fits the key. A scan of `revolve_vase` can sit at any turn about its axis; that 
 Per-feature measurement (plane fits, sphere fits, hole depths from `features`) is not
 written yet; the manifest holds what it needs.
 
+## Composite set (development loop)
+
+Five objects for the loop: print, scan, compare with the CAD, improve the pipeline, repeat.
+Each one is hand-sized (largest extent 60 to 95 mm) and stands on the table. Each combines many
+of the features above instead of isolating one. Builder: `server/benchmarks/make_composite_models.py`.
+It imports `make_print_models.py` and reuses its Booleans, meshing, weld, printability checks,
+pictures and inspection sheet; the twenty objects above are unchanged and still byte-identical.
+Tests: `server/tests/test_print_composite.py`.
+
+```powershell
+& $py server/benchmarks/make_composite_models.py "$env:USERPROFILE\ScanForgeServer\data\print_models\composite_v2"
+```
+
+Version 2 (`print-benchmark-composite-v2`, folder `composite_v2`) replaces version 1
+(`composite_v1`, kept unchanged on disk). The duck-like creature is gone; object 03 is now the
+official 3DBenchy, and the other four are more complex.
+
+The builders hold the printed size directly (no `--scale`); `--only`, `--quality` and `--list`
+work as above. `--benchy PATH` points at the local copy of the official 3DBenchy STL; the default
+is `data/print_models/sources/3dbenchy_official/3DBenchy.stl`.
+
+The build fails if an object:
+- is outside 60 to 95 mm;
+- has the wrong genus;
+- lacks a grip region;
+- has more than 2 mm2 of facets past 47 degrees;
+- or if the five plain prints need more than 150 g.
+
+These come on top of the checks of the twenty. Only the Benchy may waive checks (see the
+exceptions below).
+
+| # | Name | Size mm | g | Features |
+|---|---|---|---|---|
+| 01 | `control` | 80 x 62 x 59 | 28 | rock: half ellipsoid with six noise octaves (40 to 1.8 mm, 2.8 to 0.06 mm); a curved crack across the top, down to z 30 (1.6 mm wide at its floor, widening upwards, about 25 mm deep at the summit); a V slot 9 mm deep down one side (1.4 to 4.1 mm wide); a cave 10 mm below the convex hull whose roof slopes at 51 degrees; a crater 8 mm below the hull on the top, where no outline shows it; plain grip band below 9 mm |
+| 02 | `mechanical` | 94 x 51 x 33 | 30 | planes; 45 degree chamfer, 30 degree bevel, 60 degree ridge flanks, 70 degree ridge end; vertical fillets r 8, 3, 1.5 and an edge fillet r 4 beside sharp edges; stair with risers 0.6, 1.2, 2.4, 4.8, 9.6 mm; blind holes 9/4.5, 7.5/7.5, 6/12, 4.5/13.5 mm; counterbore 10 x 3 mm on a 5 mm through hole; 90 degree countersink 11 to 5 mm, 15 mm deep; 3 x 13 mm through slot; 6 mm hole 21 mm deep met by a 5 mm teardrop cross hole from the back face; a 10 mm chamber seen only through a 2 mm slit; "SF" engraved 0.9 mm (1.4 mm strokes); grooves 0.6, 0.9, 1.2 mm deep in the front face and ribs 0.6, 0.9, 1.2 mm high on the back (2 mm wide); 4.6 mm ridge slot; genus 3 |
+| 03 | `benchy` | 60 x 31 x 48 | 11 | the official 3DBenchy, unmodified: 40 degree bow overhang, roof and window bridges, cargo box (inside 8 x 7 x 9 mm), 10.5 x 9.5 mm front window, 9 mm round rear window with 12 mm flange, two arched doors, roof 23 mm long tilted 5.5 degrees, chimney (7 mm top) with a 3 mm hole 11 mm deep, two 4 mm hawsepipes, slanted rod holder, 0.1 mm name plate; genus 5 |
+| 04 | `thin_parts` | 93 x 44 x 27 | 21 | fins 1.2 to 3 mm; pins 3, 4, 5 mm; cones from 6 and 7.5 mm to a 1.5 mm tip; 1.8 mm C wall; a 2 mm lattice wall with 10 diamond (45 degree) through holes (3.4 mm sides, 1.56 mm bars); a pointed arch (8 mm opening, 2 mm band); a wall tapering from 3 to 1.2 mm; a 1.6 mm shelf leaning at 45 degrees; a post with a two-turn helical rib (pitch 8 mm, 45 degree underside); a loop with a 9 mm teardrop hole; genus 12 |
+| 05 | `near_symmetric` | 57 x 57 x 81 | 26 | goblet-like vase with twelve flutes 2 mm deep on the belly (z 17 to 56), so every side looks alike. It is an open cup: 3 mm walls from a floor at 54 mm, 21 mm opening, 46.8 mm wide inside. One key, 3.6 mm wide and 1.8 mm deep, at azimuth 0 from 64.2 mm through the lip |
+
+The five plain prints need about 116 g together, below the 150 g budget. That is with two walls
+and 5 % infill, by the same rule of thumb as above: 0.9 mm shell plus 5 % of the rest, PLA. The
+rule is geometric, not slicer output; it gives 771 g for the twenty, against the 750 g stated.
+
+Objects 01 to 04 cannot be turned onto themselves (tested: every turn in 30 degree steps, and
+the half turns, leaves at least 5 % of the volume outside). `near_symmetric` fits itself at
+every 30 degree turn about z, except at the key; turns between those miss the flutes. Register
+the body, try the twelve turns, and keep the one that fits the key, as with `keyed_prism`.
+
+**3DBenchy.** The file is the official single-part STL from the Creative Tools repository
+linked from 3dbenchy.com:
+- URL: https://github.com/CreativeTools/3DBenchy, `Single-part/3DBenchy.stl`;
+- commit `b542785` (2016-10-21);
+- 11 285 384 bytes;
+- SHA-256 `6ab57f1c3f8e86bc3cbd302c6fa6270acf06277c6335454e922419c25d42e97e`.
+
+It lives in its own folder `data/print_models/sources/3dbenchy_official/`. That folder also holds
+the official multi-part files, used only to locate features. The builder reads the file as bytes,
+refuses any other hash, and parses it as a binary STL with numpy only.
+`stl/03_benchy.stl` is the official file, byte for byte.
+
+The reference is the same mesh with one true defect removed. 552 of the 225 706 triangles have
+two bit-identical corners: they have zero area, and with them in, 493 edges belong to four to
+eight triangles. The builder merges bit-identical vertices and drops those 552 triangles. The
+result is a closed 2-manifold of genus 5, and its volume, 15.551 cm3, matches the published
+15.55 cm3. No vertex moves (tested: the vertex set equals the file's corners).
+
+The features in the manifest come from the published dimensions (3dbenchy.com/dimensions and
+/features), placed by the official multi-part files and by ray casts on the mesh:
+- box top 15.5 mm; cargo box inside 8 x 7 mm, 9 mm deep;
+- chimney hole 3 mm, 11 mm deep; chimney top 7 mm;
+- front window 10.5 x 9.5 mm; rear window 9 / 12 mm with a 0.3 mm flange;
+- hawsepipes 4 mm with a 0.3 mm flange;
+- doors;
+- roof 23 mm long, tilted 5.5 degrees;
+- bow overhang 40 degrees to the bed;
+- rod holder;
+- name plate 0.1 mm proud.
+
+**Licence.** 3DBenchy was long distributed under a no-derivatives licence. 3dbenchy.com now
+publishes it under CC0 1.0 (public domain, checked 2026-11-17); its licence page still
+asks for credit (#3DBenchy, 3DBenchy.com) and for the original STL to be used unchanged for
+comparisons. This set keeps the plain STL byte-identical and is for private, non-commercial
+test use. Do not redistribute the composite files; whoever needs them gets the Benchy from
+3dbenchy.com.
+
+**Grip zone.** Each object has a part to hold it by in hand-held scans:
+- `control`: the plain lowest 9 mm of the rock;
+- `mechanical`: the tang;
+- `benchy`: the lower hull sides below 6 mm, between the cargo box and the bow;
+- `thin_parts`: the tab;
+- `near_symmetric`: the stem and foot.
+
+It is a `region` named `grip` in `features`, with `exclude_from_scoring: true`: leave every
+surface point in that box out of the scores, because fingers cover it. No scored feature lies in
+it (tested).
+
+**Speckle (optional second colour).** For a multi-colour printer each object also has irregular
+dots inlaid flush into the surface:
+- 1.6 to 2.6 mm across (equivalent diameter; at most 3.3 mm long);
+- outlines at least 2 mm apart;
+- 0.6 mm deep below the tangent plane at the dot centre;
+- a fixed seed (20261117 + id).
+
+Dots are kept off:
+- edges, grooves, and anything thinner than 2.4 mm;
+- surfaces facing more than 20 degrees below horizontal;
+- any place where the body round a pocket would start in mid-air (such dots are dropped and the
+  cut is redone);
+- on the Benchy, boxes 1 mm round every fine detail: chimney, cargo box, windows, doors,
+  hawsepipes, rod holder, name plate, and the underside with its lettering.
+
+They cover 5 to 6 % of the surface of the rock, `mechanical` and the vase, 3 % of `thin_parts`
+(plate and tab), and 1 % of the Benchy (33 dots on deck, roof and upper hull).
+
+| File | Use |
+|---|---|
+| `stl/NN_name.stl` | the plain body: the default print; its surface is the reference (for 03, the official file) |
+| `stl/NN_name_speckle_body.stl` + `stl/NN_name_speckle_dots.stl` | colour 1 and colour 2, same coordinates; together exactly the plain body |
+| `reference/NN_name.ply` | the plain surface in metres, for `compare_models.py` |
+| `reference/NN_name_speckle.ply` | the same surface in metres with the dot outlines imprinted and per-vertex colours (dot or not), for a synthetic renderer; vertices are not shared across a dot outline, so use the plain PLY for geometry |
+| `previews/NN_name_speckle.png` | the speckled look; `contact_sheet.png` shows plain and speckled side by side |
+
+The speckle replaces the marker speckle of the twenty only on a multi-colour printer. Mind the
+purge: on a single-nozzle printer that swaps filament (AMS, MMU), almost every layer holds dots,
+so every layer costs two swaps. The purged filament can then be several times the object's own.
+A tool changer, or purging into infill, avoids most of that. Print the plain body first in any
+case: the plain look is the harder test, `near_symmetric` above all (the speckle breaks its
+symmetry).
+
+`manifest.json` holds, per object:
+- `datums`;
+- `features`, each scorable feature with its geometry: planes with extents, holes with depth,
+  counterbore, countersink, cross hole, pocket, text, grooves, ribs, fillets, edges, the crack,
+  slot, cave and crater with their depth below the convex hull, the lattice hole centres, the
+  helix, the arch, the tapering wall, the shelf, flutes, cup and key, and the Benchy's published
+  features;
+- the grip region;
+- the filament estimate;
+- `rule_exceptions`;
+- the speckle (seed, rules, keep-out boxes, dot centres, sizes and gaps).
+
+For the Benchy, `datums.source` and `datums.repair` record the origin and the repair.
+
+**Exceptions to the rules above.**
+- `thin_parts`: the cone tips end at 1.5 mm, as in `pin_array` (where a cone is cut off is the
+  measurement). The tapering wall ends at exactly 1.2 mm.
+- `control`: the overhang fill under the cave roof and the noise rises at about 51 degrees, and
+  marching cubes leave under 1 mm2 of facets just past 47 degrees.
+- `mechanical`: the hidden chamber's shoulders and the teardrop cross hole rise at exactly 45
+  degrees.
+- `benchy`: waives the rules by design, because it is a torture test that prints without
+  supports:
+  - overhangs past 45 degrees (bow, roof underside, window and door tops; 529 mm2);
+  - 0.3 mm flanges and a 0.1 mm name plate under the 1.2 mm rule;
+  - heights off the 0.3 mm grid;
+  - three islands of the stern sign up to 0.13 mm from material (they print on the perimeter
+    below);
+  - edges down to 0.999 um from its 0.001 mm tessellation (no reader merges them in the metre
+    reference).
+
+**Below what a phone resolves at about 25 cm.** A phone camera at 25 cm sees about 0.1 to
+0.15 mm per pixel. Depth from multi-view stereo on plain PLA is good to roughly 0.3 to 0.5 mm.
+So these are expected to be missing or merged; record whether they show:
+- the Benchy's 0.1 mm name plate and its lettering under 2 mm;
+- its 0.3 mm flanges;
+- the 0.6 mm groove and rib of `mechanical` (0.9 mm is marginal);
+- the rock's finest noise octaves (1.8 and 2.6 mm wavelength, 0.06 and 0.12 mm amplitude);
+- the floor of the 1.6 mm crack;
+- the inside of the hidden chamber and of the 2 mm slit;
+- the 1.2 mm fin;
+- the helix underside.
+
 ## Not covered
 
 Single-colour rigid prints cannot test colour texture and its misleading edges, gloss,
