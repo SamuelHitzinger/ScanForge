@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// EdgeTAM prompt coordinates for the unmirrored native capture image.
 struct CaptureSeedPrompt: Sendable {

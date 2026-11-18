@@ -123,8 +123,9 @@ not apply the same correction twice.
 
 The worker copies up to 1280×960 luma from the exact writer-admitted RGB frame, at most
 2.5 times/s and only while ready. Calibration, SIFT, matching and graph solving run
-on its own single-flight utility queue. It retains at most 160 sparse frames, each
-with at most 500 features; it does not retain camera pixel buffers. Detection uses the
+on its own single-flight utility queue. OpenCV's internal parallelism is limited to one
+thread before feature work starts. It retains at most 160 sparse frames, each with at
+most 500 features; it does not retain camera pixel buffers. Detection uses the
 masked object's bounding rectangle with context. The descriptor budget is applied
 after masking, so background features cannot consume it. OpenCV is pinned to
 [4.12.0](https://github.com/yeatse/opencv-spm/tree/4.12.0), whose package pins its
@@ -168,9 +169,10 @@ packets, versus 28,849 before correction. These counts are not completeness scor
 The comparison at `dist/coverage-preview/drift-mesh-comparison.png` uses actual Swift
 fusion, with neutral shading because focus/motion grading was not replayed.
 
-On the host, cropped feature detection took 6.21 s and all matching 21.28 s across
-148 events; the largest graph solve took 70.44 ms. The sparse archive is bounded to
-about 42.6 MB, but measured whole replay peak RSS was about 297 MB because SIFT also
+On the host with one OpenCV thread, cropped feature detection took 8.60 s and all
+matching 36.05 s across 148 events; the largest graph solve took 70.44 ms. Its matches
+and key journal were byte-identical to the earlier unrestricted-thread run. The sparse
+archive is bounded to about 42.6 MB, but measured whole replay peak RSS was 241 MiB because SIFT also
 needs temporary image pyramids. These are CPU-host measurements, not iPhone timing
 or memory results. No change to recording resolution, cadence, exposure, or PC
 reconstruction was made by this drift fix.

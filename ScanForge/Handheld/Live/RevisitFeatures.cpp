@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
 
 namespace scanforge::revisit {
 namespace {
@@ -20,8 +21,14 @@ bool validSize(int width, int height) {
 }
 double pixelScale(const Frame& frame) { return static_cast<double>(frame.width) / imageWidth; }
 
-// OpenCV's RNG is thread-local. Preserve the caller's stream and do not change
-// the global thread pool, which is also used by other capture workers.
+// This module is the app's only OpenCV client. Configure its global pool once,
+// before feature work: a utility job must not fan out across capture cores.
+void configureWorker() {
+    static std::once_flag once;
+    std::call_once(once, [] { cv::setNumThreads(1); });
+}
+
+// OpenCV's RNG is thread-local. Preserve the caller's random stream.
 struct ScopedRNG {
     std::uint64_t previous = cv::theRNG().state;
     ScopedRNG() { cv::theRNG().state = 0x5346524556495349ULL; }
@@ -144,6 +151,7 @@ std::shared_ptr<const Frame> detect(const cv::Mat& gray, const cv::Mat& exactMas
 std::shared_ptr<const Frame> detect2D(const cv::Mat& gray, const cv::Mat& exactMask,
     const cv::Matx33d& rgbK) noexcept {
     try {
+        configureWorker();
         ScopedRNG rng;
         if (gray.type() != CV_8UC1 || exactMask.type() != CV_8UC1
             || !validSize(gray.cols, gray.rows) || exactMask.size() != gray.size()
@@ -219,6 +227,7 @@ std::shared_ptr<const Frame> withDepths(const Frame& input, const std::vector<fl
 
 std::optional<MatchResult> match(const Frame& source, const Frame& target) noexcept {
     try {
+        configureWorker();
         ScopedRNG rng;
         if (!validFrame(source) || !validFrame(target)) return std::nullopt;
         cv::BFMatcher matcher(cv::NORM_L2);

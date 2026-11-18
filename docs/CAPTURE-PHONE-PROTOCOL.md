@@ -154,7 +154,7 @@ maximum time. A nonzero accepted count must eventually appear in the rebuilt mes
 revision; a recording ending while background work is pending may omit that work.
 
 Use Xcode/device memory diagnostics when available: the sparse archive has a 42.6 MB
-bound, but SIFT's temporary allocations made the host replay peak about 297 MB. Host
+bound, but SIFT's temporary allocations made the single-thread host replay peak 241 MiB. Host
 timing and memory do not establish phone performance. Check expansion/orbit controls
 while a correction rebuilds the mesh, and verify no old and corrected surfaces remain
 as permanent duplicates. Repeated views must not erase measured thin edges.

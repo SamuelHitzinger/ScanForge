@@ -132,10 +132,11 @@
     "comparisons": 10296,
     "mean_features": 328.257,
     "max_features": 498,
-    "detect_ms": 6209.28,
-    "match_ms": 21279.9,
-    "wall_ms": 29002.3,
-    "peak_rss_kb": 297288
+    "detect_ms": 8599.13,
+    "match_ms": 36045.3,
+    "wall_ms": 46139.4,
+    "peak_rss_kb": 246476,
+    "threads": 1
   },
   "independent_surfaces": {
     "baseline": {
@@ -180,7 +181,7 @@
   "source_sha256": {
     "ScanForge/Lab/MetricPoseGraph.swift": "f483d71bd0e1d3a493f3063b6c353546b1fd404e1a4b32581960f3f48484ffa0",
     "ScanForge/Lab/ObjectCoverageGraph.swift": "0714c85f08e2ac6f9a127c80bdd5393a3122f0897dd8ebc9f1fb24fd49ae6029",
-    "ScanForge/Handheld/Live/RevisitFeatures.cpp": "e3600f2b328b0867ce5b7f0472268bb90b974ed64b50f7ae3f5a80827290bace",
+    "ScanForge/Handheld/Live/RevisitFeatures.cpp": "fbe2a3d6e01dc6e1b30a5722b186ebcc5b1d9bffbae897f87a2fc5acf53e5b1f",
     "ScanForge/Handheld/Live/RevisitFeatures.hpp": "472c864b42148ff395d51afb4cf1ab502a1775043c08a8bcf0045ce94b7159b8",
     "ScanForge/Handheld/Live/CaptureObjectRevisits.swift": "9d2c7c6ecbcdaf34a7951aedafb77c8329bae32b541848a6f60208ee604d8175",
     "ScanForge/Handheld/Live/CaptureSurfaceMesh.swift": "7d7ee3ba96a866637bf2f7ec667963603b2ed866ed7dbfa23841ed520aef2591"
@@ -208,5 +209,17 @@
     "Fixture B without revisits remains unchanged, including existing drift",
     "Real endpoint retains 1.89cm / 8.72degree error",
     "Host peak memory is not device memory"
-  ]
+  ],
+  "frontend_previous_unbounded_threads": {
+    "frames": 148,
+    "bank": 148,
+    "links": 6,
+    "comparisons": 10296,
+    "mean_features": 328.257,
+    "max_features": 498,
+    "detect_ms": 6209.28,
+    "match_ms": 21279.9,
+    "wall_ms": 29002.3,
+    "peak_rss_kb": 297288
+  }
 }
