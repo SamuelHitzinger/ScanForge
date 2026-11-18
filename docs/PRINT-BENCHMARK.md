@@ -126,6 +126,32 @@ measured values used instead of the nominal ones.
   the underside of every object differ between them.
 - Three recordings per object and look. Compare methods on the same recordings.
 
+### Scan protocol (2026-11-18)
+
+The capture app of 2026-11-18 (CAPTURE-INPUT-QUALITY.md, "2026-11-18") is frozen for the series: same build,
+same settings, for every print. Its device checks (protocol in the 2026-11-18 report) must pass first.
+
+1. **Before scanning, measure each print** with calipers and fill `measured_mm` in `inspection_sheet.csv` (a
+   copy per print, named after it). Measure each value three times and write the median. For `ball_bar` also note
+   the outside distance between each pair of balls (centre spacing = that minus the two radii) in a comment
+   column; the scorer maps overall sizes, risers, ball diameters, hole and counterbore diameters, pad heights and
+   the key depth (`score_print.py --measured`). Write down printer, filament, layer height and slicer profile.
+2. **Light and place:** the same diffuse light for every recording; the print on the same matte sheet; phone at
+   about 30 cm (the "too close" warning starts at 21 cm).
+3. **Settings on the intro screen:** Workflow "Stationary object" for the standing track, "In hand" for the hand
+   track; Exposure "Legacy" (the default; do not change it during the series); Resolution 1920 × 1440 or 4032 ×
+   3024 (the A/B arm; see 5); Live guidance as you had it (do not change during the series).
+4. **Pass 1:** tap the object, wait for the countdown, record a full turn (walk round it standing; turn it in the
+   hand). If "Moving too fast" shows, slow down until it goes; if "Too close", step back.
+5. **A/B:** record each print at both resolutions in the same sitting, in a random order written down beforehand
+   (for example a coin flip per print), same light, same distance and the same motion.
+6. **Flip pass (standing track):** on the "Recording saved" screen tap **Record flip pass (turn the object
+   over)**, turn the print upside down in the same place and record it again. It keeps the workflow and
+   resolution of pass 1. Use **Retake this pass** only to replace a failed pass.
+7. **Send to PC** every pass (each is its own job; the project screen lists all passes). Keep the recordings on
+   the phone until the PC has them.
+8. Three recordings per object, look and arm; plain look first, speckled second.
+
 ## Score
 
 ```powershell
@@ -146,8 +172,263 @@ correctly: size ratio +1.8 to +2.1 %, median distance 0.07 to 0.08 mm with free 
 twelve turns, so try all twelve (`datums.turns_of_the_body_without_key`) and keep the one that
 fits the key. A scan of `revolve_vase` can sit at any turn about its axis; that is correct.
 
-Per-feature measurement (plane fits, sphere fits, hole depths from `features`) is not
-written yet; the manifest holds what it needs.
+Per-feature measurement: `score_print.py`, see "Per-feature score (2026-11-18)" below.
+
+## Per-feature score (2026-11-18)
+
+**Measured** = numbers produced by running the scorer on simulated scans; **inferred** = expectations not yet
+checked against a real scan. Composite support: `mechanical` is covered (planes, stair, holes, counterbore,
+grooves, ribs); most features of `control`, `benchy`, `thin_parts` and `near_symmetric` are reported as
+`not_supported` (cavities, flutes, fins, pins, lattice, helix) and only their planes and overall sizes are scored.
+
+```powershell
+& $py server/scripts/recon/score_print.py <scan.glb> --manifest "$env:USERPROFILE\ScanForgeServer\data\print_models\v3\manifest.json" --object 02_ball_bar [--measured inspection_sheet.csv] [--out result.json]
+```
+
+Library: `server/scanforge_server/handheld/recon/feature_score.py`; tests: `server/tests/test_feature_score.py`.
+The scan may be in metres or millimetres and in any pose. The output is JSON schema
+`scanforge-print-score-v1` plus a short table.
+
+### What it measures
+
+Each feature in `manifest.json` is fitted locally from the scan points near it, with the CAD value beside it, in
+the style of VDI/VDE 2634 Part 2:
+
+| Kind (manifest) | Measured on the scan |
+|---|---|
+| `sphere` | Least-squares sphere on the points within 2 mm of the nominal ball, above `usable_above_z_mm` (no stem). Reports: diameter error (size); form = range of the radial residuals (probing error PF); RMS and p90 of the residuals; centre. |
+| sphere pairs | Distance between fitted centres against `centre_distance_*` (VDI SD). This is a length, and a probing size error does not change it. |
+| `plane` | Least-squares plane on the inner part of the face: at least 1.5 mm from every edge, from the exact CAD triangles. Faces without extents in the manifest work too. Reports: flatness (range, RMS, p90), offset along the normal, normal error, and the angles in `dihedral_deg` / `incline_deg`. |
+| `tread_*` planes | Step heights plane to plane, along one normal fitted to both treads (`riser_mm` chains, e.g. mechanical `top` -> `tread_0`). |
+| `edge` (V-groove, concave) | Rays cast on the scan mesh down the groove's opening direction, across the apex line, every 0.5 mm. The deepest hit per station is taken, then the median over stations. The reference is a plane fitted to the surrounding surface 1.5 to 3.5 mm beside the opening. Its scan points must face the opening within 20 degrees, and its CAD ring keeps 0.5 mm from the face's edges, so a chamfer or fillet beside it is not taken for it. Reports: depth, and recovered / nominal. |
+| `hole`, `counterbore` | Floor depth by rays on the axis disc (or the bore annulus) against the plane round the opening. Wall diameter by a circle fit on the wall, 1.5 mm from the floor and the rim. |
+| `region` with `step_mm`, `depth_mm` / `height_mm` | Pads, pockets, engraved grooves, embossed ribs and the prism key. The opening side is found from the CAD. Median floor / top level against the surrounding plane. |
+| `region` with `bar_width_mm` | Modulation = median height at the bar centres minus at the gap centres, over the bar height. |
+| `chirp` | Per wavelength window: a sinusoid of the known phase law (with taper window) fitted to the ripple profile from rays. Reports: recovered / true amplitude. |
+| unlisted planar CAD faces | Scored too, as `implicit_*` planes: ends, sides, base, the groove_fan top. They give the overall sizes. |
+
+Statuses:
+- `scored`;
+- `absent`: fewer than 25 scan points, under 10 % of the feature's CAD surface covered, or under half the probe
+  stations hit. An absent feature is never an error of zero, and it never counts as recovered in a ladder;
+- `ill_conditioned`: a sphere fitted from a cap under 90 degrees, or a plane whose points span under 30 % of its
+  face along either axis. No number is reported;
+- `deviates`: a plane or sphere where scan points lie on the usable face but 2 to 10 mm off it, more than 2 mm
+  from any CAD surface, and seen from outside along the face normal (closed bubbles inside a scan do not count). This is a bulge, dent or blob that the 2 mm selection band would otherwise hide. The
+  feature gets this status when more than 2 % of the face's points are out, or when one connected patch of them
+  exceeds 0.5 mm2. The fit's numbers are kept in `beyond_band` (share, area, largest patch, max deviation), but
+  the feature is left out of the summaries, and steps and lengths built on it are not scored;
+- `no_reference`: a depth or height (groove, hole, counterbore, pad, pocket, engraved, embossed, key) needs a
+  plane fitted to the scanned surface round the opening. With fewer than 12 scan points there, no number is
+  given, and the feature never counts as recovered. There is deliberately no fallback to the CAD level: that
+  would be a depth against the registration;
+- `not_supported`: with the reason. These are countersink, teardrop hole, fillet radius, text, regions without a
+  depth (through slot, hidden chamber, ridge slot), convex edges with no surface beside them facing the same way
+  (mechanical ridge apex, bevel, nosings), revolution / flutes / cavity / ring / cylinder / cone / lattice /
+  helix ...
+
+Ladders: the hardest member whose recovered size is at least 50 % of nominal (`smallest_recovered`) and at
+least 90 % (`smallest_recovered_strict`). For example: groove apex angle, pad height, pocket depth, bar width,
+ripple wavelength, step height, hole depth / diameter, engraved depth, rib height. A ladder whose recovery is
+not monotone is flagged.
+
+Summaries per group (as measured and after scale removal) give:
+- mean = the signed bias;
+- std;
+- p90 and max of |error|.
+
+The groups are sphere size, form and spacing; flatness; angles; steps; depths; recovery loss; hole diameter;
+ripple. There is also the whole-surface deviation from scan to CAD (signed and absolute, grip left out) and the
+share of the CAD covered within 1 mm.
+
+### Registration that cannot absorb the errors it measures
+
+1. Coarse:
+   - identity when the scan already overlaps the manifest frame;
+   - otherwise the coarse alignment of `compare_models.py` (FPFH + RANSAC from several seeds, then its
+     symmetric rigid fit).
+2. Fine: rigid only, never a scale. It is a point-to-plane ICP on the datum surfaces: the planes and the body,
+   without the grip box, the spheres, the grooves, holes, regions and ripple faces. A scan point is used only if
+   its nearest CAD point is a datum point.
+
+   The trim is about the median **signed** residual: 3 MAD, never tighter than the 90 % quantile or 0.1 mm.
+   Trimming the largest |residual| instead walked a uniformly fat scan sideways by 0.29 mm, because it dropped
+   one of two opposite faces (measured, simulated step_gauge).
+
+   Planes are datum surfaces on purpose. What is scored on them (flatness, angles between fitted planes,
+   plane-to-plane distances) does not depend on the rigid pose.
+
+   A plane's **offset** along its normal does depend on the pose. Suppose every datum point is offset by d. The
+   fit answers with the translation t = -d M⁻¹ m, where M is the mean of n nᵀ and m the mean of n over the datum
+   points it used (rotation left out). A plane with normal n then reads d·q, with q = 1 - nᵀ M⁻¹ m, reported as
+   `offset_sensitivity`. A closed datum set has m = 0 and q = 1.
+
+   If q < 0.5, the fit has slid the scan along that normal and absorbed the offset. Then
+   `offset_observable: false` is set: the number is kept, it is left out of `plane_offset_error_mm`, and a warning
+   is given (the CLI marks it `*`). Under a 1 % scale, the trimmed fit drops the far end faces, so those faces are
+   flagged too, and rightly.
+
+   Measured: a step_gauge scan 0.3 mm fat, with its underside missing, is registered 0.30 mm low. Its treads read
+   -0.003 with q 0.016 and are flagged. The risers and sides read +0.304 and +0.300 with q about 1.0, and they are
+   observable.
+3. Symmetric objects (`keyed_prism`, `near_symmetric`): the turns listed in
+   `datums.turns_of_the_body_without_key` are tried. The scorer keeps the turn whose key surface lies on the scan
+   and reports it (measured: a prism turned by 120 degrees comes back as turn `z 240 deg`, key depth 3.75).
+   Before the datum fit, the coarse pose and its half turns about the CAD box axes are compared on ALL surfaces
+   (spread of residuals about the median signed residual). The datums alone can be symmetric where the features
+   are not: without its rippled faces, chirp_wall is a box, and a half turn swapped the 1.5 and 0.75 mm ripples
+   (measured, then fixed).
+
+### Scale, separately from shape
+
+Lengths are of two kinds:
+- **Unidirectional** (sphere-centre spacings; distances between parallel planes that face the same way, such
+  as tread to tread or riser to riser) carry the scale alone: measured = s L.
+- **Bidirectional** (opposite faces with material between them, sphere diameters) also carry the surface offset
+  d: measured = s L + 2 d (or - 2 d across a gap).
+
+How s and d are found:
+- s comes from the unidirectional lengths of at least 10 mm, and d from the bidirectional ones given s.
+- The unidirectional lengths are grouped by the axis they measure: the plane normal, or the line between sphere
+  centres, within 15 degrees. Each group gets its own least-squares ratio and standard error, with an uncertainty
+  floor of 0.01 mm per length. Outliers are rejected inside a group (3 MAD), never a whole direction.
+- If two directions differ by more than max(0.2 %, 3 combined SE), the scale is **anisotropic**. Then:
+  - `scale.anisotropy` lists the disagreeing pairs;
+  - `per_direction` gives each group's ratio;
+  - `per_axis` gives a diagonal model fitted to all lengths in the manifest axes (ratio - 1 = sum of d_a² e_a).
+    An axis no length measures takes the mean of the measured ones and is flagged `measured: false`;
+  - a warning is given.
+
+  The scale removal then divides each axis by its own factor. The headline ratio is the mean of the measured axes:
+  one number does not describe such a scan.
+
+  Measured: step_gauge stretched 1 % along z only gives z +1.000 % (SE 0.009), x 0.000 % (SE 0.014), headline
+  +0.5 %, offset 0.000, and no length rejected. Step 6 reads +0.15 as measured and 0.000 after removal. Before
+  this fix, all six x lengths were rejected as outliers, and the scan read as an isotropic +1.000 % with a
+  fictitious offset of -0.08 mm.
+- Without a unidirectional length, s and d are fitted jointly when there are bidirectional lengths of different
+  sizes (groove_fan: 120 / 60 / 18 mm).
+- With a single size (angle_block: top to base only), the scale is "not determinable". A 0.3 mm offset would
+  otherwise read as a +1.8 % scale (measured).
+- Planes carry a length only if their usable face is at least 2.5 mm wide both ways.
+
+The free scale of a global similarity fit is reported for comparison only: it takes a fat scan for a larger one.
+
+Every shape metric is reported twice: as measured, and after the scan is scaled by 1 / s about its centroid and
+re-fitted rigidly.
+
+### Caliper values (`--measured`)
+
+Inspection sheet rows map to features by their text:
+
+| Sheet row | Scan quantity |
+|---|---|
+| `overall size along x/y/z` | The two outermost opposite planes, when they bound the CAD box. Not measurable where a curved surface sets the box (ball_bar; chirp_wall along y). |
+| `riser k height` | Step k |
+| `ball a/b/c diameter` | Sphere |
+| `hole diameter D` | Hole wall diameter |
+| `pad height H` | `pad_+H` |
+| `counterbore diameter` | Bore wall diameter |
+| `key depth` | Key region |
+
+Other rows are listed as `unmapped`. Examples: the groove widths at the top, the bar widths, `tile thickness`,
+`plate thickness`, and hole_ladder's `row 1 hole diameter D` / `row 2 hole depth D`.
+
+A row whose rule matches several features is listed under `inspection.ambiguous` with the candidates, and is not
+used. The exception is when the explicit table `SHEET_EXPLICIT` (object, dimension -> feature id) resolves it.
+Every row of both sheets was checked. The only ambiguity is composite_v2 `02_mechanical` "hole diameter 6",
+which could be either 6 mm hole; it is resolved to `hole_6x12`, the depth-ladder hole.
+
+Each mapped row reports scan - CAD, scan - print and print - CAD. The measured values become the references of
+the lengths behind the scale. For example, a tread-to-tread length takes the sum of the measured risers.
+
+A length the sheet does not measure takes the CAD nominal times the print's own size ratio along its direction,
+from the sheet's overall sizes. Otherwise lengths with and without a caliper value would disagree on a print that
+is off scale, and fake an anisotropy.
+
+Measured on a simulation: a print 1 % too large, with calipers reading 1 % too large, gives a scale of
+0.00 ± 0.05 % against the print. A riser reads +0.15 mm against the CAD and 0.00 against the print.
+
+### Proof on simulated scans (measured, 2026-11-18)
+
+How the simulated scans are made: the CAD reference is subdivided, then known errors are injected:
+- a uniform scale about the centroid;
+- a 0.3 mm offset along the vertex normals (a miter at sharp vertices, so flat faces move exactly 0.3);
+- edges rounded with radius r: opening then closing of the solid on a 0.25 mm voxel grid of exact distances,
+  then marching cubes. The groove floors land within +0.02 to +0.06 mm of the analytic r (1 / sin(a/2) - 1);
+- a feature's triangles deleted;
+- a random pose, 0.1 mm normal noise and 25 holes of 2 to 4 mm.
+
+Script: `data/experiments/preprint-20261118/scorer/scratch/run_simulated.py`; full table: `scratch/simulated_table.md`.
+
+The objects are step_gauge, ball_bar, angle_block, groove_fan, chirp_wall and relief_tile from v3, and mechanical
+from composite_v2. The scorer ran with default parameters. Numbers are in mm unless marked.
+
+| Injected | Recovered |
+|---|---|
+| Nothing (clean CAD) | Scale 0.000 %. Flatness, steps, spacings and angles 0.000. Sphere diameter -0.008 and groove_20 depth -0.033: the CAD's own floor (tessellation chords, ray spacing), reported per feature as `cad_self`. Ripple amplitude within 0.001. |
+| Scale +1 % | Scale +1.000 % on the six objects that have lengths. angle_block reports "not determinable". As measured, the spacings are +0.72 and step 6 is +0.15. After scale removal, every shape metric is back to the clean value: sphere diameter -0.008, steps 0.000, depths as clean. |
+| Offset +0.3 (scan fat) | Offset +0.296 to +0.300; scale 0.000 %. Sphere diameters +0.592 (that is +0.6 minus the 0.008 floor); spacings 0.000; steps 0.000; flatness 0.000. Groove depths change by the geometric amount 0.3 (1 / sin(a/2) - 1), up to 1.43 on the 20 degree groove. The global similarity fit reads this offset as a scale of +0.6 to +1.25 %. |
+| Scale +1 % and offset +0.3 | Scale +1.000 %; offset +0.299 to +0.303. After scale removal the sphere diameters are +0.592, the offset alone. |
+| Edges rounded, r = 0.75 | Groove depths 0.02 to 0.04 below the analytic closing. groove_20 keeps 76 % of its depth. The 90 % ladder moves from 20 to 45 degrees (the 50 % ladder does not move: every groove keeps >= 76 %). Bars: 1.2 mm modulation 0.19, 1.8 mm 0.89; the ladder moves from 1.2 to 1.8 (50 %) and 2.4 (90 %). Ripple at 5 mm wavelength: 0.92. Flat faces away from the edges stay at 0.000 (groove_fan top, relief top, treads). Faces narrower than about 3 mm show 0.13 to 0.27 form: step_gauge risers, ball_bar plate sides. |
+| A ball, a hole or a pocket deleted | Status `absent`, and so are the spacings that need it. The other features are unchanged. |
+| (all 46 cases above, after the review fixes) | No false `deviates`, `no_reference` or `ill_conditioned`, and no false anisotropy. The numbers in this table are unchanged by the fixes; the clean mechanical holes went from -0.005 to 0.000 (cleaner reference ring). |
+| Random pose, noise 0.1, 25 holes | Every object registered: coarse alignment, then a half-turn check, then the datum fit. chirp_wall is no longer flipped. Scale error +0.002 to +0.060 %. Sphere diameter -0.007; sphere form 0.69; flatness 0.5 to 0.65 (the noise range); steps within 0.025; angles within 0.5 degrees; 0.3 mm pads ±0.05. |
+
+The proof is the 19 tests in `server/tests/test_feature_score.py` (about 58 s on an idle PC):
+- clean scans read zero;
+- 1 % scale reads 1.00 ± 0.05 % and is removed from the shape metrics;
+- a 0.3 mm offset gives +0.6 on the diameters and nothing on spacings, steps, flatness and scale;
+- rounded V-grooves lose the analytic depth to within 0.1, and the strict ladder moves;
+- rounded relief bars move the bar ladder;
+- a deleted ball or hole is absent;
+- a pose with noise and holes still scores;
+- the keyed prism finds its turn;
+- caliper values become the references;
+- partial fits are `ill_conditioned`;
+- the CLI runs;
+- review cases (2026-11-18, cross-provider review):
+  - a z-only stretch reports per-direction scales and an anisotropy;
+  - a 3 mm bulge makes the face `deviates`, and it is kept out of the flatness summary;
+  - with mechanical's top missing, every hole is `no_reference` and the hole ladder is empty;
+  - "hole diameter 6" is `ambiguous` without the explicit table, and `hole_6x12` with it;
+  - with the underside missing, the tread offsets are `offset_observable: false` and left out of the summary.
+
+### Review cases (measured, 2026-11-18)
+
+| Case | Before the fix | After |
+|---|---|---|
+| step_gauge z stretched 1 % only | Scale +1.0000 % (SE 4e-16 %), offset -0.0825, x lengths rejected, steps 0.000 after removal | z +1.000 %, x 0.000 %, `anisotropy` 1.0 %, headline +0.5 %, offset 0.000; step 6 +0.15 as measured, 0.000 after per-axis removal |
+| 3 mm bump on the -y side | Flatness 0.000, scored | `deviates`: 40 points (0.8 %), patch 13.3 mm2, max +2.98 mm; left out of the summaries |
+| mechanical top deleted | hole_6x12 depth 11.9999 from the CAD level, counted in the ladder | All five holes and the counterbore `no_reference`; hole ladder empty. Before the ring fix, hole_9x4.5 still read 4.43 / 5.32 from fillet and bevel points beside the ring |
+| "hole diameter 6" row | Silently hole_6x21_cross | `ambiguous` (hole_6x12, hole_6x21_cross) without the table; hole_6x12 "explicit table" with it |
+| Offset +0.3, underside deleted | Treads +0.002 as if exact | Treads -0.003, q 0.016, `offset_observable: false`; risers +0.304 (q 1.0) observable; summary offset +0.304 |
+
+### Not yet known (inferred)
+
+- **No real scan has been scored yet.** On real scans the datum fit sees the same errors as the features: a
+  locally swollen or drifting surface, and missing undersides. With the base absent, the rigid fit can move along
+  the vertical axis. Plane-to-plane distances and fitted angles do not care; plane offsets and sphere centres do.
+- The selection band is 2 mm about the nominal surface. A scan more than about 2 mm off before the fit loses
+  features: they report as absent, or as `deviates` if the surface is still on the footprint. A scale error over
+  about 2 % on a 100 mm object, or a bad pose, does this. Check `registration.residual` first.
+- Anisotropy is only tested along directions that have unidirectional lengths:
+  - angle_block has none;
+  - groove_fan and relief_tile have only bidirectional sizes (joint scale and offset, isotropic by assumption);
+  - step_gauge has z and x, but not y.
+- Observability covers plane offsets only. Sphere centres and hole axes have the same weakness when the datums
+  are one-sided, and that is not flagged yet.
+- Noise in the simulation is correlated over the vertex spacing, about 1 to 2 mm. With 0.1 mm of noise:
+  - scale from treads ±0.07 %;
+  - sphere form range 0.3 to 0.6 mm, against 0.01 mm clean.
+
+  Phone scans are expected to be correlated over larger patches. Then the scale and flatness are noisier than in
+  this table.
+- Features under the phone's resolution (see "Below what a phone resolves") will show as low recovery or as
+  absent, not as errors. Examples: relief pads under 0.6 mm, mechanical 0.6 mm groove and rib, the ripple under
+  about 6 mm wavelength. This is expected and not yet measured.
+- Rays need a mesh with consistent outward faces. Inward faces are flipped automatically. Mixed orientation
+  switches off the facing check, with a warning.
 
 ## Composite set (development loop)
 
