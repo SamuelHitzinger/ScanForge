@@ -116,7 +116,8 @@ class ReconConfig:
     max_voxel: float = 0.002
     use_stereo: bool = True
     stereo_truncation: float = 0.003
-    stereo_behind: float = 0.001        # how far behind a measured surface a view still claims solid (thin parts)
+    stereo_behind: float = 0.001        # how far behind its surface a view claims solid in the pose alarm's plain carve
+                                        # (and in the merge when stereo_keep_outline is off; thin parts)
     stereo_min_views: int = 3           # views that must agree before stereo moves or certifies the surface
     stereo_sampling: str = "inverse_depth"  # edge-aware subpixel depth; "nearest" for controlled comparisons
     stereo_max_outline_loss: float = 0.05   # bound on median loss and p90 of paired per-view losses
@@ -136,9 +137,26 @@ class ReconConfig:
     # turned in the hand (object poses) it gave the best model of five methods; for the standing ducks (scene
     # poses) it gave the most correct overall shape but a rough, pitted surface, and the user preferred the clean
     # outline shape. Four CPU attempts to clean it (anyobject-20261112/fusion/clean/) stayed between the two: the
-    # far views' 2-3 mm error is in the depth itself. So it applies to object poses only; standing objects keep
-    # the guard's all-or-nothing verdict. Ground-truth suites: about neutral (generality-v6k-key, regression-v6k).
+    # far views' 2-3 mm error is in the depth itself. Until 2026-11-17 it therefore applied to object poses only;
+    # since then it applies to every pose route, and the depth's own quality decides (stereo_max_point_gap_mm).
     stereo_keep_outline: bool = True
+    # Stereo is used only when it agrees with the pose solve's own surface points (mvs.point_agreement: median
+    # |stereo depth - point depth| at the pixels where the points are seen), for every pose route; above the limit
+    # the model is the outline shape and report.stereo.refused says why (2026-11-17, data/experiments/
+    # unify-stereo-20261117). Measured on every case with stereo: the 14 ground-truth runs with sound poses and labels
+    # 0.19-0.58 mm (the standing camera_orbit 0.26; turn_a at 640 px 0.51, with true labels 0.58), the real ducks in
+    # the hand 0.24 and 0.24, the three real standing duck recordings 0.85 / 1.09 / 1.44 (dark, glossy; cap8, baseline,
+    # scan1), refused
+    # captures with wrong poses 0.81-1.74 (fixture_a, fixture_smoke, co_motion), a look-alike in the label
+    # (same_depth_distractor) 0.66 and, in an older run with wrong poses, 1.24.
+    # The limit sits in the empty gap between 0.58 and 0.85 and is NOT set by truth: against truth, stereo kept where
+    # it keeps the outlines beat the outline shape on every case (F@1 +0.07 to +0.35), and with a view-consistent error
+    # injected into the depth it still did up to a reading of about 2.3 mm (fixture_b F@1 0.686 vs 0.668; camera_orbit
+    # 0.710 vs 0.446 at 1.41 mm). The limit encodes the user's judgement by eye of 2026-11-16 that the standing ducks'
+    # stereo models are rough and pitted and the outline shape better; it is the only evidence for it, from one object
+    # in one light. With a limit of about 2 mm the standing ducks would get stereo; None turns the gate off.
+    stereo_max_point_gap_mm: float | None = 0.7
+    stereo_min_agreement_points: int = 200   # fewer distinct points with a stereo depth measure nothing: depth is used
     smooth_voxels: float = 0.8          # blur of the field before meshing (removes voxel stairs, not detail)
     min_support_views: int = 2          # a face needs this many views that see it as the segment
     max_unobserved_fraction: float = 0.02   # above this the never-seen surface is cut away instead of delivered
@@ -163,10 +181,21 @@ class ReconConfig:
     prior: PR.PriorConfig = field(default_factory=PR.PriorConfig)
 
 
-def keeps_outline(config: ReconConfig, pose_source: dict) -> bool:
-    """Whether stereo is kept where it keeps the outlines (``stereo_keep_outline``): only for an object posed from
-    its own pixels (turned in the hand). A standing object posed from the room keeps the all-or-nothing guard."""
-    return bool(config.stereo_keep_outline) and pose_source.get("used") == "object"
+def depth_verdict(config: ReconConfig, agreement: dict) -> tuple[bool, str | None]:
+    """(stereo depth trusted, reason if not) from ``mvs.point_agreement``: the same rule for every pose route.
+
+    Depth is trusted when the stereo depth at the pose solve's own surface points lies within
+    ``stereo_max_point_gap_mm`` of them in the median. With fewer than ``stereo_min_agreement_points`` distinct
+    points nothing is measured and the depth is trusted as before (the outline guard still judges it)."""
+    limit = config.stereo_max_point_gap_mm
+    gap = agreement.get("abs_median_mm")
+    if limit is None or gap is None or agreement.get("points", 0) < config.stereo_min_agreement_points:
+        return True, None
+    if gap <= limit:
+        return True, None
+    return False, (f"at the pose solve's own surface points the stereo depth is a median {gap:.2f} mm off "
+                   f"(limit {limit:.2f} mm; {agreement['points']} points, {agreement.get('observations', 0)} "
+                   f"observations)")
 
 
 def _json(path: Path, value) -> None:
@@ -442,16 +471,18 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     timed("hull")
 
     # 5. stereo --------------------------------------------------------------------------
+    # One rule for every pose route (since 2026-11-17): stereo is measured against the pose solve's own surface
+    # points (mvs.point_agreement); depth that is off there is not used at all, and depth that agrees carves the
+    # outline shape where it keeps the outlines (stereo_keep_outline). ReconConfig has the measurements.
     use_stereo = config.use_stereo
-    behind = config.stereo_behind
     min_views = config.stereo_min_views
     truncation = config.stereo_truncation if use_stereo else 6 * voxel
-    keep_outline = keeps_outline(config, pose_source)
-    if keep_outline:
-        behind = max(behind, truncation)
+    keep_outline = bool(config.stereo_keep_outline)
+    behind = max(config.stereo_behind, truncation) if keep_outline else config.stereo_behind
     field_ = hull_sdf = V.hull_field(occupied, voxel, truncation)
     fused, stereo, notes = None, {"used": False}, []
     stereo_views = []
+    depth_ok, depth_why = True, None
     if use_stereo:
         # Stereo refines the outline shape; without it the model is still valid, only less exact.
         try:
@@ -462,6 +493,9 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             notes.append(f"No stereo depth ({exc}); the surface is bounded by outlines only.")
         stereo_views = [v for v in stereo_views if (v.depth > 0).any()]
         if stereo_views:
+            agreement = M.point_agreement(stereo_views, sfm_m)
+            _json(out / "stereo_agreement.json", agreement)
+            depth_ok, depth_why = depth_verdict(config, agreement)
             dviews = [V.DepthView(v.id, v.K, v.T_CO, v.depth, v.depth > 0) for v in stereo_views]
             fused = V.integrate(dviews, lo, hi, voxel=voxel, truncation=truncation, behind=behind,
                                 sampling=config.stereo_sampling)
@@ -470,7 +504,9 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             stereo = {"used": True, "views": len(stereo_views), "fill_median": float(np.median(fill)),
                       "fill_p10": float(np.percentile(fill, 10)), "truncation_m": truncation,
                       "sampling": config.stereo_sampling, "behind_m": behind,
-                      "min_views": min_views}
+                      "min_views": min_views,
+                      "point_agreement": {k: v for k, v in agreement.items() if k != "per_view"},
+                      "depth_trusted": depth_ok, "point_gap_limit_mm": config.stereo_max_point_gap_mm}
         else:
             stereo = {"used": False, "views": 0}
             if not notes:
@@ -482,46 +518,63 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         hull_v, hull_f = V.extract_mesh(hull_sdf, lo, voxel, smooth=config.smooth_voxels)
         before_scores = verify.outline_scores(hull_v, hull_f, trusted_views, segment)
         before = float(np.nanmedian([s["iou"] for s in before_scores.values()]))
-        try:
-            carved_v, carved_f = V.extract_mesh(field_, lo, voxel, smooth=config.smooth_voxels)
-            after_scores = verify.outline_scores(carved_v, carved_f, trusted_views, segment)
-            after = float(np.nanmedian([s["iou"] for s in after_scores.values()]))
-            losses = np.array([s["iou"] - after_scores[i]["iou"] for i, s in before_scores.items()])
-            p90_loss = float(np.percentile(losses, 90)) if len(losses) and np.isfinite(losses).all() else 1.0
-        except NotReconstructable:
-            after, p90_loss = 0.0, 1.0
+
+        def against_hull(field_in):
+            """(median outline agreement, p90 of the paired per-view losses) of a field's mesh."""
+            try:
+                v_, f_ = V.extract_mesh(field_in, lo, voxel, smooth=config.smooth_voxels)
+                scores = verify.outline_scores(v_, f_, trusted_views, segment)
+                losses = np.array([s["iou"] - scores[i]["iou"] for i, s in before_scores.items()])
+                return (float(np.nanmedian([s["iou"] for s in scores.values()])),
+                        float(np.percentile(losses, 90)) if len(losses) and np.isfinite(losses).all() else 1.0)
+            except NotReconstructable:
+                return 0.0, 1.0
+
+        def passes(after_, p90_):
+            return after_ >= before - config.stereo_max_outline_loss and p90_ <= config.stereo_max_outline_loss
+
+        after, p90_loss = against_hull(field_)
         # A median alone hides damage confined to one side: most views may improve
         # while stereo erases a feature visible from a smaller group of viewpoints.
         stereo["outline_iou"] = {"hull": before, "with_stereo": after, "paired_loss_p90": p90_loss,
                                  "views": len(before_scores)}
         guard_ids = set(before_scores)
         others = [v for v in trusted_views if v.id not in guard_ids]
-        if config.stereo_keep_outline and not keep_outline:
-            stereo["kept_outline"] = {"skipped": "standing object (scene poses): stereo is used whole or not at all"}
+        if not depth_ok or keep_outline:
+            # The pose alarm ("stereo contradicts the outlines") is the verdict on a plain, unrestored carve, whatever
+            # is then done with the depth: poses a few degrees off still pass once the outline is restored (replayed:
+            # 3 deg, 2 mm), but plain stereo contradicts the outlines there. It is judged with views claiming solid
+            # only stereo_behind (1 mm) behind their surface, on every route: the merge's 3 mm leans to solid and
+            # hides contradictions (the standing ducks cap8 and baseline: paired loss p90 0.061 -> 0.042 and 0.055
+            # -> 0.034 against a limit of 0.05). Measured 2026-11-17: every ground-truth case with sound poses and the
+            # duck turned in the hand pass this check, the three real standing ducks fail it (as before).
+            alarm_after, alarm_p90 = after, p90_loss
+            if behind != config.stereo_behind:
+                plain = V.integrate(dviews, lo, hi, voxel=voxel, truncation=truncation, behind=config.stereo_behind,
+                                    sampling=config.stereo_sampling)
+                alarm_after, alarm_p90 = against_hull(V.carve_with(plain, hull_sdf, min_views=min_views)[0])
+                del plain
+            stereo["alarm_outline_iou"] = {"with_stereo": alarm_after, "paired_loss_p90": alarm_p90,
+                                           "behind_m": config.stereo_behind}
+            stereo["contradicted"] = not passes(alarm_after, alarm_p90)
+        if not depth_ok:
+            field_, fused = hull_sdf, None
+            stereo.update(used=False, refused=depth_why)
+            notes.append(f"Stereo depth was not used: {depth_why}. The surface is bounded by outlines only. Dark, "
+                         "glossy or distant surface gives depth that is off between its features; more light on the "
+                         "object and closer views help.")
         elif keep_outline and not others:
             # Every trusted view is a guard view (short captures): nothing would judge the restore independently.
             stereo["kept_outline"] = {"skipped": "every trusted view is one of the guard's views"}
         elif keep_outline:
-            # The unrestored verdict stays the pose alarm: poses a few degrees off still pass once the outline is
-            # restored (replayed: 3 deg, 2 mm), but plain stereo contradicts the outlines there.
-            stereo["contradicted"] = not (after >= before - config.stereo_max_outline_loss
-                                          and p90_loss <= config.stereo_max_outline_loss)
             field_, kept = V.keep_outline(field_, hull_sdf, lo, voxel, others, segment, cancel=cancel)
-            try:
-                kept_v, kept_f = V.extract_mesh(field_, lo, voxel, smooth=config.smooth_voxels)
-                kept_scores = verify.outline_scores(kept_v, kept_f, trusted_views, segment)
-                after = float(np.nanmedian([s["iou"] for s in kept_scores.values()]))
-                losses = np.array([s["iou"] - kept_scores[i]["iou"] for i, s in before_scores.items()])
-                p90_loss = float(np.percentile(losses, 90)) if len(losses) and np.isfinite(losses).all() else 1.0
-            except NotReconstructable:
-                after, p90_loss = 0.0, 1.0
+            after, p90_loss = against_hull(field_)
             kept.update(with_stereo=after, paired_loss_p90=p90_loss)
             stereo["kept_outline"] = kept
-            stereo["behind_m"] = behind
-        if not (after >= before - config.stereo_max_outline_loss
-                and p90_loss <= config.stereo_max_outline_loss):
+        if fused is not None and not passes(after, p90_loss):
             field_, fused = hull_sdf, None
             stereo["used"] = False
+            stereo["refused_by_outlines"] = True
             notes.append(f"Stereo depth contradicted the outlines (agreement {before:.2f} -> {after:.2f}, "
                          f"per-view loss p90 {p90_loss:.2f}) and was not "
                          "used; the camera poses are probably less exact than the outline check alone shows. The "
@@ -615,7 +668,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     one_sided = coverage["sphere_fraction"] < config.low_coverage
     # With stereo_keep_outline, the verdict before the restore counts too (a restored shape can pass for poses that
     # are a few degrees off); a refusal after it counts as well.
-    contradicted = stereo.get("contradicted", False) or ("outline_iou" in stereo and not stereo["used"])
+    # Depth refused for its disagreement with the solve's points (stereo["refused"]) is no objection to the poses.
+    contradicted = stereo.get("contradicted", False) or bool(stereo.get("refused_by_outlines"))
     if off is None:
         notes.append("The depth sensor could not be compared with the model (too few usable depth pixels on the "
                      "object); the poses are checked by the outlines only.")

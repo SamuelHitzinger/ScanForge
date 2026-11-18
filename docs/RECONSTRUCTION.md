@@ -953,7 +953,9 @@ capture (light on the dark glossy object, closer views).
 pixels (`pipeline.keeps_outline`: `pose_source["used"] == "object"`, the hand-turned case). A standing object
 posed from the room keeps the all-or-nothing guard (`report.stereo.kept_outline.skipped` says so); on the real
 standing ducks that guard refuses stereo, which gives B. `stereo_dense` stays off; C with dense stereo is being
-judged (`real/scan2_keep_dense`, queue8; to the eye more wrinkled than C).
+judged (`real/scan2_keep_dense`, queue8; to the eye more wrinkled than C). *Superseded on 2026-11-17: the route
+condition is gone; the stereo depth's agreement with the solve's points decides for every route (see "One stereo rule
+for standing and hand-turned objects").*
 
 **Regression suite rebaselined** with these defaults (queue9, commit 1077604, `regression-v9.md`; all nine
 cases pass the new `suite.json`). What the new baselines hold, against those of 2026-11-10:
@@ -1326,6 +1328,207 @@ is two synthetic objects with simulated LiDAR noise, one Omni seed, a conditiona
   object scale.
 - A prior would need a shape model that follows its points to about 1 mm on the seen side before its unseen side can be
   trusted. The printed benchmark objects would test that.
+
+## One stereo rule for standing and hand-turned objects (2026-11-17)
+
+Until now the stereo rule depended on the pose route. An object posed from its own pixels (turned in the hand) got the
+outline-restoring merge (`stereo_keep_outline`: `volume.keep_outline`, views claim solid 3 mm behind their surface). A
+standing object posed from the room got the old all-or-nothing outline guard, which refused stereo on every real
+standing duck, so those came out as outline shapes. Now every scan gets the same treatment, and a measurement decides
+how far to trust the depth. The pose route still decides where the poses come from: it has a physical reason.
+Everything is in `data/experiments/unify-stereo-20261117/` (`scripts/`, `results/`, `comparison.html`).
+
+**The rule (`pipeline.py` step 5, `ReconConfig.stereo_max_point_gap_mm`).**
+1. `mvs.point_agreement` measures, for every scan, how far the stereo depth lies from the pose solve's own surface
+   points. It takes each point a stereo view observes (the point's mean reprojection error in the solve at most
+   1.5 px), at the nearest pixel where the view sees it, inside the label, wherever the view has a depth. The figure
+   is the median of |stereo depth − point depth| over these observations, in mm. A point seen by many views counts
+   once per view; `points` counts distinct points and `point_abs_median_mm` takes each point's own median first.
+   It does not depend on the outlines or the route. The full record goes to `stereo_agreement.json`, the summary to
+   `report.stereo.point_agreement`. Its bias: points sit where features were found and stereo matched, the easier
+   surface. It cannot see error between them, so it reads low where that error is large (the standing ducks).
+2. Above 0.7 mm the depth is not used: the model is the outline shape, `report.stereo.refused` says why and a warning
+   names the likely cause. With fewer than 200 distinct points nothing is measured and the depth is used.
+3. Otherwise stereo is kept where it keeps the outlines, on every route: behind = truncation, restore, then the guard.
+4. The pose alarm keeps its meaning. A plain, unrestored carve with views claiming solid only `stereo_behind` (1 mm)
+   behind their surface is judged by the outline guard on every route (`stereo.alarm_outline_iou`, one extra depth
+   fusion). Its verdict is `stereo.contradicted` and counts as "stereo contradicts the outlines", also when the depth
+   was refused for its disagreement with the points. A refusal for that disagreement is not itself an objection to
+   the poses; a refusal by the outline guard after the restore is (`stereo.refused_by_outlines`). The first version
+   judged the alarm on the merge's 3 mm carve. Sol's review found that this weakened the standing route's alarm:
+   cap8's paired loss p90 went 0.061 → 0.042 and baseline's 0.055 → 0.034, both under the limit of 0.05. With 1 mm
+   the standing ducks are contradicted as before. Every ground-truth case with sound poses and the duck turned in the
+   hand pass, so the hand-turned route, judged with 3 mm since 2026-11-16, gains no contradiction on any measured
+   case. No run measured here has the depth sensor's alarm raised, so no outcome depends on it.
+5. `stereo_max_point_gap_mm=None` turns the gate off; `stereo_keep_outline=False` gives the all-or-nothing guard on
+   every route.
+
+**The measure on every case** (`results/measure.json`; mm, pooled over observations):
+
+| case | route | |stereo − point| median | in pixels of the stereo crop |
+|---|---|---|---|
+| `fixture_b` | object | 0.19 | 1.5 |
+| `turntable_hand`, `release_recontact`, `underside` | object | 0.22-0.23 | 0.7-0.8 |
+| real duck in hand: suite `duck`, scan2 | object | 0.24, 0.24 | 1.6, 1.9 |
+| `camera_orbit` (the standing ground-truth case) | scene | 0.26 | 0.85 |
+| `setdown`, `regrip`, `clutter`, `support_contact` | object | 0.26-0.30 | 0.9-1.0 |
+| `fixture_b_smoke`, `foreground_crossing`, `both` | object | 0.31, 0.33, 0.39 | 2.4, 1.1, 1.3 |
+| `turn_a` (640 px); with true labels | object | 0.51; 0.58 | 1.0 |
+| `same_depth_distractor` (a look-alike inside the label) | object | 0.66 (1.24 in the older run with 4 mm pose error) | 2.2 (4.1) |
+| `fixture_a`, `fixture_smoke` (refused: wrong poses) | | 0.81, 1.03 | 6.2, 7.9 |
+| real standing ducks: `stationary_cap8`, `stationary_baseline`, scan1 | scene | **0.85, 1.09, 1.44** | 5.8, 7.5, 7.9 |
+| `co_motion` (refused: nothing to reconstruct) | | 1.74 | 5.3 |
+
+`turn_a_oracle` (true labels) measures 0.58 in the pipeline's own report (`measure.py` could not rebuild its crops).
+`same_depth_distractor`'s 0.66 is from the stereo of a run of 2026-11-16 that left no report
+(`results/measure_v1.json`); the run used everywhere else here (pose error 4.4 mm) measures 1.24.
+
+Pooled over observations (the gate) or point by point (`point_abs_median_mm`, each point's own median first), in mm:
+sound cases 0.19-0.58 pooled and 0.26-0.78 point by point (the in-hand ducks 0.62 and 0.78: their points are seen by
+few views each); wrong poses, wrong labels and the real standing ducks 0.81-1.74 pooled and 1.61-2.42 point by
+point (cap8 1.76, baseline 2.14, scan1 2.25). Both split the cases the same way. Point by point the gap is relatively a
+little wider (×2.1 against ×1.5), but nothing here says which is the better statistic. Long tracks weigh heavily in the
+pooled figure: in cap8, 1164 points give 3156 observations. Every case has at least 451 distinct points with a depth.
+
+**No per-view gate.** On scan1 the "far views" (frames 1874-1972) read 1.31 mm, the other views 1.43 mm: the
+error is spread over all views, not confined to that group. A per-view limit of 0.75 mm would keep 11 of 110 views on
+scan1, 49 of 117 on cap8 and 29 of 95 on baseline. Models with such a gate were not built, so its effect is not
+measured. The gate is per scan.
+
+**Against truth: stereo helps on every case, and keeps helping far beyond the gap.** Steps 4-6 were rebuilt from each
+finished run with `lab.py` (frozen copy of the code, without the shape prior). Each run was rebuilt three ways: outline
+shape alone, kept stereo (the new rule), and plain stereo with the all-or-nothing guard (the old standing rule). F@1
+and the accuracy median against truth (pose gauge):
+
+| case | measure | F@1 outline / kept / plain | accuracy median, mm |
+|---|---|---|---|
+| `turn_a` | 0.51 | 0.473 / 0.645 / 0.649 | 0.71 / 0.41 / 0.38 |
+| `fixture_b` | 0.19 | 0.668 / 0.764 / 0.748 | 0.53 / 0.38 / 0.39 |
+| `fixture_b_smoke` | 0.31 | 0.239 / 0.447 / 0.466 | 8.35 / 1.01 / 0.93 |
+| `camera_orbit` (standing) | 0.26 | 0.446 / **0.793** / 0.777 | 1.08 / **0.17** / 0.24 |
+| `turntable_hand` | 0.23 | 0.687 / 0.877 / 0.870 | 0.49 / 0.15 / 0.16 |
+| `both` | 0.39 | 0.416 / 0.604 / 0.665 | 1.31 / 0.82 / 0.76 |
+| `setdown` | 0.26 | 0.440 / 0.684 / 0.664 | 0.85 / 0.19 / 0.21 |
+| `release_recontact` | 0.22 | 0.608 / 0.677 / 0.667 | 0.55 / 0.20 / 0.21 |
+| `regrip` | 0.26 | 0.543 / 0.865 / 0.851 | 0.77 / 0.12 / 0.13 |
+| `underside` | 0.22 | 0.499 / 0.592 / 0.586 | 0.58 / 0.35 / 0.37 |
+| `clutter` | 0.28 | 0.496 / 0.678 / 0.674 | 1.06 / 0.49 / 0.54 |
+| `foreground_crossing` | 0.33 | 0.262 / 0.590 / 0.586 | 4.65 / 0.26 / 0.29 |
+| `support_contact` | 0.30 | 0.219 / 0.492 / 0.484 | 16.6 / 0.44 / 0.50 |
+| `same_depth_distractor` (old run) | 1.24 | 0.071 / 0.121 / 0.108 | 5.78 / 3.01 / 3.13 |
+
+No truth case with a model lies above 0.66 mm, except that wrong-pose run of `same_depth_distractor`, and there stereo
+still helps. So the truth cases alone cannot place a limit. To probe further, a spatially correlated error was put into the
+depth of four truth cases (`scripts/perturb.py`). Every pixel's axial depth moves by A × g(X), with g a random field
+over the object evaluated at the 3D point the pixel sees. Views that see the same place are wrong by the same amount
+along their own axes. They therefore err together, as on the standing ducks, but they do not read exactly one shared
+wrong surface. The numbers hold for this error model; the ducks' own error is not reproduced by it. Two forms were used: "smooth" (wavelength 20-40 mm) and "rough" (3-6 mm, pits). Kept stereo against
+the outline shape, F@1:
+
+| case (outline shape F@1) | injected A, mm → measure, mm → F@1 with kept stereo |
+|---|---|
+| `fixture_b` (0.668), smooth | 0 → 0.19 → 0.765; 1 → 0.79 → 0.752; 1.5 → 1.16 → 0.734; 2 → 1.53 → 0.717; 3 → 2.27 → 0.686 |
+| `fixture_b`, rough | 0.5 → 0.43 → 0.763; 1 → 0.74 → 0.754; 2 → 1.39 → 0.719 |
+| `camera_orbit` (0.446), rough | 0.5 → 0.46 → 0.793; 1 → 0.76 → 0.785; 2 → 1.41 → 0.710 |
+| `fixture_b_smoke` (0.239), smooth | 1 → 0.79 → 0.431; 2 → 1.32 → 0.420; 3 → 1.84 → 0.408 |
+| `turn_a` (0.473), smooth | 1 → 1.02 → 0.593; 2 → 1.69 → 0.516; 3 → 2.42 → **0.464** |
+
+Against truth, kept stereo stays better than the outline shape up to a measure between 1.7 and 2.4 mm (`turn_a`
+crosses between its samples at 1.69 and 2.42; `fixture_b` is about even at 2.27). That is well above the real standing ducks (0.85-1.44). The outline guard
+never fired on any of these: an error that all views share keeps the outlines. Caveat: the injected error moves the
+depth at the solve's points too, so the measure sees all of it. On the real ducks the error sat between the points
+(fusion/CONCLUSION.md), so the same measure means a larger error there.
+
+**The real standing ducks, label-free** (`lab.py`: the odd half of the solve's points, and 28-32 withheld views).
+Neither is independent. The points took part in the pose solve and are written into the stereo inputs, though not into
+the merge; the withheld views took part in poses, scale and consensus. So these figures show agreement with the solve,
+not accuracy. Outline shape → kept stereo:
+
+| | scan1 | cap8 | baseline |
+|---|---|---|---|
+| solve's held-out points, signed / abs median, mm | −1.00 / 1.94 → −0.12 / 1.27 | −0.98 / 1.66 → −0.02 / 0.97 | −1.18 / 1.75 → −0.13 / 1.01 |
+| held-out photo SSIM | 0.712 → 0.706 | 0.778 → 0.756 | 0.779 → 0.756 |
+| held-out photo MAE | 13.97 → 13.38 | 10.56 → 10.01 | 10.22 → 9.37 |
+| held-out outline IoU | 0.960 → 0.956 | 0.998 → 0.995 | 0.999 → 0.997 |
+| depth sensor, signed median, mm | −0.08 → −1.28 | +0.24 → −1.13 | +1.12 → −0.06 |
+
+Kept stereo is closer to the solve's own points: the outline shape stands about 1 mm outside them. It is also closer
+in colour. It is less alike in structure (SSIM) and a little worse on the outlines. That is the user's own verdict in
+numbers: "most correct overall shape, but rough and pitted". On the duck turned in the hand (scan2, measure 0.24) the
+same comparison goes the other way in structure: points 1.27 → 0.94 mm, SSIM 0.703 → 0.714, outline IoU 0.924 → 0.920.
+
+**So the limit is not set by truth.** 0.7 mm lies in the empty gap between the highest sound case (0.58,
+`turn_a_oracle`; the real in-hand ducks 0.24) and the lowest real standing duck (0.85). Any value from 0.59 to 0.80 gives the same
+decisions on every case measured here (`fixture_a`, refused for its poses, reads 0.81). What puts the standing ducks on the outline side is the user's judgement by eye
+of 2026-11-16, which this gate now reproduces without the route. That is one object, in one light, in three recordings.
+There is no truth for them. The solve's own points agree better with their stereo models; held-out photos agree less
+in structure. With a
+limit of about 2 mm (below every truth crossing, above every real duck) the standing ducks would get stereo: one
+number in `ReconConfig`. A printed benchmark object recorded standing, in good and in poor light, is what can settle it.
+
+**What changed in the models** (full pipeline, shape prior on, `queue.py`; before = HEAD 9bdf646, after = this rule):
+
+- `camera_orbit` (standing, ground truth; measure 0.26): plain stereo with the guard → stereo kept where it keeps the
+  outlines. Against truth: accuracy median / p90 0.238 / 1.901 → **0.167 / 1.617 mm**, completeness 0.279 / 11.31 →
+  0.198 / 11.48 mm, F@1 0.769 → **0.797**, F@2 0.848 → 0.853. Better on everything but completeness p90 (+0.17 mm).
+- `same_depth_distractor` (a look-alike inside the label; this solve has a 4.4 mm pose error; measure 1.24):
+  delivered as a degraded model (surface 2.94 / 10.83 mm, completeness 6.1 mm, an open, torn shell) → **refused**.
+  The depth is not used, the outline shape is 21 mm from the depth sensor and the views cover 13 % of the directions,
+  so the existing pose check refuses it. Its expectation ("open") allows both.
+- Unchanged, checked: the real standing duck scan1 (bit-identical mesh; "refused" now names the 1.44 mm instead of
+  the guard), all seven model cases of the regression suite including both standing ducks (bit-identical meshes),
+  and the two refusal cases with the same reasons: `fixture_a` still "stereo depth contradicts the outlines", sensor
+  14 mm; `fixture_smoke` sensor 25 mm instead of 10 mm, since without stereo its outline shape is fatter. Every
+  object-route case below the limit takes the same code path as before.
+
+**Regression suite** (`regression-new.md`): 9 of 9 pass against the bounds of `suite.json`, no rebaseline and no bound
+moved. The standing ducks now report `stereo.refused` (0.85 and 1.09 mm) instead of the guard's refusal.
+
+**Generality** (first version of the rule, `generality-new-*.md`). Good: `turntable_hand`, `camera_orbit`, `setdown`,
+`release_recontact`, `regrip`, `underside`. Allowed by "open": `foreground_crossing` degraded, `same_depth_distractor`
+refused (above). Correctly refused: `co_motion`. Its scene-route attempt still names "stereo depth contradicts the
+outlines", so the alarm works on the standing route with the gate on. Fail as before this change: `both` and `clutter`,
+degraded by the fingers inside the focus label (surface p90 12.8 and 13.4 mm). Both are on the object route below the
+limit, so they took the code path of HEAD. `support_contact` degraded (allowed by "open"; surface 0.41 / 2.89 mm).
+
+**Final round** (the code as it stands, after Sol's review: alarm on a 1 mm carve, distinct points counted; results
+`*unifyfinal*`, `real/*_final`): Regression suite (`regression-final.md`): 9 of 9 pass, no bound moved. All seven model cases are bit-identical to
+HEAD's runs; the standing ducks are refused by the measure (0.85, 1.09) and are again `contradicted` by the 1 mm
+alarm, as under HEAD; `fixture_a` and `fixture_smoke` are refused for the same reasons as under HEAD.
+Key generality cases (`generality-final-gen_final_key.md`): `turntable_hand`, `camera_orbit` and `setdown` good, with
+meshes bit-identical to the first version (`camera_orbit` 0.17 / 1.62 mm, F@1 0.797 as above). `co_motion` is correctly
+refused, its scene attempt still "stereo depth contradicts the outlines". `same_depth_distractor` is refused as in the
+first version (allowed by "open"; the runner labels a refusal of an "open" case INCORRECT REFUSAL and passes it).
+`both` is degraded as before (0.43 / 12.66 mm). Its mesh differs from the first version through its second-pass
+re-solve (measure 0.30), not through the rule.
+
+- Real standing duck scan1: bit-identical to HEAD (and to the first version). The depth is refused at 1.44 mm, and the
+  1 mm alarm carve gives exactly HEAD's old guard figures (outline agreement 0.858, paired loss p90 0.097:
+  contradicted, as before). The depth sensor is 4.7 mm off, under its alarm, so the model is delivered.
+- Real duck turned in the hand, scan2: stereo kept where it keeps the outlines in HEAD, in the first version and in
+  the final code (measure 0.24 mm, 21-22 % of the vertices stereo-measured, the 1 mm alarm passes at 0.016). The
+  meshes are not identical: 225,566 (HEAD), 227,493 (first version) and 227,434 (final) vertices, 79.28 / 78.75 /
+  78.74 mm wide, volume 136.60 / 136.15 / 136.14 cm³. The rule does not cause this; the inputs differ.
+  - The first pose solve is byte-identical in all three runs. The second pass (`sfm.continue_solve`, re-registering
+    48 dropped views) is computed again on every run and does not come out the same. HEAD's trusts 267 views, the two
+    others 262. Against final, HEAD's cameras differ by 0.15 % in scale and a median 0.51 mm in position after a
+    similarity fit; the first version's agree with final's to 0.00 mm.
+  - So the stereo inputs differ and PatchMatch was recomputed in each run (different input fingerprints, depth maps
+    written at 21:18, 23:12 and 23:52). The measure reads 0.237 / 0.241 / 0.243 mm on the three sets of depth maps.
+  - First version against final: same poses, recomputed depth, and the code differs only in the alarm, which writes
+    to the report. The meshes differ by 59 vertices, ≤ 0.34 mm in extent and 0.004 % in volume. That is the size of
+    the noise from recomputing the depth alone. The rest of HEAD's difference comes from its different second pass.
+  - Open, found here: the second pass is not cached and not repeatable, so every rerun of a hand-turned scan with
+    dropped views recomputes its stereo (about 30 minutes for scan2) and shifts the model by a few tenths of a mm.
+
+Comparison page with before/after renders (`fusion/clean/render.py`, same views, neutral shading) of every changed
+model: `data/experiments/unify-stereo-20261117/comparison.html`.
+
+Tests: `test_recon_core.py::test_one_stereo_rule_whatever_the_pose_route`, `::test_stereo_agreement_with_the_solves_points`,
+`::test_stereo_that_contradicts_the_outlines_is_not_used` (gate and guard separately) and
+`test_recon_stationary.py::test_one_stereo_rule_for_standing_and_hand_turned_objects`. The last one runs a standing and
+a hand-turned analytic capture through the whole pipeline: true depth is used on both routes; depth 2 mm too deep in
+every view is refused on both, with the poses not objected to; without a limit the same depth is used.
 
 ## The static scene
 

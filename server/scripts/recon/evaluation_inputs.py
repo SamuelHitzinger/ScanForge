@@ -110,8 +110,9 @@ def diagnostic_inputs(frame_ids=None, injected: F.SfmResult | None = None, route
 
     ``frame_ids`` freezes the working frames. ``injected`` replaces the pose solve and the depth-sensor scale
     (the oracle is metric). ``route`` is the pose route the pipeline believes it took: "object" for an object
-    turned in the hand (the synthetic recordings), "scene" for one that stood still. It decides the stereo
-    method downstream (``pipeline.keeps_outline``), so it must match the estimated run that is compared."""
+    turned in the hand (the synthetic recordings), "scene" for one that stood still. It decides what follows
+    the poses downstream (the second pass, the spread check, the up direction, the retry from the object's own
+    pixels), so it must match the estimated run that is compared. The stereo rule no longer depends on it."""
     if route not in ("object", "scene"):
         raise ValueError("route must be 'object' or 'scene'")
     with ExitStack() as stack:

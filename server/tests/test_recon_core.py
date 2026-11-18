@@ -459,13 +459,24 @@ def test_stereo_that_contradicts_the_outlines_is_not_used(scene, tmp_path, monke
     monkeypatch.setattr(pipeline.F, "run_sfm", fake_sfm)
     monkeypatch.setattr(pipeline.M, "run_mvs", bad_mvs)
     out = tmp_path / "out"
-    report = pipeline.reconstruct(SceneObs(scene), out, pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0]))
-    assert not report["stereo"]["used"]
+    # The outline guard, with the gate on the solve's points turned off.
+    config = pipeline.ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0], stereo_max_point_gap_mm=None)
+    report = pipeline.reconstruct(SceneObs(scene), out, config)
+    assert not report["stereo"]["used"] and report["stereo"]["refused_by_outlines"]
     assert report["stereo"]["outline_iou"]["with_stereo"] < report["stereo"]["outline_iou"]["hull"] - 0.05
     assert any("contradicted the outlines" in w for w in report["warnings"])
     assert report["surface"]["support_vertex_fraction"]["stereo"] == 0
     mv, mf, *_ = evaluate.load_result(out)
     assert gt_eval.compare(mv, mf, vertices, faces, samples=20000)["accuracy"]["median_mm"] < 1.2
+
+    # With the defaults the depth is refused first, 50 mm off the solve's points; the outline verdict on it is
+    # still recorded for the pose alarm.
+    report = pipeline.reconstruct(SceneObs(scene), tmp_path / "gated", pipeline.ReconConfig(grid=110, coarse_grid=140,
+                                                                                             hull_width=SIZE[0]))
+    stereo = report["stereo"]
+    assert not stereo["used"] and "mm off" in stereo["refused"] and stereo["contradicted"]
+    assert stereo["point_agreement"]["abs_median_mm"] == pytest.approx(50, abs=1)
+    assert report["surface"]["support_vertex_fraction"]["stereo"] == 0
 
 
 def test_stereo_guard_detects_damage_hidden_by_median_outline_agreement(scene, tmp_path, monkeypatch):
@@ -630,13 +641,62 @@ def test_stereo_may_carve_a_hidden_dent_but_not_the_outline():
     assert (kept[10:30, 10:30, 26:30] < 0).mean() > 0.95
 
 
-def test_stereo_keeps_the_outline_only_for_an_object_posed_from_itself():
-    """Judged by eye on the real ducks (2026-11-16): the restore made the duck turned in the hand the best model,
-    but left a standing duck rough and pitted, where the user preferred the clean outline shape."""
+def test_one_stereo_rule_whatever_the_pose_route():
+    """Until 2026-11-17 the outline restore applied to objects posed from their own pixels only; now the depth's
+    agreement with the pose solve's points decides for every route (pipeline.depth_verdict)."""
     from scanforge_server.handheld.recon import pipeline
 
     config = pipeline.ReconConfig()
     assert config.tight_outline and config.stereo_keep_outline
-    assert pipeline.keeps_outline(config, {"used": "object"})
-    assert not pipeline.keeps_outline(config, {"used": "scene"})
-    assert not pipeline.keeps_outline(pipeline.ReconConfig(stereo_keep_outline=False), {"used": "object"})
+    assert not hasattr(pipeline, "keeps_outline")
+    limit = config.stereo_max_point_gap_mm
+    many = config.stereo_min_agreement_points
+    assert pipeline.depth_verdict(config, {"abs_median_mm": limit, "points": many}) == (True, None)
+    ok, why = pipeline.depth_verdict(config, {"abs_median_mm": limit + 0.01, "points": many, "observations": 9 * many})
+    assert not ok and f"{limit + 0.01:.2f} mm off" in why and f"limit {limit:.2f}" in why
+    # Too few distinct points measure nothing, however many views saw them; no limit means no gate.
+    assert pipeline.depth_verdict(config, {"abs_median_mm": 5.0, "points": many - 1, "observations": 100 * many})[0]
+    assert pipeline.depth_verdict(config, {"abs_median_mm": None, "points": 0})[0]
+    assert pipeline.depth_verdict(pipeline.ReconConfig(stereo_max_point_gap_mm=None), {"abs_median_mm": 5.0, "points": many})[0]
+
+
+def test_stereo_agreement_with_the_solves_points():
+    """mvs.point_agreement: stereo depth minus the depth of the solve's points, at their pixels, only inside the
+    mask, only for points the view observes and that the solve measured well."""
+    from scanforge_server.handheld.recon.mvs import StereoView, point_agreement
+
+    size = (64, 48)
+    Kc = np.array([[100.0, 0, 31.5], [0, 100.0, 23.5], [0, 0, 1]])
+    rng = np.random.default_rng(0)
+    xy = np.stack([rng.uniform(0, 63, 300), rng.uniform(0, 47, 300)], 1)
+    distance = 0.25
+    points = np.concatenate([(xy - [31.5, 23.5]) / 100.0 * distance, np.full((300, 1), distance)], 1)
+    error = np.full(300, 0.5)
+    error[:30] = 3.0                                     # badly measured points are not asked
+    T = np.eye(4)
+    mask = np.ones(size[::-1], bool)
+    mask[:, :8] = False                                  # outside the label: no opinion
+    plane = np.full(size[::-1], distance, np.float32)
+    sfm = SfmResult(size, Kc, {7: T, 8: T}, points, error, {7: (xy, np.arange(300)), 8: (xy[:100], np.arange(100))})
+    exact = point_agreement([StereoView(7, Kc, T, plane, mask)], sfm, min_view_points=5)
+    inside = int(mask[np.rint(xy[30:, 1]).astype(int), np.rint(xy[30:, 0]).astype(int)].sum())
+    assert exact["points"] == inside and exact["abs_median_mm"] == pytest.approx(0, abs=1e-4)
+    deep = point_agreement([StereoView(7, Kc, T, plane + 0.0015, mask)], sfm, min_view_points=5)
+    assert deep["abs_median_mm"] == pytest.approx(1.5, abs=1e-3) and deep["signed_median_mm"] == pytest.approx(1.5, abs=1e-3)
+    assert deep["abs_median_px"] == pytest.approx(1.5 / (distance / 100.0 * 1000), rel=1e-3)
+    assert deep["per_view"][7]["observations"] == inside and deep["views"] == 1
+    # A view answers only for the points it observes, and no depth at a point is no answer.
+    holes = np.where(np.arange(size[0])[None, :] % 2 == 0, plane, 0).astype(np.float32)
+    two = point_agreement([StereoView(7, Kc, T, plane, mask), StereoView(8, Kc, T, holes, mask)], sfm, min_view_points=5)
+    assert two["points"] == inside < two["observations"] < two["points_seen"] <= inside + 100
+    # Observations are pooled, so a point seen by many views weighs more; the per-point median says so.
+    skew = [StereoView(7, Kc, T, plane + 0.003, mask)] + [StereoView(8, Kc, T, plane, mask)] * 5
+    pooled = point_agreement(skew, SfmResult(size, Kc, {7: T, 8: T}, points, error,
+                                             {7: (xy, np.arange(300)), 8: (xy[30:100], np.arange(30, 100))}))
+    # ~240 observations 3 mm deep from one view against ~300 exact ones of 60 points seen by five views: pooled the
+    # exact ones win; point by point most points are deep.
+    assert pooled["abs_median_mm"] == pytest.approx(0.0, abs=1e-3)
+    assert pooled["point_abs_median_mm"] == pytest.approx(3.0, abs=1e-3)
+    assert pooled["observations"] > pooled["points"] == inside
+    none = point_agreement([StereoView(9, Kc, T, plane, mask)], sfm)
+    assert none["points"] == 0 and none["abs_median_mm"] is None

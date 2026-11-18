@@ -57,6 +57,76 @@ class StereoView:
     mask: np.ndarray                  # [h, w] bool: pixel carries the segment label
 
 
+def point_agreement(views: list[StereoView], sfm: SfmResult, *, max_point_error_px: float = 1.5,
+                    min_view_points: int = 8) -> dict:
+    """How far stereo depth lies from the pose solve's own surface points, at the pixels where they are seen.
+
+    A sparse point is triangulated from feature tracks over many views and does not depend on the dense
+    matching; where a stereo view has a depth at the pixel of a point that it observes, the two should agree.
+    Per point: stereo depth minus the point's depth along the camera axis (positive: stereo reads deeper). The
+    figures do not depend on the outlines or on the pose route. ``sfm`` must be metric and in the views' frame.
+
+    ``max_point_error_px`` bounds the point's mean reprojection error in the solve (pixels of the solve's images),
+    not the observation's error in the stereo crop. Every observation counts once: a point seen by many stereo views
+    weighs more (``observations``; ``points`` counts distinct points). Returns pooled figures over the observations
+    in mm (``abs_median_mm`` is what the stereo rule gates on), the same divided by the view's pixel footprint at
+    the point (``abs_median_px``: lateral pixel sizes at that distance), the median over points of each point's own
+    median (``point_abs_median_mm``, for comparison: long tracks weigh less there) and per view (views with at least
+    ``min_view_points`` such observations). Points sit where features were found and stereo matched, the easier
+    surface; the figure cannot see error between them, so it reads low where that error is large."""
+    gaps, footprint, per_view, owners = [], [], {}, []
+    seen = 0
+    for view in views:
+        if view.id not in sfm.observations:
+            continue
+        _, index = sfm.observations[view.id]
+        index = np.unique(index[sfm.point_error_px[index] <= max_point_error_px])
+        if not len(index):
+            continue
+        T, K = np.asarray(view.T_CO, float), np.asarray(view.K, float)
+        cam = sfm.points[index] @ T[:3, :3].T + T[:3, 3]
+        z = cam[:, 2]
+        front = z > 1e-6
+        u = np.full(len(z), -1, np.int64)
+        v = np.full(len(z), -1, np.int64)
+        u[front] = np.rint(cam[front, 0] / z[front] * K[0, 0] + K[0, 2]).astype(np.int64)
+        v[front] = np.rint(cam[front, 1] / z[front] * K[1, 1] + K[1, 2]).astype(np.int64)
+        h, w = view.depth.shape
+        ok = front & (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        ok[ok] = view.mask[v[ok], u[ok]]
+        seen += int(ok.sum())
+        d = view.depth[v[ok], u[ok]]
+        has = d > 0
+        if not has.any():
+            continue
+        gap = (d[has] - z[ok][has]) * 1000
+        gaps.append(gap)
+        owners.append(index[ok][has])
+        footprint.append(z[ok][has] / K[0, 0] * 1000)
+        if len(gap) >= min_view_points:
+            per_view[int(view.id)] = {"observations": int(len(gap)), "abs_median_mm": float(np.median(np.abs(gap))),
+                                      "signed_median_mm": float(np.median(gap)),
+                                      "distance_m": float(np.median(z[ok][has]))}
+    if not gaps:
+        return {"observations": 0, "points": 0, "points_seen": seen, "abs_median_mm": None, "views": 0, "per_view": {}}
+    gap, px, owner = np.concatenate(gaps), np.concatenate(footprint), np.concatenate(owners)
+    absolute = np.abs(gap)
+    order = np.argsort(owner, kind="stable")
+    ids, starts = np.unique(owner[order], return_index=True)
+    per_point = [float(np.median(chunk)) for chunk in np.split(absolute[order], starts[1:])]
+    view_abs = np.array([r["abs_median_mm"] for r in per_view.values()])
+    return {"observations": int(len(gap)), "points": int(len(ids)), "points_seen": seen,
+            "with_depth": float(len(gap) / max(1, seen)), "point_abs_median_mm": float(np.median(per_point)),
+            "abs_median_mm": float(np.median(absolute)), "abs_p90_mm": float(np.percentile(absolute, 90)),
+            "signed_median_mm": float(np.median(gap)),
+            "mad_mm": float(1.4826 * np.median(np.abs(gap - np.median(gap)))),
+            "abs_median_px": float(np.median(absolute / px)), "footprint_mm": float(np.median(px)),
+            "views": len(per_view),
+            "view_abs_median_mm": {"p10": float(np.percentile(view_abs, 10)), "median": float(np.median(view_abs)),
+                                   "p90": float(np.percentile(view_abs, 90))} if len(view_abs) else None,
+            "per_view": per_view}
+
+
 def read_colmap_array(path: Path) -> np.ndarray:
     """COLMAP dense array (.bin): 'width&height&channels&' header, float32, column-major."""
     with open(path, "rb") as f:

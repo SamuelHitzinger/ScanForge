@@ -734,15 +734,56 @@ def test_refusal_after_a_walk_says_which_pose_source_was_tried(tmp_path, monkeyp
 
 # --------------------------------------------------------------------------- the whole object path
 
-def stereo_stand_in(capture):
+def stereo_stand_in(capture, deeper=0.0):
     mvs = module("mvs")
 
     def run_mvs(obs, sfm_m, trusted, segment, work, **kwargs):
-        # The stand-in solve used the true poses, so the true depth on the object is valid stereo depth.
-        return [mvs.StereoView(i, K, trusted[i], np.where(capture.label[i] > 0, capture.true_depth[i], 0).astype(np.float32),
+        # The stand-in solve used the true poses, so the true depth on the object is valid stereo depth;
+        # ``deeper`` (metres) makes every view read the surface that much too far, as all views agree to.
+        return [mvs.StereoView(i, K, trusted[i], np.where(capture.label[i] > 0, capture.true_depth[i] + deeper,
+                                                          0).astype(np.float32),
                                capture.label[i] > 0) for i in trusted]
 
     return run_mvs
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["standing", "in hand"])
+def test_one_stereo_rule_for_standing_and_hand_turned_objects(tmp_path, monkeypatch, held):
+    """The pose route decides where the poses come from, not how stereo is used (2026-11-17). Depth that agrees
+    with the solve's own points carves the outline shape where it keeps the outlines, standing or in the hand;
+    depth that reads the surface 2 mm too deep in every view is not used on either route, and that is no
+    objection to the poses: the model is the outline shape, and the report says why."""
+    pipeline = module("pipeline")
+    capture = Capture(hold(), turn()) if held else Capture(walk())
+    route = "object" if held else "scene"
+    patch_solver(monkeypatch, capture)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    report = pipeline.reconstruct(capture, tmp_path / "good", config())
+    stereo = report["stereo"]
+    assert report["pose_source"]["used"] == route
+    assert stereo["used"] and stereo["depth_trusted"] and not stereo["contradicted"]
+    assert stereo["point_agreement"]["abs_median_mm"] < 0.3 and stereo["point_agreement"]["points"] > 200
+    assert not stereo["contradicted"] and stereo["alarm_outline_iou"]["behind_m"] == config().stereo_behind
+    # (36 views are all guard views here, so the restore has no independent view to work from; never the route.)
+    assert stereo["kept_outline"] == {"skipped": "every trusted view is one of the guard's views"}
+    assert stereo["behind_m"] == config().stereo_truncation
+    assert report["surface"]["support_vertex_fraction"]["stereo"] > 0.5
+    assert (tmp_path / "good" / "stereo_agreement.json").is_file()
+
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture, deeper=0.002))
+    report = pipeline.reconstruct(capture, tmp_path / "deep", config())
+    stereo = report["stereo"]
+    assert report["pose_source"]["used"] == route
+    assert stereo["point_agreement"]["abs_median_mm"] == pytest.approx(2.0, abs=0.3)
+    assert not stereo["used"] and not stereo["depth_trusted"] and "mm off" in stereo["refused"]
+    assert "kept_outline" not in stereo and "contradicted" in stereo
+    assert report["surface"]["support_vertex_fraction"]["stereo"] == 0
+    assert any(w.startswith("Stereo depth was not used") for w in report["warnings"])
+    assert not any("contradicted the outlines" in w for w in report["warnings"])
+
+    # Without a limit the same depth is used (the outline restore and the guard are then all that judge it).
+    report = pipeline.reconstruct(capture, tmp_path / "nolimit", config(stereo_max_point_gap_mm=None))
+    assert report["stereo"]["depth_trusted"] and "refused" not in report["stereo"]
 
 
 def test_standing_object_comes_back_as_a_model_without_its_underside(tmp_path, monkeypatch):
