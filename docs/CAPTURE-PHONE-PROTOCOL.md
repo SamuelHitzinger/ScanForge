@@ -110,10 +110,30 @@ may retain the same object frame through image landmarks; missing masks must pau
 guidance and clear tint. Once pose continuity is lost for over 0.4 s, expect a new-recording
 prompt and no new gauge in the existing map. Recording itself must continue normally.
 
-The 3D view map is the persistent display. In-hand preview tint appears only when its
-RGB timestamp matches the displayed image; delayed masks must not tint a newer frame.
+The 3D mesh is the persistent display. The old preview dots are removed; delayed
+meshes must not be projected onto a newer moving-object image.
 Return to the first object orientation and compare measured surface locations offline.
 Use the causal replay and surface validation tools linked in
 `server/scripts/coverage/evidence/swift-object-visual-20261118.md`; the current real
 replay has substantial accumulated drift. A smooth phone animation does not qualify
 surface accuracy or reconstruction completeness.
+
+## 6. Detailed surface mesh
+
+Use the mesh build for a close textured print, a standing object and a larger stationary
+scene. Make matched 60 s mesh-on/mesh-off recordings at 4032 × 3024/30 fps. Upload both
+and run `server/scripts/check_capture.py --json`; require zero additional RGB drops,
+unchanged depth cadence, empty `mesh_source_faults`/`sample_integrity_faults`, and no
+serious thermal state. Record mesh worker maximum time, publication count, age and
+capacity flags alongside pose-worker latency. PC replay timings do not satisfy this.
+
+Inspect a small notch, thin edge and unscanned backside. The detailed mesh should show
+connected surfaces and leave unknown holes open. Expand the map, rotate and zoom it,
+then enable triangle edges. The recording must continue while inspecting. At capacity
+the UI must explain that another pass is needed; it must not imply newly viewed areas
+were added. Check live and saved-pass layouts on the actual iPhone screen.
+
+Return to the starting view on both stationary and in-hand recordings. Compare repeated
+surface locations with independent PC correspondences and reconstruction before treating
+green as reliable capture guidance. In-hand global drift is still an open gate. The
+[mesh report](LIVE-SURFACE-MESH.md) separates verified detail from this limitation.

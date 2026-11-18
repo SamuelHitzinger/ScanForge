@@ -83,3 +83,20 @@ def test_coverage_rgb_only_pose_has_no_invented_depth():
     assert check_capture.coverage_metrics(raw, [{"seg": 0, "t_rgb": 1}])["sample_integrity_faults"] == []
     raw["samples"][0]["geometry_available"] = True
     assert check_capture.coverage_metrics(raw, [{"seg": 0, "t_rgb": 1}])["sample_integrity_faults"][0]["issues"] == ["geometry_without_depth"]
+
+
+def test_mesh_uses_committed_past_rgb_and_reports_capacity():
+    rows = [{"seg": 0, "t_rgb": 1}, {"seg": 0, "t_rgb": 2}]
+    samples = [
+        {"rgb_time": 2, "surface_mesh": {"source_rgb_time": 1, "revision": 1}},
+        {"rgb_time": 2, "surface_mesh": {"source_rgb_time": 1, "revision": 1}},
+        {"rgb_time": 2, "surface_mesh": {"source_rgb_time": 3, "revision": 2, "triangle_capacity_reached": True}},
+    ]
+    report = check_capture.coverage_metrics({"samples": samples}, rows)
+    assert report["mesh_age_max_s"] == 1
+    assert report["mesh_publications_observed"] == 2
+    assert report["mesh_capacity_reached"] is True
+    assert report["mesh_source_faults"] == [
+        {"source_rgb_time": 3, "issue": "mesh_rgb_not_committed"},
+        {"source_rgb_time": 3, "issue": "mesh_from_future_frame"},
+    ]

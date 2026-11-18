@@ -11,6 +11,15 @@ struct CoveragePose {
         self.centre = centre
     }
 
+    init(mapToCamera: RGBDWindowOptimizer.Pose) {
+        let r = mapToCamera.rotation, t = mapToCamera.translation
+        let inverse = simd_float3x3(columns: (
+            SIMD3(Float(r[0]), Float(r[1]), Float(r[2])),
+            SIMD3(Float(r[3]), Float(r[4]), Float(r[5])),
+            SIMD3(Float(r[6]), Float(r[7]), Float(r[8]))))
+        self.init(rotation: inverse, centre: -(inverse * SIMD3(Float(t.x), Float(t.y), Float(t.z))))
+    }
+
     init?(_ matrix: simd_float4x4) {
         let a = matrix.columns.0, b = matrix.columns.1, c = matrix.columns.2, d = matrix.columns.3
         let r = simd_float3x3(columns: (SIMD3(a.x, a.y, a.z), SIMD3(b.x, b.y, b.z), SIMD3(c.x, c.y, c.z)))
@@ -60,6 +69,9 @@ struct SurfaceCoverageSnapshot {
     var prompt = "Waiting for coverage depth"
     var tint: [Tint] = []
     var points: [Point] = []
+    var mesh = SurfaceTriangleMesh()
+    var meshTime: Double?
+    var meshLimited = false
     var gridSize = SIMD2<Int>(80, 60)
     var imageSize = SIMD2<Int>(4, 3)
     var pose: CoveragePose?

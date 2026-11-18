@@ -520,6 +520,10 @@ Each is a short recording read on the PC with `check_capture.py`, never judged f
 
 ## Decisions already received
 
+2026-11-18 follow-up: the user rejected the sparse dots and requested a detailed
+surface mesh. [Implementation, measurements and remaining gates](LIVE-SURFACE-MESH.md)
+supersede the point-only display design. This does not close the in-hand drift gate.
+
 Implement in-hand tracking now; defer a separate room workflow; implement the reviewed design with manual
 camera controls under Advanced. Ask before a commit, push or GitHub build. The failed tracking/quality gates
 above remain engineering work, not unanswered scope questions.

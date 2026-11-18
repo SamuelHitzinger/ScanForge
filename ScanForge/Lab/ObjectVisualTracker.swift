@@ -27,6 +27,7 @@ final class ObjectVisualTracker {
         let depthObservations: Int
         let directPatchInliers: Int
         let initialized: Bool
+        var refinedPoses: [Double: Pose] = [:]
     }
 
     private struct Measurement {
@@ -147,7 +148,8 @@ final class ObjectVisualTracker {
         residuals.sort()
         return Result(time: frame.time, objectToCamera: pose, featureInliers: retained.count,
                       featureCandidates: current.count, medianPixelResidual: residuals[residuals.count / 2],
-                      depthObservations: nearDepthCount, directPatchInliers: patchCount, initialized: false)
+                      depthObservations: nearDepthCount, directPatchInliers: patchCount, initialized: false,
+                      refinedPoses: Dictionary(uniqueKeysWithValues: fitted.priors.map { ($0.measurement.time, $0.pose) }))
     }
 
     private func detect(_ frame: Frame, border: [Int]) -> [Seed] {

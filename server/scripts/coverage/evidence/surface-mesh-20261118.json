@@ -1,0 +1,94 @@
+{
+  "date": "2026-11-18",
+  "scope": "production Swift fusion on raw-derived rectified sensor input and saved causal object poses; not a device test",
+  "cases": {
+    "coarse-5s": {
+      "aligned_frames": 0,
+      "alignment": false,
+      "capacity_omissions": 0,
+      "depth_frames": 13,
+      "duration_s": 5,
+      "extraction_ms": 0.9227530008502072,
+      "input_scope": "raw_derived",
+      "integration_ms_p50": 0.34858800063375384,
+      "mask_source": "exact_causal_journal",
+      "pose_source": "/mnt/c/Users/samue/ScanForgeServer/data/experiments/recon-20261110/work/build16_swift_object_inputs_20261118/telemetry.jsonl",
+      "quality": "unknown_not_replayed",
+      "samples": 3382,
+      "sampling_width": 80,
+      "source": "/mnt/c/Users/samue/ScanForgeServer/data/experiments/recon-20261110/work/build16_swift_object_inputs_20261118",
+      "timings": "CPU_host_not_iPhone",
+      "triangles": 676,
+      "vertices": 429,
+      "voxel_m": 0.01,
+      "voxels": 746
+    },
+    "native-5s": {
+      "aligned_frames": 0,
+      "alignment": false,
+      "capacity_omissions": 0,
+      "depth_frames": 13,
+      "duration_s": 5,
+      "extraction_ms": 9.502128999884007,
+      "input_scope": "raw_derived",
+      "integration_ms_p50": 4.666146000090521,
+      "mask_source": "exact_causal_journal",
+      "pose_source": "/mnt/c/Users/samue/ScanForgeServer/data/experiments/recon-20261110/work/build16_swift_object_inputs_20261118/telemetry.jsonl",
+      "quality": "unknown_not_replayed",
+      "samples": 53145,
+      "sampling_width": 320,
+      "source": "/mnt/c/Users/samue/ScanForgeServer/data/experiments/recon-20261110/work/build16_swift_object_inputs_20261118",
+      "timings": "CPU_host_not_iPhone",
+      "triangles": 8394,
+      "vertices": 5006,
+      "voxel_m": 0.003,
+      "voxels": 9345,
+      "source_sha256": {
+        "ScanForge/Lab/SurfaceCoveragePolicy.swift": "8dc0d8d31e69914dc167e745a4c6a4b81d858fc3429bdf34f8961e9bdbf26f52",
+        "ScanForge/Lab/SurfaceMeshFusion.swift": "387f61c08372ccdf422b31889c332301747cf3b25327ec33dd4509f848fca1eb",
+        "ScanForge/Lab/RGBDWindowOptimizer.swift": "0abf7a19b3a7f05f839eecd0b391dca568ce58d3b4e7b48e7c725bba9c67f3ad",
+        "ScanForge/Lab/VisualFeatureTracking.swift": "fff6ab8ae24314c67f336729ed0c5a0a41908709d37a4abce87299a61cca3484",
+        "ScanForge/Lab/ObjectPlaneTracking.swift": "28248ef260bc11355547fde0cd51a889331cc43f1e5174343d52e0101ee6b8b3",
+        "server/scripts/coverage/swift/SurfaceMeshReplay.swift": "8a72e0fa855d5761b8638784d873dd82a54ce96c238d87c5574cfc55a9f70c99"
+      },
+      "pose_sha256": "bb5786c46a0dcb21e06163a75993e54ada6f30dbcb78a018b12e8ea20874d1f5"
+    },
+    "native-60s": {
+      "aligned_frames": 0,
+      "alignment": false,
+      "capacity_omissions": 0,
+      "depth_frames": 148,
+      "duration_s": 60,
+      "extraction_ms": 35.043930998654105,
+      "input_scope": "raw_derived",
+      "integration_ms_p50": 5.083630998342414,
+      "mask_source": "exact_causal_journal",
+      "pose_source": "/mnt/c/Users/samue/ScanForgeServer/data/experiments/recon-20261110/work/build16_swift_object_inputs_20261118/telemetry.jsonl",
+      "quality": "unknown_not_replayed",
+      "samples": 610679,
+      "sampling_width": 320,
+      "source": "/mnt/c/Users/samue/ScanForgeServer/data/experiments/recon-20261110/work/build16_swift_object_inputs_20261118",
+      "timings": "CPU_host_not_iPhone",
+      "triangles": 28849,
+      "vertices": 16039,
+      "voxel_m": 0.003,
+      "voxels": 35157
+    }
+  },
+  "portable_swift": {
+    "passed": 68,
+    "excluded_preexisting_linux_test": "CalibratedDistanceTests.testCornerCentreBoundaryAndFloatMetadata"
+  },
+  "server": {
+    "passed": 880,
+    "skipped": 6,
+    "subsequent_check_capture_suite_passed": 6
+  },
+  "cached_reconstruction_suite": {
+    "passed": 3,
+    "failed": 6,
+    "unchanged_preexisting": true
+  },
+  "iphone_sdk_build": "not_run_GitHub_DNS_failure",
+  "tracking_limit": "In-hand global drift remains; local-alignment research comparator not enabled"
+}

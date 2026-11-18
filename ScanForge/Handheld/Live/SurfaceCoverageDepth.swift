@@ -13,7 +13,7 @@ struct SurfaceCoverageDepth {
     let gridSize: SIMD2<Int>
     let imageSize: SIMD2<Int>
 
-    init?(_ frame: RGBDRecordingWriter.Frame, roi: CGRect?, objectMask: LiveSegmenter.Mask?) {
+    init?(_ frame: RGBDRecordingWriter.Frame, roi: CGRect?, objectMask: LiveSegmenter.Mask?, nativeResolution: Bool = false) {
         guard let rgbTime = frame.rgbTime, rgbTime.isFinite, let depthTime = frame.depthTime,
               abs(rgbTime - depthTime) <= Self.pairingToleranceS,
               let data = frame.depth, let (w, h) = frame.depthSize,
@@ -42,7 +42,10 @@ struct SurfaceCoverageDepth {
                   mask.values.count == mask.width * mask.height, abs(mask.time - rgbTime) <= 1e-6 else { return nil }
         }
 
-        let cols = min(Self.gridWidth, w - 2), rows = min(Self.gridHeight, h - 2)
+        // Meshing has its own bounded worker and reads every native LiDAR pixel.
+        // The cheap tracking/quality path keeps its original sparse grid.
+        let cols = min(nativeResolution ? 320 : Self.gridWidth, w - 2)
+        let rows = min(nativeResolution ? 240 : Self.gridHeight, h - 2)
         gridSize = SIMD2(cols, rows)
         imageSize = SIMD2(rgbW, rgbH)
         let measuredTarget = (frame.info["roi_depth"] as? [String: Any])?["median_z_m"] as? Double

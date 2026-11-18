@@ -162,12 +162,33 @@ def coverage_metrics(raw, rows: list[dict]) -> dict | None:
         intervals = [b - a for a, b in zip(tracked_times, tracked_times[1:]) if b > a]
         latencies = [s["processing_ms"] for s in samples if _number(s.get("processing_ms"))]
         mask_ages = [s["mask_processing_age_s"] for s in samples if _number(s.get("mask_processing_age_s"))]
+        mesh_rows = [(s, s["surface_mesh"]) for s in samples
+                     if isinstance(s.get("surface_mesh"), dict) and "source_rgb_time" in s["surface_mesh"]]
+        mesh_faults = []
+        mesh_ages = []
+        for sample, mesh in mesh_rows:
+            source = mesh.get("source_rgb_time")
+            if not committed(source, rgb):
+                mesh_faults.append({"source_rgb_time": source, "issue": "mesh_rgb_not_committed"})
+            if _number(source) and _number(sample.get("rgb_time")):
+                age = sample["rgb_time"] - source
+                if age < -1e-6:
+                    mesh_faults.append({"source_rgb_time": source, "issue": "mesh_from_future_frame"})
+                else:
+                    mesh_ages.append(max(0, age))
         diagnostics = {
             "sample_integrity_faults": faults,
             "tracked_interval_max_s": max(intervals, default=None),
             "worker_processing_median_ms": statistics.median(latencies) if latencies else None,
             "mask_processing_age_max_s": max(mask_ages, default=None),
             "qualified_surface_samples": sum(s.get("observation_eligible") is True for s in samples),
+            "mesh_source_faults": mesh_faults,
+            "mesh_age_max_s": max(mesh_ages, default=None),
+            "mesh_publications_observed": len({m.get("revision") for _, m in mesh_rows}),
+            "mesh_capacity_reached": any(m.get("retention_capacity_reached") is True
+                                         or m.get("triangle_capacity_reached") is True
+                                         or (_number(m.get("capacity_omissions")) and m["capacity_omissions"] > 0)
+                                         for _, m in mesh_rows),
         }
     return {**manifest, "pose_samples": len(poses) if poses or isinstance(logged, list) else None,
             "pose_samples_tracked": tracked if known else None,

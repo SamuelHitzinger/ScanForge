@@ -42,6 +42,7 @@ targets:
       - path: ScanForge/Lab/CaptureRecoveryMetadata.swift
       - path: ScanForge/Lab/CalibratedDistance.swift
       - path: ScanForge/Lab/SurfaceCoveragePolicy.swift
+      - path: ScanForge/Lab/SurfaceMeshFusion.swift
       - path: ScanForge/Lab/VisualFeatureTracking.swift
       - path: ScanForge/Lab/RGBDWindowOptimizer.swift
       - path: ScanForge/Lab/MetricRigidAlignment.swift

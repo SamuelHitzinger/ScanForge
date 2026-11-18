@@ -6,6 +6,8 @@ import simd
 // camera, object segmenter or bundle writer. Those modules supply these inputs.
 enum RGBDRecordingWriter {
     struct Frame {
+        var pixelBuffer: Int? = nil
+        var confidence: Data? = nil
         var rgbTime: Double?
         var depth: Data?
         var depthSize: (Int, Int)?
@@ -13,6 +15,8 @@ enum RGBDRecordingWriter {
         var info: [String: Any]
     }
 }
+
+enum HostClock { static func now() -> Double { ProcessInfo.processInfo.systemUptime } }
 
 enum LiveSegmenter {
     struct Mask {
@@ -89,7 +93,42 @@ enum LiveSegmenter {
         precondition(thin.tint([back], pose: behind).first?.state == .red)
         checkObjectMap()
         checkObjectVisualAdapter()
+        checkMeshWorker()
         writeSummary(["test": "synthetic", "passed": true, "translation_error_m": error])
+    }
+
+    static func checkMeshWorker() {
+        let worker = CaptureSurfaceMesh(object: true, maximumFrames: 2)
+        let identity = CoveragePose(rotation: matrix_identity_float3x3, centre: .zero)
+        func wait(_ time: Double, revision: Int) {
+            let deadline = HostClock.now()+10
+            while worker.current().mesh.revision != revision && HostClock.now() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            precondition(worker.current().time == time && worker.current().mesh.revision == revision)
+        }
+        let mask = LiveSegmenter.Mask(values: [1], width: 1, height: 1, time: 0)
+        worker.submit(syntheticFrame(time: 0, corner: false, wallM: 0.35), pose: identity,
+            mask: mask, sharp: 0.2...0.5, qualified: true, corrections: [:])
+        wait(0, revision: 1)
+        worker.submit(syntheticFrame(time: 0.4, corner: false, wallM: 0.35), pose: identity,
+            mask: .init(values: [1], width: 1, height: 1, time: 0.4), sharp: 0.2...0.5, qualified: true, corrections: [:])
+        wait(0.4, revision: 2)
+        let mesh = worker.current().mesh
+        precondition(mesh.triangleCount > 5_000 && !mesh.states.contains(.green))
+        let shifted = CoveragePose(rotation: matrix_identity_float3x3, centre: SIMD3(0,0,0.02))
+        worker.submit(syntheticFrame(time: 4, corner: false, wallM: 0.35), pose: shifted,
+            mask: .init(values: [1], width: 1, height: 1, time: 4), sharp: 0.2...0.5, qualified: true,
+            corrections: [0:shifted,0.4:shifted])
+        wait(0.4, revision: 3)
+        let corrected = worker.current()
+        precondition(corrected.metadata["pose_rebuilds"] as? Int == 1)
+        precondition(corrected.metadata["retention_capacity_reached"] as? Bool == true)
+        precondition(corrected.metadata["retained_depth_frames"] as? Int == 2)
+        precondition(corrected.mesh.vertices.allSatisfy { abs($0.z-0.37) < 1e-4 })
+        worker.stop()
+        worker.submit(syntheticFrame(time: 5), pose: identity, mask: nil, sharp: nil, qualified: false, corrections: [:])
+        precondition(worker.current().time == 0.4 && worker.current().mesh.revision == 3)
+        writeSummary(["test":"surface_mesh_worker", "passed":true, "triangles":mesh.triangleCount,
+            "corrected_triangles":corrected.mesh.triangleCount])
     }
 
     static func checkObjectMap() {

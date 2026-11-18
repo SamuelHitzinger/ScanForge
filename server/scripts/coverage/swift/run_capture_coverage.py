@@ -22,7 +22,8 @@ def run(compiler: str, output: Path | None) -> None:
                         "-emit-module-path", str(scratch / "CoreVideo.swiftmodule"), "-o", str(shim),
                         str(HERE / "CaptureCoverageCoreVideoStub.swift")], check=True)
         real_sources = [ROOT / "ScanForge/Lab" / f"{name}.swift" for name in (
-            "CapturePolicy", "SurfaceCoveragePolicy", "CoverageFrameJoin")]
+            "CapturePolicy", "SurfaceCoveragePolicy", "SurfaceMeshFusion", "CoverageFrameJoin",
+            "RGBDWindowOptimizer", "ObjectPlaneTracking", "VisualFeatureTracking")]
         real_sources.append(ROOT / "ScanForge/Handheld/Live/CaptureCoverage.swift")
         binary = scratch / "capture-coverage"
         subprocess.run([compiler, "-I", str(scratch), "-o", str(binary),

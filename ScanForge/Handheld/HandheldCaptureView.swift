@@ -137,8 +137,6 @@ struct HandheldCaptureView: View {
     private var capture: some View {
         VStack(spacing: 12) {
             HandheldPreview(live: model.live, front: model.sensor == .frontTrueDepth,
-                            coverage: model.usesSurfaceViewMap ? model.surfaceCoverage : nil,
-                            coverageNeedsExactFrame: model.workflow == .inHand,
                             onSelect: { point, frame in model.select(point: point, frame: frame) })
                 .overlay {
                     if let number = model.countdown {
@@ -172,7 +170,7 @@ struct HandheldCaptureView: View {
                 }
                 Text(model.captureLabel).font(.caption2).foregroundStyle(.secondary)
                 if model.usesSurfaceViewMap {
-                    Text("Experimental map of independent views on measured depth samples.")
+                    Text("Surface detail comes from LiDAR. Recording stays at the selected camera resolution.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if model.usesLegacyLiveGuidance {
                     Text("Approximate depth and viewing directions.")
@@ -204,8 +202,6 @@ struct HandheldPreview: View {
     let live: LabLive
     var front = false
     var aspectFill = true
-    var coverage: SurfaceCoverageSnapshot?
-    var coverageNeedsExactFrame = false
     var onSelect: ((CGPoint, LabSeedFrame) -> Void)?
 
     var body: some View {
@@ -221,12 +217,6 @@ struct HandheldPreview: View {
                     .aspectRatio(rotated.width / rotated.height, contentMode: aspectFill ? .fill : .fit)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .overlay {
-                        if let coverage, let time = coverage.time, let frameTime = live.frameTime,
-                           coverageNeedsExactFrame ? abs(frameTime - time) <= 1e-6
-                               : frameTime >= time && frameTime - time < 0.12 {
-                            SurfaceCoverageTint(snapshot: coverage, rotation: rotation, mirrored: front, aspectFill: aspectFill)
-                                .allowsHitTesting(false)
-                        }
                         if let feedback = live.feedback, feedback.tracking, let roi = feedback.roi {
                             let box = HandheldCoordinates.previewBox(roi, view: geometry.size, native: native,
                                                                       rotation: rotation, mirrored: front, aspectFill: aspectFill)

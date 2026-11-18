@@ -49,6 +49,10 @@ enum LiveSegmenter {
 }
 
 struct SurfaceCoverageSnapshot {
+    var mesh = SurfaceTriangleMesh()
+    var meshTime: Double?
+    var meshLimited = false
+    var pose: CoveragePose?
     var tracking = false
     var time: Double?
     var tint: [Int] = []
@@ -132,6 +136,7 @@ final class ObjectVisualTracker {
         let imageTag: Int
         let cameraTag: Int
         let measuredDepth: Double?
+        var refinedPoses: [Double: Int] = [:]
     }
 
     func process(_ frame: Frame) -> Result? {
@@ -141,6 +146,20 @@ final class ObjectVisualTracker {
         return Result(time: frame.time, imageTag: frame.image, cameraTag: frame.camera,
                       measuredDepth: frame.depthAt(.zero))
     }
+}
+
+struct CoveragePose { init(mapToCamera: Int) {} }
+final class CaptureSurfaceMesh {
+    struct Output {
+        var mesh = SurfaceTriangleMesh()
+        var time: Double?
+        var metadata: [String: Any] = [:]
+    }
+    init(object: Bool) {}
+    func stop() {}
+    func current() -> Output { Output() }
+    func submit(_ frame: RGBDRecordingWriter.Frame, pose: CoveragePose, mask: LiveSegmenter.Mask?,
+                sharp: ClosedRange<Double>?, qualified: Bool, corrections: [Double: CoveragePose]) {}
 }
 
 struct StationaryVisualTracker {
