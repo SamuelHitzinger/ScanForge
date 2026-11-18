@@ -199,3 +199,18 @@ Replay entry points: `research/revisit_highres_pack.py`,
 `research/object_loop_replay.py`, under `server/scripts/coverage/`. Online-at-emission
 and final rebuilt pose arrays are exported separately. Evidence is recorded in
 `server/scripts/coverage/evidence/object-drift-20261119.json`.
+
+### Apple build verification — 2026-11-19
+
+[GitHub build 44419811547](https://github.com/SamuelHitzinger/ScanForge/actions/runs/44419811547)
+passed at source commit `4b96fcf`: all 82 pure Swift tests on macOS, all 82 policy
+tests and nine hosted recording tests on the iOS simulator, and the unsigned Release
+device build. Earlier Apple compiler errors were resolved with explicit CoreGraphics
+imports and simpler typed numeric expressions in tests; no assertions were removed.
+
+The downloaded IPA is `dist/ScanForge-coverage-4b96fcf.ipa`, version 0.1.0 build 28.
+Its ZIP integrity, device platform, bundle identifier and included OpenCV framework
+were checked. SHA-256: `bb6307d9ea40cc771146f80c58bf9c320b205e31dba7abc53578503827426379`.
+The frozen print-benchmark `dist/ScanForge.ipa` is preserved. This supersedes the older
+network/build limitation above; physical iPhone rendering, heat, memory and recording
+contention checks remain unmeasured.
