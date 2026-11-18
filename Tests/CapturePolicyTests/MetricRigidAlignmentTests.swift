@@ -9,9 +9,11 @@ final class MetricRigidAlignmentTests: XCTestCase {
     typealias Alignment = MetricRigidAlignment
     typealias Point = Alignment.Point
 
-    private let volume = (0..<64).map { i in
-        Point(Double(i % 4) * 0.035 - 0.0525, Double((i / 4) % 4) * 0.028 - 0.042,
-              0.30 + Double(i / 16) * 0.026)
+    private let volume: [Point] = (0..<64).map { (i: Int) -> Point in
+        let x: Double = Double(i % 4) * 0.035 - 0.0525
+        let y: Double = Double((i / 4) % 4) * 0.028 - 0.042
+        let z: Double = 0.30 + Double(i / 16) * 0.026
+        return Point(x, y, z)
     }
 
     func testRecoversProperRotationAndTranslationWithOutliers() throws {
@@ -80,7 +82,7 @@ final class MetricRigidAlignmentTests: XCTestCase {
 
     func testRejectsNonfiniteOversizedAndDistantInputs() {
         var invalid = volume
-        invalid[0].z = .nan
+        invalid[0].z = Double.nan
         XCTAssertNil(Alignment.fit(source: volume, target: invalid))
         invalid[0] = Point(0, 0, 6)
         XCTAssertNil(Alignment.fit(source: volume, target: invalid))

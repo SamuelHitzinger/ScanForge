@@ -79,17 +79,20 @@ final class RGBDWindowOptimizerTests: XCTestCase {
         let truth = (0..<3).map { c in
             Solver.Pose.identity.updated([0, 0.08 * Double(c), 0, -0.04 * Double(c), 0, 0][...])
         }
-        let points = (0..<60).map { i in
-            SIMD3<Double>(Double(i % 10) * 0.018 - 0.08, Double(i / 10) * 0.021 - 0.05,
-                0.40 + Double(i % 7) * 0.015)
+        let points: [SIMD3<Double>] = (0..<60).map { (i: Int) -> SIMD3<Double> in
+            let x: Double = Double(i % 10) * 0.018 - 0.08
+            let y: Double = Double(i / 10) * 0.021 - 0.05
+            let z: Double = 0.40 + Double(i % 7) * 0.015
+            return SIMD3(x, y, z)
         }
         var observations: [Solver.Observation] = []
         for c in truth.indices {
             for i in points.indices {
                 let p = truth[c].transform(points[i])
                 let weak = i % 13 == 5
-                let pixel = SIMD2(camera.fx * p.x / p.z + camera.cx + (weak ? 3 : 0),
-                    camera.fy * p.y / p.z + camera.cy - (weak ? 2 : 0))
+                let u: Double = camera.fx * p.x / p.z + camera.cx + (weak ? 3 : 0)
+                let v: Double = camera.fy * p.y / p.z + camera.cy - (weak ? 2 : 0)
+                let pixel = SIMD2<Double>(u, v)
                 observations.append(.init(camera: c, landmark: i, pixel: pixel, depth: nil, pixelSigma: weak ? 10 : 1))
             }
         }
@@ -98,8 +101,10 @@ final class RGBDWindowOptimizerTests: XCTestCase {
             initial[c].translation *= 1.3
             initial[c] = initial[c].updated([0.004, -0.012, 0.003, 0.002, -0.001, 0.003][...])
         }
-        let initialPoints = points.enumerated().map { i, p in
-            p * 1.3 + SIMD3(0.002 * sin(Double(i)), 0.001 * cos(Double(i)), 0.004 * sin(Double(i)))
+        let initialPoints: [SIMD3<Double>] = points.enumerated().map { i, p -> SIMD3<Double> in
+            let phase = Double(i)
+            let perturbation = SIMD3<Double>(0.002 * sin(phase), 0.001 * cos(phase), 0.004 * sin(phase))
+            return p * 1.3 + perturbation
         }
         let baseline = Solver.Baseline(first: 0, second: 2, metres: 0.08)
         let result = try XCTUnwrap(Solver.optimize(poses: initial, landmarks: initialPoints,
