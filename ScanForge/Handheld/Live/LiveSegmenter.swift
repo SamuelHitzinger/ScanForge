@@ -18,6 +18,25 @@ final class LiveSegmenter {
             guard x >= 0, x < 1, y >= 0, y < 1 else { return false }
             return values[min(height - 1, Int(y * Double(height))) * width + min(width - 1, Int(x * Double(width)))] != 0
         }
+        /// A point inside the tracked foreground, even for a hollow/concave object
+        /// whose bounding-box centre lies on the background.
+        var selectionPoint: CGPoint? {
+            guard width > 0, height > 0, values.count == width * height else { return nil }
+            var count = 0, xSum = 0.0, ySum = 0.0
+            for i in values.indices where values[i] != 0 {
+                count += 1; xSum += Double(i % width); ySum += Double(i / width)
+            }
+            guard count > 0 else { return nil }
+            let x = xSum / Double(count), y = ySum / Double(count)
+            var nearest = 0, distance = Double.infinity
+            for i in values.indices where values[i] != 0 {
+                let dx = Double(i % width) - x, dy = Double(i / width) - y
+                let d = dx * dx + dy * dy
+                if d < distance { distance = d; nearest = i }
+            }
+            return CGPoint(x: (Double(nearest % width) + 0.5) / Double(width),
+                           y: (Double(nearest / width) + 0.5) / Double(height))
+        }
     }
     struct FrameResult: Sendable {
         /// Presentation timestamp of the image passed into this inference.

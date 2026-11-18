@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 @Observable
 final class HandheldCaptureModel {
-    enum State { case intro, tapSeed, countdown, upright, scanning, finishing, done, failed }
+    enum State { case intro, tapSeed, countdown, ready, upright, scanning, finishing, done, failed }
     static let introCopy = "Use soft, even light. Hold the phone, or put it on a stand, about 30 cm from the object."
     static let tapCopy = "Tap the object from the distance you will scan from."
     static let uprightCopy = "Hold it upright and still"
@@ -73,6 +73,9 @@ final class HandheldCaptureModel {
     let projectID: UUID
     private var source: LabCaptureSource?
     private var recordingID: UUID?
+    private var pendingRecording: (() throws -> RGBDRecordingWriter)?
+    private var recordingStarted = false
+    private var awaitingRecordedSeed = false
     private var sequence: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var startedAt = 0.0
@@ -116,7 +119,19 @@ final class HandheldCaptureModel {
     }
 
     var isRecording: Bool {
-        state == .tapSeed || state == .countdown || state == .upright || state == .scanning
+        recordingStarted && isCapturing
+    }
+
+    var isCapturing: Bool {
+        state == .tapSeed || state == .countdown || state == .ready || state == .upright || state == .scanning
+    }
+
+    var readyToRecord: Bool {
+        guard state == .ready, live.feedback?.tracking == true else { return false }
+        if usesSurfaceViewMap && workflow == .inHand {
+            return guidance.segmentation.state == .tracking && guidance.segmentation.mask != nil
+        }
+        return true
     }
 
     func start() {
@@ -126,8 +141,20 @@ final class HandheldCaptureModel {
         sequence = Task { [weak self] in
             let allowed = await AVCaptureDevice.requestAccess(for: .video)
             guard let self, !Task.isCancelled else { return }
+            guard allowed else { self.starting = false; self.error = "Allow camera access in Settings to record a scan."; return }
+            if self.usesSurfaceViewMap && self.workflow == .inHand && !LiveModelStore.installed {
+                guard let config = PCServerConfig.load() else {
+                    self.starting = false
+                    self.error = "Pair with the PC to install object tracking before using the in-hand mesh."
+                    return
+                }
+                self.modelStatus = "Installing object tracking for the in-hand mesh…"
+                do { try await Task.detached { try await LiveModelStore.install(config: config) }.value }
+                catch { self.starting = false; self.error = "Object tracking installation failed: \(error.localizedDescription)"; return }
+                guard !Task.isCancelled else { return }
+                self.modelStatus = "EdgeTAM installed"
+            }
             self.starting = false
-            guard allowed else { self.error = "Allow camera access in Settings to record a scan."; return }
             self.begin()
         }
     }
@@ -252,9 +279,6 @@ final class HandheldCaptureModel {
         if let previousPassID, manifestRole != .first { manifest["previous_pass_id"] = previousPassID }
         if let replacesPassID { manifest["replaces_pass_id"] = replacesPassID }
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let capabilities = try JSONSerialization.data(withJSONObject: LabCapabilities.report(), options: [.sortedKeys])
-            try capabilities.write(to: folder.appendingPathComponent("capabilities.json"), options: .atomic)
             var info = HandheldInfo(bundleFolder: folderName, bundleState: .recording, sensor: sensor.rawValue)
             info.passID = passID.uuidString
             info.passIndex = passIndex
@@ -264,10 +288,17 @@ final class HandheldCaptureModel {
             project.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             project.status = .new
             project.errorMessage = nil
-            try store.save(project)
-            store.activeHandheldProjectID = projectID
-            let writer = try RGBDRecordingWriter(folder: folder, manifest: manifest, fps: fps)
-            recordingID = writer.recordingID
+            let preparedProject = project
+            let preparedManifest = manifest
+            pendingRecording = { [store, projectID] in
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let capabilities = try JSONSerialization.data(withJSONObject: LabCapabilities.report(), options: [.sortedKeys])
+                try capabilities.write(to: folder.appendingPathComponent("capabilities.json"), options: .atomic)
+                let writer = try RGBDRecordingWriter(folder: folder, manifest: preparedManifest, fps: fps)
+                try store.save(preparedProject)
+                store.activeHandheldProjectID = projectID
+                return writer
+            }
             let source: LabCaptureSource
             if arkit { source = ARKitLabSource(mode: sensor.labMode, format: format, filtered: false) }
             else if sensor == .frontTrueDepth { source = SelfieCaptureSource(mode: sensor.labMode, format: format, filtered: false) }
@@ -279,7 +310,7 @@ final class HandheldCaptureModel {
             source.requestedGlobalToneMapping = globalToneMappingEnabled
             source.feedback = HandheldFeedback(queue: source.queue, calibratedRear: sensor == .avfLiDAR, fps: fps)
             if sensor == .avfLiDAR {
-                writer.setManifestValue("live_distance_policy", ["version": CalibratedDistance.version,
+                source.setManifestValue("live_distance_policy", ["version": CalibratedDistance.version,
                     "association": "measured_RGB_ROI_history; half_RGB_sample_duration_or_selected_rate; capped_25ms; no_interpolation",
                     "history": "4_ROIs_max_200ms; display_max_150ms; no_depth_or_image_buffering",
                     "geometry": "own_sample_depth_K_LUT_rays; associated_RGB_K; identity_registered_extrinsic",
@@ -296,12 +327,12 @@ final class HandheldCaptureModel {
                     legacyTrackingEnabled: useLegacyGuidance)
                 livePipeline = pipeline
                 source.feedback?.liveGuidance = pipeline
-                if useLegacyGuidance {
+                if useLegacyGuidance || needsInHandSegmentation {
                     pipeline.onUpdate = { [weak self, weak pipeline] snapshot in
                         Task { @MainActor in
-                            guard let self, let pipeline, self.livePipeline === pipeline, self.isRecording else { return }
+                            guard let self, let pipeline, self.livePipeline === pipeline, self.isCapturing else { return }
                             self.guidance = snapshot
-                            if self.state == .scanning && self.sensor != .frontTrueDepth {
+                            if useLegacyGuidance && self.state == .scanning && self.sensor != .frontTrueDepth {
                                 self.cue(snapshot.coverage.prompt)
                             }
                         }
@@ -321,10 +352,10 @@ final class HandheldCaptureModel {
                 coveragePipeline = coverage
                 source.coverage = coverage
                 surfaceCoverage = coverage.current()
-                writer.setManifestValue("coverage", coverage.manifest())
+                source.setManifestValue("coverage", coverage.manifest())
                 coverage.onUpdate = { [weak self, weak coverage] _ in
                     Task { @MainActor in
-                        guard let self, let coverage, self.coveragePipeline === coverage, self.isRecording else { return }
+                        guard let self, let coverage, self.coveragePipeline === coverage, self.isCapturing else { return }
                         // Cross-queue notifications can arrive out of order. Read the
                         // current state so an older frame cannot undo a newer pause.
                         let snapshot = coverage.current()
@@ -356,18 +387,16 @@ final class HandheldCaptureModel {
                 self.stop(reason: "failed")
             } }
             self.source = source
-            source.beginRecording(writer)
             source.start()
             state = .tapSeed
             startedAt = HostClock.now()
-            source.setRecordingDeadline(startedAt + HandheldConfig.maxRecordingSeconds)
             lastFrameAt = startedAt
             UIApplication.shared.isIdleTimerDisabled = true
             cue(Self.tapCopy, force: true)
             watchdog = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 500_000_000)
-                    guard !Task.isCancelled, let self, self.isRecording else { return }
+                    guard !Task.isCancelled, let self, self.isCapturing else { return }
                     self.tick()
                 }
             }
@@ -379,7 +408,7 @@ final class HandheldCaptureModel {
     }
 
     func select(point: CGPoint, frame: LabSeedFrame) {
-        guard state == .tapSeed, frame.recordingID == recordingID, let source else { return }
+        guard state == .tapSeed, let source, frame.recordingID == source.previewID, frame.id < 0 else { return }
         state = .countdown
         selectedAt = HostClock.now()
         preparationStartedAt = selectedAt
@@ -387,7 +416,7 @@ final class HandheldCaptureModel {
         preparationRetry = false
         phase("settle")
         source.focus(at: point)
-        source.selectSeed(frame, point: point, prompt: prompt) { [weak self, weak source] in
+        source.selectPreviewSeed(frame, point: point) { [weak self, weak source] in
             Task { @MainActor in
                 guard let self, let source, self.source === source else { return }
                 self.beginCountdown()
@@ -420,7 +449,7 @@ final class HandheldCaptureModel {
             if self.sensor == .avfLiDAR, locks["verified"] as? Bool != true {
                 self.error = locks["error"] as? String ?? "Camera preparation failed. Hold still and retry."
                 self.preparationRetry = true
-                // Preparation is already recording. Keep its immutable seed and remain here.
+                // Preparation is preview-only. Keep the selected target and allow retry.
                 source.setManifestValue("preparation_state", "retry_available")
                 if self.preparationAttempts.count >= CapturePolicy.maxPreparationAttempts {
                     self.error = "Camera preparation failed after \(CapturePolicy.maxPreparationAttempts) attempts: \(self.error ?? "lock verification failed")"
@@ -437,12 +466,42 @@ final class HandheldCaptureModel {
             }
             self.error = nil
             source.setManifestValue("preparation_state", "ready")
-            if let exposure = locks["automatic_exposure"] as? [String: Any],
-               let advice = exposure["light_advice_text"] as? String {
-                self.lightAdvice = advice
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard !Task.isCancelled, self.state == .countdown else { return }
+            if let exposure = locks["automatic_exposure"] as? [String: Any] {
+                self.lightAdvice = exposure["light_advice_text"] as? String
             }
+            self.state = .ready
+            self.cue("Camera ready. Press Start recording when you are ready.", force: true)
+        }
+    }
+
+    func startRecording() {
+        guard readyToRecord, let source, let pendingRecording else { return }
+        do {
+            let writer = try pendingRecording()
+            self.pendingRecording = nil
+            recordingID = writer.recordingID
+            recordingStarted = true
+            awaitingRecordedSeed = true
+            startedAt = HostClock.now()
+            state = .countdown
+            lightAdvice = nil
+            phases = []
+            source.beginRecording(writer)
+            source.setManifestValue("preview_selection", ["time": selectedAt ?? startedAt,
+                "x": Double(selectedPoint?.x ?? 0), "y": Double(selectedPoint?.y ?? 0),
+                "recording_requested_at": startedAt, "preview_is_recorded": false])
+            phase("settle")
+            source.setRecordingDeadline(startedAt + HandheldConfig.maxRecordingSeconds)
+        } catch {
+            self.error = "Couldn't start recording: \(error.localizedDescription)"
+            stop(reason: "failed")
+        }
+    }
+
+    private func startRecordedCountdown() {
+        guard isRecording, state == .countdown, let source else { return }
+        sequence = Task { [weak self] in
+            guard let self else { return }
             for n in stride(from: 3, through: 1, by: -1) {
                 self.countdown = n
                 self.cue(String(n), force: true)
@@ -451,6 +510,7 @@ final class HandheldCaptureModel {
             }
             self.countdown = nil
             self.lightAdvice = nil
+            self.closePhase()
             self.state = .upright
             self.phase("upright")
             self.cue(Self.uprightCopy, force: true)
@@ -479,6 +539,12 @@ final class HandheldCaptureModel {
         beginCountdown()
     }
 
+    func chooseObjectAgain() {
+        guard isCapturing, !isRecording else { return }
+        stop()
+        start()
+    }
+
     private func phase(_ name: String) {
         source?.feedback?.resetDistanceAssociation(reason: "phase_\(name)")
         let now = HostClock.now()
@@ -494,9 +560,26 @@ final class HandheldCaptureModel {
     }
 
     private func apply(_ live: LabLive) {
-        guard isRecording else { return }
+        guard isCapturing else { return }
         self.live = live
-        if live.frameID != nil { lastFrameAt = HostClock.now() }
+        if usesSurfaceViewMap && workflow == .inHand, let livePipeline {
+            guidance = livePipeline.snapshot()
+        }
+        if live.frameTime != nil { lastFrameAt = HostClock.now() }
+        if awaitingRecordedSeed, let frame = live.seedFrame, frame.id >= 0,
+           frame.recordingID == recordingID, let source, let roi = live.feedback?.roi,
+           live.feedback?.tracking == true {
+            awaitingRecordedSeed = false
+            // A fresh encoded frame anchors the PC bundle. The earlier preview
+            // tap is never assigned a recording frame ID or timestamp.
+            let point = guidance.segmentation.mask?.selectionPoint ?? CGPoint(x: roi.midX, y: roi.midY)
+            source.selectSeed(frame, point: point, prompt: prompt) { [weak self, weak source] in
+                Task { @MainActor in
+                    guard let self, let source, self.source === source else { return }
+                    self.startRecordedCountdown()
+                }
+            }
+        }
         guard let feedback = live.feedback, selectedAt != nil else { return }
         var tracking = feedback.tracking
         var lostSeconds = feedback.lostSeconds
@@ -527,7 +610,7 @@ final class HandheldCaptureModel {
             lossCued = true
             cue(text, force: true)
         } else if state == .scanning { cue(text) }
-        if lostSeconds >= HandheldConfig.lostStopSeconds { stop(reason: "target_lost") }
+        if isRecording && lostSeconds >= HandheldConfig.lostStopSeconds { stop(reason: "target_lost") }
     }
 
     private func tick() {
@@ -539,17 +622,17 @@ final class HandheldCaptureModel {
         } else if now - lastFrameAt > 5 {
             error = "The camera stopped delivering frames. Retake to continue."
             stop(reason: "interrupted")
-        } else if state == .tapSeed && now - startedAt >= HandheldConfig.tapTimeout {
-            error = "No object was selected. Retake and tap the object to start."
-            stop(reason: "user")
-        } else if state == .countdown, countdown == nil, lightAdvice == nil, let preparationStartedAt,
+        } else if !isRecording, state == .countdown, countdown == nil, lightAdvice == nil, let preparationStartedAt,
                   now - preparationStartedAt >= CapturePolicy.preparationBudgetSeconds {
             error = "Camera preparation exceeded its 30-second budget. Retake to try again."
             stop(reason: "failed")
-        } else if state == .countdown, !preparationObserving, preparationAttempts.isEmpty, countdown == nil, let selectedAt, now - selectedAt > 15 {
+        } else if isRecording && awaitingRecordedSeed && now - startedAt > 10 {
+            error = "The selected object was lost before recording could start. Please select it again."
+            stop(reason: "failed")
+        } else if !isRecording, state == .countdown, !preparationObserving, preparationAttempts.isEmpty, countdown == nil, let selectedAt, now - selectedAt > 15 {
             error = "Object selection or camera locking timed out. Retake to try again."
             stop(reason: "failed")
-        } else if now - startedAt >= HandheldConfig.maxRecordingSeconds {
+        } else if isRecording && now - startedAt >= HandheldConfig.maxRecordingSeconds {
             stop(reason: "time_limit")
         } else if let scanStart {
             scanElapsed = now - scanStart
@@ -559,10 +642,21 @@ final class HandheldCaptureModel {
     }
 
     func stop(reason: String = "user") {
-        guard isRecording, let source else { return }
+        guard isCapturing, let source else { return }
         sequence?.cancel()
         watchdog?.cancel()
         livePipeline?.stop()
+        if !isRecording {
+            _ = coveragePipeline?.stop()
+            source.stop()
+            self.source = nil; livePipeline = nil; coveragePipeline = nil; pendingRecording = nil
+            UIApplication.shared.isIdleTimerDisabled = false
+            speech.stopSpeaking(at: .immediate)
+            let previousError = error
+            resetForNextRecording()
+            if reason == "failed" || reason == "interrupted" { error = previousError; state = .failed }
+            return
+        }
         if let coveragePipeline { source.setManifestValue("coverage", coveragePipeline.stop()) }
         if reason != "interrupted" { closePhase() }
         state = .finishing
@@ -610,6 +704,7 @@ final class HandheldCaptureModel {
         project.errorMessage = failure ?? error
         do { try store.save(project) } catch { self.error = error.localizedDescription }
         state = .done
+        recordingStarted = false
     }
 
     /// Records the object again after it was turned over (EXISTING-PRODUCTS.md R7): the pass just recorded stays in
@@ -636,6 +731,7 @@ final class HandheldCaptureModel {
     private func resetForNextRecording() {
         // A new UUID recording leaves the previous recording/archive on disk until deletion.
         phases = []; scanStart = nil; selectedAt = nil; scanElapsed = 0
+        pendingRecording = nil; recordingStarted = false; awaitingRecordedSeed = false
         passID = UUID(); selectedPoint = nil; preparationRetry = false
         preparationStartedAt = nil; preparationAttempts = []
         preparationObserving = false
@@ -694,7 +790,7 @@ final class HandheldCaptureModel {
     }
 
     func shutdown() {
-        if isRecording { stop(reason: "interrupted") }
+        if isCapturing { stop(reason: "interrupted") }
         if starting { sequence?.cancel(); starting = false }
     }
 

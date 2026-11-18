@@ -16,7 +16,7 @@ struct HandheldCaptureView: View {
                 switch model.state {
                 case .intro:
                     intro
-                case .tapSeed, .countdown, .upright, .scanning:
+                case .tapSeed, .countdown, .ready, .upright, .scanning:
                     capture
                 case .finishing:
                     ProgressView("Saving recording…")
@@ -53,7 +53,7 @@ struct HandheldCaptureView: View {
                 }
             }
         }
-        .interactiveDismissDisabled(model.isRecording || model.state == .finishing)
+        .interactiveDismissDisabled(model.isCapturing || model.state == .finishing)
         .onChange(of: scenePhase) { _, phase in if phase != .active { model.shutdown() } }
         .onDisappear { model.shutdown() }
     }
@@ -146,14 +146,15 @@ struct HandheldCaptureView: View {
                 .accessibilityLabel(model.state == .tapSeed ? HandheldCaptureModel.tapCopy : "Camera preview")
             VStack(spacing: 10) {
                 Text(instruction).font(.headline).multilineTextAlignment(.center)
-                if model.state == .tapSeed {
-                    Text("Recording is running.").font(.caption).foregroundStyle(.secondary)
+                if !model.isRecording {
+                    Text("Preview only — nothing is recording.").font(.caption).foregroundStyle(.secondary)
                 }
                 Text(model.lightAdvice ?? model.feedbackText).font(.footnote).multilineTextAlignment(.center)
                 if model.usesLegacyLiveGuidance { LiveGuidanceView(snapshot: model.guidance) }
-                if model.usesSurfaceViewMap {
+                if model.usesSurfaceViewMap && model.isRecording {
                     SurfaceCoverageSummary(snapshot: model.surfaceCoverage)
-                    Text(model.surfaceCoverage.prompt).font(.caption)
+                } else if model.usesSurfaceViewMap && model.workflow == .inHand {
+                    Text(model.guidance.segmentation.status).font(.caption)
                 }
                 TimelineView(.periodic(from: .now, by: 0.05)) { _ in
                     let now = HostClock.now()
@@ -176,7 +177,16 @@ struct HandheldCaptureView: View {
                     Text("Approximate depth and viewing directions.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Stop and keep recording") { model.stop() }.buttonStyle(.borderedProminent)
+                if model.state == .ready {
+                    Button("Start recording") { model.startRecording() }
+                        .buttonStyle(.borderedProminent).disabled(!model.readyToRecord)
+                    if !model.readyToRecord {
+                        Text("Keep the selected object in view while tracking becomes ready.").font(.caption)
+                    }
+                    Button("Choose object again") { model.chooseObjectAgain() }
+                }
+                Button(model.isRecording ? "Stop and keep recording" : "Cancel preview") { model.stop() }
+                    .buttonStyle(.bordered)
                 if model.preparationRetry {
                     Text(model.error ?? "Camera preparation timed out.").foregroundStyle(.orange)
                     Button("Retry camera preparation") { model.retryPreparation() }.buttonStyle(.bordered)
@@ -189,6 +199,7 @@ struct HandheldCaptureView: View {
         switch model.state {
         case .tapSeed: return HandheldCaptureModel.tapCopy
         case .countdown: return model.countdown == nil && model.lightAdvice == nil ? "Hold still while the camera settles." : "Get ready"
+        case .ready: return "Ready when you are"
         case .upright: return HandheldCaptureModel.uprightCopy
         case .scanning: return model.scanInstruction
         default: return ""

@@ -148,8 +148,12 @@ struct SurfaceCoverageSummary: View {
                 Text("Gaps are unmeasured. Colours show view diversity, not guaranteed reconstruction.")
                     .font(.caption2).foregroundStyle(.secondary)
             } else {
-                Text("Building the surface mesh…").font(.caption)
+                Text(snapshot.prompt).font(.caption)
+                Text(snapshot.tracking ? "Hold a steady view while the first surfaces are measured."
+                     : "No surface mesh has been captured yet.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
+            if snapshot.mesh.triangleCount > 0 { Text(snapshot.prompt).font(.caption) }
         }
         .sheet(isPresented: $expanded) {
             NavigationStack {

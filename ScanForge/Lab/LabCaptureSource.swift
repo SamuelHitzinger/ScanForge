@@ -61,8 +61,8 @@ struct LabLive {
     var exposureWarning: String?
 }
 
-/// A deep copy of the exact RGB frame displayed by the preview, already accepted by the
-/// encoder. Retained only until selection; capture never holds camera-owned buffers for UI.
+/// A deep copy of the exact RGB frame displayed by the preview. A negative id is
+/// preview-only and must never be written as a recording seed.
 struct LabSeedFrame {
     let recordingID: UUID
     let id: Int
@@ -106,6 +106,8 @@ class LabCaptureSource: NSObject {
     private var rgbSizeMismatch = false
     private var storedRGBWithDepth = 0
     private var seedSelected = false
+    let previewID = UUID()
+    private var pendingManifest: [String: Any] = [:]
     private var recordingDeadline: Double?
     private var reachedDeadline = false
 
@@ -163,6 +165,9 @@ class LabCaptureSource: NSObject {
     func beginRecording(_ writer: RGBDRecordingWriter) {
         queue.async { [self] in
             self.writer = writer
+            for (key, value) in pendingManifest { writer.setManifestValue(key, value) }
+            pendingManifest.removeAll()
+            writer.setManifestValue("capture_settings", handheldSettings)
             describeNext = true
             reportedWriteFailure = false
             checkedRGBSize = false
@@ -224,7 +229,23 @@ class LabCaptureSource: NSObject {
     /// Adds or replaces a manifest key of the running recording (any thread). Applied on
     /// `queue`, so it is ordered with the frames and with `endRecording`.
     func setManifestValue(_ key: String, _ value: Any) {
-        queue.async { [self] in writer?.setManifestValue(key, value) }
+        queue.async { [self] in
+            if let writer { writer.setManifestValue(key, value) }
+            else { pendingManifest[key] = value }
+        }
+    }
+
+    /// Object identification happens before a writer is attached. This image is
+    /// not falsely labelled as an encoded frame; recording gets a fresh seed.
+    func selectPreviewSeed(_ frame: LabSeedFrame, point: CGPoint, completion: @escaping () -> Void) {
+        queue.async { [self] in
+            guard writer == nil, frame.recordingID == previewID, frame.id < 0, let feedback else { return }
+            seedSelected = true
+            feedback.seed(at: point, frame: frame) { [weak self] _, _, _ in
+                guard let self, self.writer == nil else { return }
+                DispatchQueue.main.async { completion() }
+            }
+        }
     }
 
     /// Capture queue. Merge new setup evidence while keeping the recording-time selection metadata.
@@ -241,7 +262,7 @@ class LabCaptureSource: NSObject {
 
     func selectSeed(_ frame: LabSeedFrame, point: CGPoint, prompt: String?, completion: @escaping () -> Void) {
         queue.async { [self] in
-            guard let writer, writer.recordingID == frame.recordingID, !seedSelected else { return }
+            guard let writer, writer.recordingID == frame.recordingID, frame.id >= 0, !seedSelected else { return }
             seedSelected = true
             var seed = HandheldCoordinates.seed(frameID: frame.id, time: frame.time, point: point, prompt: prompt)
             writer.setManifestValueAndCheckpoint("seed", seed)
@@ -380,6 +401,7 @@ class LabCaptureSource: NSObject {
         var live = LabLive()
         if let pb = frame.pixelBuffer {
             live.rgb = previewImage(pb)
+            live.frameTime = frame.rgbTime
             if let written, written.rgbStored {
                 live.frameID = written.id
                 live.frameTime = frame.rgbTime
@@ -387,6 +409,10 @@ class LabCaptureSource: NSObject {
                     live.seedFrame = LabSeedFrame(recordingID: writer.recordingID, id: written.id, time: time, pixelBuffer: copy,
                                                  depth: frame.depth, depthSize: frame.depthSize, info: frame.info)
                 }
+            } else if writer == nil, !seedSelected, profile == .handheld,
+                      let time = frame.rgbTime, let copy = Self.deepCopy(pb) {
+                live.seedFrame = LabSeedFrame(recordingID: previewID, id: -1, time: time,
+                    pixelBuffer: copy, depth: frame.depth, depthSize: frame.depthSize, info: frame.info)
             }
         }
         if profile == .lab, let depth = frame.depth, let size = frame.depthSize {
