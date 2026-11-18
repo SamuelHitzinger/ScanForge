@@ -1,4 +1,8 @@
 name: ScanForge
+packages:
+  OpenCV:
+    url: https://github.com/yeatse/opencv-spm.git
+    exactVersion: 4.12.0
 options:
   bundleIdPrefix: com.scanforge
   deploymentTarget:
@@ -46,6 +50,8 @@ targets:
       - path: ScanForge/Lab/VisualFeatureTracking.swift
       - path: ScanForge/Lab/RGBDWindowOptimizer.swift
       - path: ScanForge/Lab/MetricRigidAlignment.swift
+      - path: ScanForge/Lab/MetricPoseGraph.swift
+      - path: ScanForge/Lab/ObjectCoverageGraph.swift
       - path: ScanForge/Lab/ObjectPlaneTracking.swift
       - path: ScanForge/Lab/ObjectVisualTracker.swift
       - path: ScanForge/Lab/StationaryVisualTracker.swift
@@ -57,6 +63,9 @@ targets:
   ScanForge:
     type: application
     platform: iOS
+    dependencies:
+      - package: OpenCV
+        product: OpenCV
     sources:
       - path: ScanForge
     info:
@@ -79,3 +88,5 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.scanforge.app
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: ScanForge/Handheld/Live/ScanForge-Bridging-Header.h
+        CLANG_CXX_LANGUAGE_STANDARD: c++17

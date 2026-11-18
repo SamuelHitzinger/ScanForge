@@ -20,6 +20,7 @@ class PoseLink:
     relative: np.ndarray
     rotation_sigma: float
     translation_sigma: float
+    anchor: np.ndarray | None = None
 
 
 def optimize_pose_graph(poses, links, max_evaluations=35):
@@ -39,6 +40,9 @@ def optimize_pose_graph(poses, links, max_evaluations=35):
     orig_c = -np.einsum("nji,nj->ni", orig_r, base[:, :3, 3])
     observed_r, observed_t = observed[:, :3, :3], observed[:, :3, 3]
     observed_c = -np.einsum("nji,nj->ni", observed_r, observed_t)
+    anchored = np.array([link.anchor is not None for link in links])
+    anchors = np.array([link.anchor if link.anchor is not None else np.zeros(3) for link in links])
+    targets = np.einsum("nij,nj->ni", observed_r, anchors) + observed_t
     jacobian = lil_matrix((len(links) * 6, (len(base) - 1) * 6), dtype=bool)
     for row, (a, b) in enumerate(pairs):
         output = slice(6 * row, 6 * (row + 1))
@@ -55,6 +59,10 @@ def optimize_pose_graph(poses, links, max_evaluations=35):
         rotation_error = observed_r.transpose(0, 2, 1) @ rot[j] @ rot[i].transpose(0, 2, 1)
         dr = Rotation.from_matrix(rotation_error).as_rotvec() / sigma_r[:, None]
         dt = (np.einsum("nij,nj->ni", rot[i], centre[j] - centre[i]) - observed_c) / sigma_t[:, None]
+        if anchored.any():
+            world = np.einsum("nji,nj->ni", rot[i], anchors) + centre[i]
+            prediction = np.einsum("nij,nj->ni", rot[j], world - centre[j])
+            dt[anchored] = ((prediction - targets) / sigma_t[:, None])[anchored]
         return np.c_[dr, dt].ravel()
 
     x0 = np.zeros((len(base) - 1) * 6)

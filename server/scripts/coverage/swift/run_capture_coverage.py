@@ -23,7 +23,7 @@ def run(compiler: str, output: Path | None) -> None:
                         str(HERE / "CaptureCoverageCoreVideoStub.swift")], check=True)
         real_sources = [ROOT / "ScanForge/Lab" / f"{name}.swift" for name in (
             "CapturePolicy", "SurfaceCoveragePolicy", "SurfaceMeshFusion", "CoverageFrameJoin",
-            "RGBDWindowOptimizer", "ObjectPlaneTracking", "VisualFeatureTracking")]
+            "RGBDWindowOptimizer", "MetricPoseGraph", "ObjectCoverageGraph", "ObjectPlaneTracking", "VisualFeatureTracking")]
         real_sources.append(ROOT / "ScanForge/Handheld/Live/CaptureCoverage.swift")
         binary = scratch / "capture-coverage"
         subprocess.run([compiler, "-I", str(scratch), "-o", str(binary),

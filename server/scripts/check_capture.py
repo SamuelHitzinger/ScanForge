@@ -176,6 +176,18 @@ def coverage_metrics(raw, rows: list[dict]) -> dict | None:
                     mesh_faults.append({"source_rgb_time": source, "issue": "mesh_from_future_frame"})
                 else:
                     mesh_ages.append(max(0, age))
+        revisit_rows = [(s, s["object_revisits"]) for s in samples
+                        if isinstance(s.get("object_revisits"), dict) and "source_rgb_time" in s["object_revisits"]]
+        revisit_faults = []
+        for sample, revisit in revisit_rows:
+            source = revisit.get("source_rgb_time")
+            if not committed(source, rgb):
+                revisit_faults.append({"source_rgb_time": source, "issue": "revisit_rgb_not_committed"})
+            if _number(source) and _number(sample.get("rgb_time")) and source > sample["rgb_time"] + 1e-6:
+                revisit_faults.append({"source_rgb_time": source, "issue": "revisit_from_future_frame"})
+            older = revisit.get("candidate_source_time")
+            if older is not None and (not committed(older, rgb) or not _number(source) or older >= source):
+                revisit_faults.append({"source_rgb_time": source, "issue": "invalid_revisit_reference"})
         diagnostics = {
             "sample_integrity_faults": faults,
             "tracked_interval_max_s": max(intervals, default=None),
@@ -183,6 +195,11 @@ def coverage_metrics(raw, rows: list[dict]) -> dict | None:
             "mask_processing_age_max_s": max(mask_ages, default=None),
             "qualified_surface_samples": sum(s.get("observation_eligible") is True for s in samples),
             "mesh_source_faults": mesh_faults,
+            "revisit_source_faults": revisit_faults,
+            "accepted_revisit_corrections": max((r.get("accepted_loops", 0) for _, r in revisit_rows
+                                                if _number(r.get("accepted_loops"))), default=None),
+            "mesh_global_pose_revision": max((m.get("global_pose_revision", 0) for _, m in mesh_rows
+                                              if _number(m.get("global_pose_revision"))), default=None),
             "mesh_age_max_s": max(mesh_ages, default=None),
             "mesh_publications_observed": len({m.get("revision") for _, m in mesh_rows}),
             "mesh_capacity_reached": any(m.get("retention_capacity_reached") is True

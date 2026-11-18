@@ -100,3 +100,20 @@ def test_mesh_uses_committed_past_rgb_and_reports_capacity():
         {"source_rgb_time": 3, "issue": "mesh_rgb_not_committed"},
         {"source_rgb_time": 3, "issue": "mesh_from_future_frame"},
     ]
+
+
+def test_revisit_evidence_must_use_two_committed_past_frames():
+    rows = [{"seg": 0, "t_rgb": 1}, {"seg": 0, "t_rgb": 2}, {"seg": 0, "t_rgb": 3}]
+    samples = [
+        {"rgb_time": 3, "object_revisits": {"source_rgb_time": 2, "candidate_source_time": 1, "accepted_loops": 2},
+         "surface_mesh": {"source_rgb_time": 1, "global_pose_revision": 2}},
+        {"rgb_time": 3, "object_revisits": {"source_rgb_time": 4, "candidate_source_time": 4}},
+    ]
+    report = check_capture.coverage_metrics({"samples": samples}, rows)
+    assert report["accepted_revisit_corrections"] == 2
+    assert report["mesh_global_pose_revision"] == 2
+    assert report["revisit_source_faults"] == [
+        {"source_rgb_time": 4, "issue": "revisit_rgb_not_committed"},
+        {"source_rgb_time": 4, "issue": "revisit_from_future_frame"},
+        {"source_rgb_time": 4, "issue": "invalid_revisit_reference"},
+    ]

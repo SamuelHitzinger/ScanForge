@@ -124,9 +124,27 @@ enum LiveSegmenter {
         precondition(corrected.metadata["retention_capacity_reached"] as? Bool == true)
         precondition(corrected.metadata["retained_depth_frames"] as? Int == 2)
         precondition(corrected.mesh.vertices.allSatisfy { abs($0.z-0.37) < 1e-4 })
+        let adjustment = RGBDWindowOptimizer.Pose(rotation: RGBDWindowOptimizer.Pose.identity.rotation,
+            translation: SIMD3(0,0,0.01))
+        let graph = ObjectCoverageGraph.Snapshot(times: [-1,0,0.4], raw: [.identity,.identity,.identity],
+            refined: [.identity,adjustment,adjustment], revision: 1, acceptedLoops: 1, rejectedLoops: 0, edgeCount: 3)
+        worker.submit(syntheticFrame(time: 4.4, corner: false, wallM: 0.35), pose: shifted,
+            mask: .init(values: [1], width: 1, height: 1, time: 4.4), sharp: 0.2...0.5, qualified: true,
+            corrections: [:], graphCorrections: graph)
+        wait(0.4, revision: 4)
+        precondition(worker.current().metadata["global_pose_revision"] as? Int == 1)
+        precondition(worker.current().metadata["pose_rebuilds"] as? Int == 2)
+        precondition(worker.current().mesh.vertices.allSatisfy { abs($0.z-0.36) < 1e-4 })
+        // Repeated asynchronous publication must never compound the correction.
+        worker.submit(syntheticFrame(time: 4.8, corner: false, wallM: 0.35), pose: shifted,
+            mask: .init(values: [1], width: 1, height: 1, time: 4.8), sharp: 0.2...0.5, qualified: true,
+            corrections: [:], graphCorrections: graph)
+        wait(0.4, revision: 5)
+        precondition(worker.current().metadata["pose_rebuilds"] as? Int == 2)
+        precondition(worker.current().mesh.vertices.allSatisfy { abs($0.z-0.36) < 1e-4 })
         worker.stop()
         worker.submit(syntheticFrame(time: 5), pose: identity, mask: nil, sharp: nil, qualified: false, corrections: [:])
-        precondition(worker.current().time == 0.4 && worker.current().mesh.revision == 3)
+        precondition(worker.current().time == 0.4 && worker.current().mesh.revision == 5)
         writeSummary(["test":"surface_mesh_worker", "passed":true, "triangles":mesh.triangleCount,
             "corrected_triangles":corrected.mesh.triangleCount])
     }

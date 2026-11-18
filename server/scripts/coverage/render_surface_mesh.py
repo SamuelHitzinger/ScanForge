@@ -10,7 +10,9 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import numpy as np
 
 
-def render(paths: list[Path], output: Path) -> None:
+def render(paths: list[Path], output: Path, labels: list[str] | None = None) -> None:
+    if labels is not None and len(labels) != len(paths):
+        raise ValueError("Supply one label per mesh")
     payloads = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
     vertices = [np.asarray(p["vertices"], dtype=float) for p in payloads]
     if any(v.size == 0 for v in vertices):
@@ -35,7 +37,8 @@ def render(paths: list[Path], output: Path) -> None:
         ax.view_init(elev=-65, azim=-90, roll=180)
         ax.set_axis_off()
         meta = payload["metadata"]
-        ax.set_title(f'{meta["voxel_m"]*1000:.0f} mm cells · {meta["sampling_width"]}-pixel depth width\n'
+        label = f'{labels[i]}\n' if labels else ''
+        ax.set_title(label + f'{meta["voxel_m"]*1000:.0f} mm cells · {meta["sampling_width"]}-pixel depth width\n'
                      f'{meta["triangles"]:,} measured triangles', color="white", fontsize=14, pad=2)
     durations = {p["metadata"]["duration_s"] for p in payloads}
     duration = f'{next(iter(durations)):g} seconds' if len(durations) == 1 else 'recorded scan'
@@ -52,5 +55,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("meshes", type=Path, nargs="+")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--labels", nargs="+")
     args = parser.parse_args()
-    render(args.meshes, args.output)
+    render(args.meshes, args.output, args.labels)

@@ -6,7 +6,7 @@ import Foundation
 
     static func main() throws {
         let arguments = CommandLine.arguments
-        guard arguments.count == 5, let limit = Int(arguments[2]), limit >= 0,
+        guard (5...6).contains(arguments.count), let limit = Int(arguments[2]), limit >= 0,
               let step = Int(arguments[3]), step >= 1, let pairedOnly = Bool(arguments[4])
         else { throw CocoaError(.fileReadCorruptFile) }
         let directory = URL(fileURLWithPath: arguments[1])
@@ -16,7 +16,15 @@ import Foundation
               let camera = intrinsics(metadata["K_rgb"]) else { throw CocoaError(.fileReadCorruptFile) }
         let raw = try Data(contentsOf: directory.appendingPathComponent("sensor.bin"), options: .mappedIfSafe)
         let count = size[0] * size[1]
-        let tracker = ObjectVisualTracker()
+        var config = ObjectVisualTracker.Configuration()
+        if arguments.count == 6 {
+            let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: arguments[5]))) as! [String: Double]
+            if let value = raw["depth_sigma_m"] { config.depthSigmaM = value }
+            if let value = raw["maturity_angle_deg"] { config.maturityAngleDegrees = value }
+            if let value = raw["keyframe_period_s"] { config.keyframePeriodS = value }
+            if let value = raw["patch_age_s"] { config.maximumPatchAgeS = value }
+        }
+        let tracker = ObjectVisualTracker(configuration: config)
         for i in stride(from: 0, to: limit == 0 ? frames.count : min(limit, frames.count), by: step) {
             let row = frames[i]
             if pairedOnly && row["depth_size"] == nil { continue }
@@ -42,6 +50,7 @@ import Foundation
             let estimate = tracker.process(frame)
             var output: [String: Any] = ["id": id, "time": time,
                 "tracking_ms": 1000 * (ProcessInfo.processInfo.systemUptime - started)]
+            output["tracker_events"] = tracker.events
             if let estimate {
                 let r = estimate.objectToCamera.rotation, t = estimate.objectToCamera.translation
                 output["T_CO"] = [r[0], r[1], r[2], t.x, r[3], r[4], r[5], t.y, r[6], r[7], r[8], t.z, 0, 0, 0, 1]

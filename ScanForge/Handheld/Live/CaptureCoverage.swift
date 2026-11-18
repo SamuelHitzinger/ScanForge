@@ -5,12 +5,13 @@ import Foundation
 /// is decided; only stored RGB metadata can pair with depth. Geometry and UI run separately.
 /// Telemetry refers to the exact sampled timestamp, never to a later video frame.
 final class CaptureCoverage {
-    static let version = 3
+    static let version = 4
     private struct RGBMetadata {
         let info: [String: Any]
         let imageWidth: Int?
         let feedback: HandheldFeedback.State
         let visual: CoverageVisualInput?
+        var revisitVisual: CoverageVisualInput? = nil
     }
     private struct Work {
         let frame: RGBDRecordingWriter.Frame
@@ -19,6 +20,7 @@ final class CaptureCoverage {
         let imageWidth: Int?
         let validBlur: Double?
         let callbackRGBTime: Double?
+        var revisitVisual: CoverageVisualInput? = nil
     }
 
     private let queue = DispatchQueue(label: "scanforge.coverage", qos: .utility)
@@ -31,6 +33,7 @@ final class CaptureCoverage {
     private var tracker: SurfaceCoverageTracker?
     private var visualTracker = StationaryVisualTracker()
     private var objectTracker = ObjectVisualTracker()
+    private let objectRevisits = CaptureObjectRevisits()
     private let surfaceMesh: CaptureSurfaceMesh
     private var maskJoin = CoverageFrameJoin<Work, LiveSegmenter.FrameResult>()
     private var pendingRGBOnly: [Double: Work] = [:]
@@ -44,6 +47,7 @@ final class CaptureCoverage {
     private var disabledReason: String?
     private var lastSubmitted = -Double.infinity
     private var lastImageCopied = -Double.infinity
+    private var lastRevisitCopied = -Double.infinity
     private var lastMaskScheduled = -Double.infinity
     private var maxImageCopyMS = 0.0
     private var period = 0.1
@@ -106,7 +110,7 @@ final class CaptureCoverage {
             snapshot.prompt = result.isSeed && submitted > 0
                 ? "Object changed. Start a new recording for a new view map."
                 : "Coverage paused. Object segmentation was lost."
-            if result.isSeed && submitted > 0 { disabledReason = "object_reseeded"; surfaceMesh.stop() }
+            if result.isSeed && submitted > 0 { disabledReason = "object_reseeded"; surfaceMesh.stop(); objectRevisits.stop() }
             let value = snapshot
             lock.unlock(); onUpdate?(value); return
         }
@@ -139,6 +143,7 @@ final class CaptureCoverage {
         }
         if let reason = disabledReason {
             surfaceMesh.stop()
+            objectRevisits.stop()
             snapshot.tracking = false; snapshot.tint = []
             snapshot.prompt = "Coverage paused to protect the recording."
             snapshot.time = callbackTime
@@ -156,6 +161,7 @@ final class CaptureCoverage {
                         "focus_distance_m", "focus_sharp_range_m"]
             let info = Dictionary(uniqueKeysWithValues: keys.compactMap { key in input.info[key].map { (key, $0) } })
             var visual: CoverageVisualInput?
+            var revisitVisual: CoverageVisualInput?
             let blur = (info["roi_predicted_blur_px"] as? NSNumber)?.doubleValue
             let selected = workflow == .inHand ? maskJoin.contains(callbackRGBTime)
                 : SurfaceCoveragePolicy.visualSamplingReady(time: callbackRGBTime, previous: lastImageCopied,
@@ -163,11 +169,16 @@ final class CaptureCoverage {
             if selected, let buffer = input.pixelBuffer {
                 let began = HostClock.now()
                 visual = CoverageVisualInput.copy(buffer)
+                if workflow == .inHand, callbackRGBTime - lastRevisitCopied >= 0.4, objectRevisits.ready {
+                    revisitVisual = CoverageVisualInput.copy(buffer, maximumWidth: 1280)
+                    if revisitVisual != nil { lastRevisitCopied = callbackRGBTime }
+                }
                 maxImageCopyMS = max(maxImageCopyMS, (HostClock.now() - began) * 1000)
                 if visual != nil { lastImageCopied = callbackRGBTime }
             }
             let metadata = RGBMetadata(info: info,
-                imageWidth: input.pixelBuffer.map { CVPixelBufferGetWidth($0) }, feedback: feedback, visual: visual)
+                imageWidth: input.pixelBuffer.map { CVPixelBufferGetWidth($0) }, feedback: feedback, visual: visual,
+                revisitVisual: revisitVisual)
             rgbHistory.remember(at: callbackRGBTime, duration: input.info["rgb_sample_duration_s"] as? Double,
                                 fps: fps, metadata: metadata)
             if workflow == .inHand, let visual, let cal = lastDepthCalibration, let size = lastDepthSize {
@@ -179,7 +190,8 @@ final class CaptureCoverage {
                 frame.info["pose_calibration_reused"] = true
                 pendingRGBOnly[callbackRGBTime] = Work(frame: frame, visual: visual, feedback: feedback,
                     imageWidth: metadata.imageWidth,
-                    validBlur: blur.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }, callbackRGBTime: callbackRGBTime)
+                    validBlur: blur.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }, callbackRGBTime: callbackRGBTime,
+                    revisitVisual: revisitVisual)
                 if pendingRGBOnly.count > 8, let oldest = pendingRGBOnly.keys.min() { pendingRGBOnly.removeValue(forKey: oldest) }
             }
         }
@@ -214,7 +226,8 @@ final class CaptureCoverage {
             frame.info["roi_depth"] = distance
         }
         let work = Work(frame: frame, visual: visual, feedback: associated.feedback,
-            imageWidth: associated.imageWidth, validBlur: validBlur, callbackRGBTime: callbackRGBTime)
+            imageWidth: associated.imageWidth, validBlur: validBlur, callbackRGBTime: callbackRGBTime,
+            revisitVisual: associated.revisitVisual)
         if workflow == .inHand {
             pendingRGBOnly.removeValue(forKey: time)
             maskJoin.attach(frame: work, at: time)
@@ -242,7 +255,7 @@ final class CaptureCoverage {
         guard active, !stopped, disabledReason == nil, time > lastSubmitted,
               workflow != .inHand || time > lastSegmentationLossTime else { lock.unlock(); return }
         // Bound both telemetry and queued work. Coverage never waits on recording.
-        guard submitted < 900 else { disabledReason = "sample_budget"; surfaceMesh.stop(); lock.unlock(); return }
+        guard submitted < 900 else { disabledReason = "sample_budget"; surfaceMesh.stop(); objectRevisits.stop(); lock.unlock(); return }
         guard gate.wait(timeout: .now()) == .success else { busySkipped += 1; lock.unlock(); return }
         submitted += 1; lastSubmitted = time
         let revision = segmentationRevision
@@ -268,6 +281,7 @@ final class CaptureCoverage {
             let roi = associatedFeedback.tracking ? associatedFeedback.roi : nil
             var value: SurfaceCoverageSnapshot
             var meshCorrections: [Double: CoveragePose] = [:]
+            var rawObjectPose: RGBDWindowOptimizer.Pose?
             if workflow == .inHand {
                 let calibrated = segmentation?.mask.flatMap {
                     work.visual.calibrated(pairedFrame, mask: $0, requiresMotion: false)
@@ -276,6 +290,10 @@ final class CaptureCoverage {
                     guard let mask = image.mask else { return nil }
                     return objectTracker.process(.init(time: time, image: image.image,
                         depthAt: image.depth.axial, mask: mask, camera: image.camera))
+                }
+                rawObjectPose = tracked?.objectToCamera
+                if let visual = work.revisitVisual, let mask = segmentation?.mask, let tracked {
+                    objectRevisits.submit(visual, frame: pairedFrame, mask: mask, tracking: tracked)
                 }
                 value = tracker.processObjectVisual(pairedFrame, tracking: tracked,
                     mask: segmentation?.mask, sharpRangeM: sharpRange, allowsObservation: allowed)
@@ -297,15 +315,22 @@ final class CaptureCoverage {
             }
             if value.tracking, let pose = value.pose {
                 surfaceMesh.submit(pairedFrame, pose: pose, mask: workflow == .inHand ? segmentation?.mask : nil,
-                    sharp: sharpRange, qualified: allowed, corrections: meshCorrections)
+                    sharp: sharpRange, qualified: allowed, corrections: meshCorrections,
+                    rawObjectPose: rawObjectPose, graphCorrections: objectRevisits.current().graph)
             }
             let meshOutput = surfaceMesh.current()
+            let revisits = objectRevisits.current()
+            if workflow == .inHand, value.tracking, let graph = revisits.graph,
+               graph.acceptedLoops == 0, let first = graph.times.first, time - first > 12 {
+                value.prompt = "Return to an earlier view to help align the surface."
+            }
             value.mesh = meshOutput.mesh; value.meshTime = meshOutput.time
             value.meshLimited = meshOutput.metadata["retention_capacity_reached"] as? Bool == true
                 || meshOutput.metadata["triangle_capacity_reached"] as? Bool == true
                 || (meshOutput.metadata["capacity_omissions"] as? Int ?? 0) > 0
             var row = value.frameMetadata
             row["surface_mesh"] = meshOutput.metadata
+            if workflow == .inHand { row["object_revisits"] = revisits.metadata }
             row["quality_inputs_available"] = (imageWidth ?? 0) > 0 && sharpRange != nil && validBlur != nil
             row["quality_gate_passed"] = allowed && sharpRange != nil
             row["motion_quality_scope"] = "target_ROI_proxy_not_per_surface_blur"
@@ -352,6 +377,7 @@ final class CaptureCoverage {
     /// Does not join the worker. In-flight results after this boundary are deliberately
     /// omitted; recording finalization never waits on a coverage calculation.
     func stop() -> [String: Any] {
+        objectRevisits.stop()
         surfaceMesh.stop()
         lock.lock(); stopped = true; maskJoin.clear(); pendingRGBOnly.removeAll(); defer { lock.unlock() }; return manifestLocked()
     }
@@ -388,7 +414,9 @@ final class CaptureCoverage {
             result["mask_join_pending"] = maskJoin.count
             result["mask_association"] = "exact_admitted_rgb_timestamp"
             result["maximum_pose_gap_s"] = 0.4
-            result["loop_corrections"] = false
+            result["loop_corrections"] = true
+            result["loop_correction_target"] = "retained_surface_mesh_local_tracking_keeps_original_gauge"
+            result["object_revisits"] = objectRevisits.current().metadata
             result["segmentation_losses"] = segmentationLosses
         }
         result["rgb_drops_since_start"] = max(0, lastDrops - droppedAtStart)

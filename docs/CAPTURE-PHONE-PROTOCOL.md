@@ -137,3 +137,29 @@ Return to the starting view on both stationary and in-hand recordings. Compare r
 surface locations with independent PC correspondences and reconstruction before treating
 green as reliable capture guidance. In-hand global drift is still an open gate. The
 [mesh report](LIVE-SURFACE-MESH.md) separates verified detail from this limitation.
+
+## 7. Verified revisits and drift correction — 2026-11-19
+
+The new in-hand path uses occasional 1280-pixel images to recognize earlier surfaces,
+then rebuilds the retained mesh. On one recorded full turn, endpoint drift fell from
+19.6 cm / 80° to 1.9 cm / 8.7°. This is replay evidence, not a phone result.
+
+Record a slowly turning textured print for 60 s, returning to at least two recognizable
+earlier orientations. Keep the object above the locked minimum-focus distance. Repeat
+with coverage disabled under the same lighting. Run `check_capture.py --json` on both.
+Require empty `revisit_source_faults`, no additional recording drops, unchanged depth
+cadence, and no serious thermal state. Compare `accepted_revisit_corrections`,
+`mesh_global_pose_revision`, mesh `pose_rebuilds`, copy latency and revisit-worker
+maximum time. A nonzero accepted count must eventually appear in the rebuilt mesh's
+revision; a recording ending while background work is pending may omit that work.
+
+Use Xcode/device memory diagnostics when available: the sparse archive has a 42.6 MB
+bound, but SIFT's temporary allocations made the host replay peak about 297 MB. Host
+timing and memory do not establish phone performance. Check expansion/orbit controls
+while a correction rebuilds the mesh, and verify no old and corrected surfaces remain
+as permanent duplicates. Repeated views must not erase measured thin edges.
+
+Repeat with an untextured/symmetric object and a short pass with no return view. If no
+revisit is verified, the app must not invent one or claim drift has been removed. The
+existing lost-track/new-recording rule still applies. Compare repeated surface locations
+and printed truth offline before treating coverage colours as an accuracy guarantee.

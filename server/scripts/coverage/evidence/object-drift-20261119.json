@@ -1,0 +1,212 @@
+{
+  "date": "2026-11-19",
+  "scope": "actual shared C++ frontend and Swift graph on original RGB/measured depth; not device qualification",
+  "real": {
+    "scores": {
+      "online_T_CO": {
+        "matched": 69,
+        "first_match_s": 0.0,
+        "last_match_s": 59.712065167026594,
+        "ate_rms_cm": 8.330956911542723,
+        "ate_p90_cm": 11.426013601866824,
+        "rot_median_deg": 20.59072664235677,
+        "rot_p90_deg": 38.33824084072472,
+        "first_pose_anchor_drift_cm": 1.8923558175409816,
+        "first_pose_anchor_drift_deg": 8.715149930316759,
+        "scan_quartile_matches": [
+          17,
+          14,
+          18,
+          20
+        ]
+      },
+      "graph_final_T_CO": {
+        "matched": 69,
+        "first_match_s": 0.0,
+        "last_match_s": 59.712065167026594,
+        "ate_rms_cm": 3.0414674485586093,
+        "ate_p90_cm": 4.513174732639417,
+        "rot_median_deg": 8.694825347691973,
+        "rot_p90_deg": 15.007466389671004,
+        "first_pose_anchor_drift_cm": 1.8923558175409816,
+        "first_pose_anchor_drift_deg": 8.715149930316759,
+        "scan_quartile_matches": [
+          17,
+          14,
+          18,
+          20
+        ]
+      },
+      "original": {
+        "matched": 69,
+        "first_match_s": 0.0,
+        "last_match_s": 59.712065167026594,
+        "ate_rms_cm": 10.399588816325156,
+        "ate_p90_cm": 15.139831491568781,
+        "rot_median_deg": 34.9342099043784,
+        "rot_p90_deg": 44.54642765991624,
+        "first_pose_anchor_drift_cm": 19.575558343683888,
+        "first_pose_anchor_drift_deg": 80.06944455572537,
+        "scan_quartile_matches": [
+          17,
+          14,
+          18,
+          20
+        ]
+      }
+    },
+    "accepted_loops": 6,
+    "rejected_loops": 0,
+    "graph_max_ms": 70.4377759975614,
+    "inputs_sha256": {
+      "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\work\\build16_swift_object_inputs_20261118\\telemetry.jsonl": "bb5786c46a0dcb21e06163a75993e54ada6f30dbcb78a018b12e8ea20874d1f5",
+      "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\work\\mesh_drift_ablation_20261118\\cpp-real1280-crop.jsonl.keys.jsonl": "29bcfd4e3bbb3ecbb2db7f2a06ee0db4df7eed9a52b788f94713c46862a73440"
+    }
+  },
+  "fixture": {
+    "scores": {
+      "online_T_CO": {
+        "matched": 220,
+        "first_match_s": 0,
+        "last_match_s": 21.90000000000009,
+        "ate_rms_cm": 2.748571539944991,
+        "ate_p90_cm": 4.482802591446759,
+        "rot_median_deg": 5.2528183099513575,
+        "rot_p90_deg": 12.135223787566604,
+        "first_pose_anchor_drift_cm": 5.574231284340934,
+        "first_pose_anchor_drift_deg": 14.531350359131412,
+        "scan_quartile_matches": [
+          55,
+          55,
+          55,
+          55
+        ]
+      },
+      "graph_final_T_CO": {
+        "matched": 220,
+        "first_match_s": 0,
+        "last_match_s": 21.90000000000009,
+        "ate_rms_cm": 2.748571539944991,
+        "ate_p90_cm": 4.482802591446759,
+        "rot_median_deg": 5.2528183099513575,
+        "rot_p90_deg": 12.135223787566604,
+        "first_pose_anchor_drift_cm": 5.574231284340934,
+        "first_pose_anchor_drift_deg": 14.531350359131412,
+        "scan_quartile_matches": [
+          55,
+          55,
+          55,
+          55
+        ]
+      },
+      "original": {
+        "matched": 220,
+        "first_match_s": 0,
+        "last_match_s": 21.90000000000009,
+        "ate_rms_cm": 2.7485715399449924,
+        "ate_p90_cm": 4.4828025914467595,
+        "rot_median_deg": 5.252818309951429,
+        "rot_p90_deg": 12.135223787566726,
+        "first_pose_anchor_drift_cm": 5.57423128434094,
+        "first_pose_anchor_drift_deg": 14.531350359131464,
+        "scan_quartile_matches": [
+          55,
+          55,
+          55,
+          55
+        ]
+      }
+    },
+    "accepted_loops": 0,
+    "rejected_loops": 0,
+    "graph_max_ms": 0.031210998713504523,
+    "inputs_sha256": {
+      "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\work\\fixtureb_swift_object_inputs_20261118\\telemetry-stride3.jsonl": "ea48ef85cc01386651175e17e79dab3fea6d1111e31c8617f25d459292ab7f7c",
+      "C:\\Users\\samue\\ScanForgeServer\\data\\experiments\\recon-20261110\\work\\mesh_drift_ablation_20261118\\cpp-fixture-final.jsonl.keys.jsonl": "f425bbfaa51cbe6a104f3a76d3f60badf927baf49b191067d03408efd5f5e682"
+    }
+  },
+  "frontend": {
+    "frames": 148,
+    "bank": 148,
+    "links": 6,
+    "comparisons": 10296,
+    "mean_features": 328.257,
+    "max_features": 498,
+    "detect_ms": 6209.28,
+    "match_ms": 21279.9,
+    "wall_ms": 29002.3,
+    "peak_rss_kb": 297288
+  },
+  "independent_surfaces": {
+    "baseline": {
+      "surface_association_mm": {
+        "samples": 558,
+        "median": 5.064177024813954,
+        "p90": 9.807502658642639
+      },
+      "strict_surface_association_mm": {
+        "samples": 36,
+        "median": 5.125320493927712,
+        "p90": 9.928360017328123
+      },
+      "view_separation_error_deg": {
+        "samples": 558,
+        "median": 7.429910926273135,
+        "p90": 23.989153172034936
+      },
+      "evaluated_pairs": 23,
+      "strict_evaluated_pairs": 1
+    },
+    "corrected": {
+      "surface_association_mm": {
+        "samples": 558,
+        "median": 4.87714652465882,
+        "p90": 9.727489302711747
+      },
+      "strict_surface_association_mm": {
+        "samples": 36,
+        "median": 5.125320220568909,
+        "p90": 9.928360612919194
+      },
+      "view_separation_error_deg": {
+        "samples": 558,
+        "median": 5.58538509090112,
+        "p90": 15.936398000193707
+      },
+      "evaluated_pairs": 23,
+      "strict_evaluated_pairs": 1
+    }
+  },
+  "source_sha256": {
+    "ScanForge/Lab/MetricPoseGraph.swift": "f483d71bd0e1d3a493f3063b6c353546b1fd404e1a4b32581960f3f48484ffa0",
+    "ScanForge/Lab/ObjectCoverageGraph.swift": "0714c85f08e2ac6f9a127c80bdd5393a3122f0897dd8ebc9f1fb24fd49ae6029",
+    "ScanForge/Handheld/Live/RevisitFeatures.cpp": "e3600f2b328b0867ce5b7f0472268bb90b974ed64b50f7ae3f5a80827290bace",
+    "ScanForge/Handheld/Live/RevisitFeatures.hpp": "472c864b42148ff395d51afb4cf1ab502a1775043c08a8bcf0045ce94b7159b8",
+    "ScanForge/Handheld/Live/CaptureObjectRevisits.swift": "9d2c7c6ecbcdaf34a7951aedafb77c8329bae32b541848a6f60208ee604d8175",
+    "ScanForge/Handheld/Live/CaptureSurfaceMesh.swift": "7d7ee3ba96a866637bf2f7ec667963603b2ed866ed7dbfa23841ed520aef2591"
+  },
+  "validation": {
+    "portable_swift_passed": 81,
+    "portable_swift_excluded": "pre-existing Linux NSNumber/CGFloat bridge assertion",
+    "server_passed": 882,
+    "server_skipped": 6,
+    "mesh_worker_global_rebuild_idempotence": "passed",
+    "capture_admission_join": "passed",
+    "cpp_synthetic_controls": "passed",
+    "cached_reconstruction": {
+      "passed": 3,
+      "failed": 6,
+      "status": "unchanged pre-existing failures"
+    },
+    "iphone": "not measured",
+    "apple_sdk": "pending build"
+  },
+  "limits": [
+    "No reference poses enter estimation",
+    "Final rebuilt poses are separate from online emitted poses",
+    "Only one strict independent surface pair; candidates do not establish full-surface accuracy",
+    "Fixture B without revisits remains unchanged, including existing drift",
+    "Real endpoint retains 1.89cm / 8.72degree error",
+    "Host peak memory is not device memory"
+  ]
+}

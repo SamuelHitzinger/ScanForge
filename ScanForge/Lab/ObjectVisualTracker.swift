@@ -10,6 +10,21 @@ final class ObjectVisualTracker {
     typealias Camera = RGBDWindowOptimizer.Camera
     private typealias Geometry = ObjectPlaneTracking
 
+    struct Configuration {
+        var depthSigmaM = 0.007
+        var maturityAngleDegrees = 7.0
+        var keyframePeriodS = 0.55
+        var maximumPatchAgeS = 1.05
+    }
+    private let configuration: Configuration
+    init(configuration: Configuration = Configuration()) {
+        precondition(configuration.depthSigmaM > 0 && configuration.depthSigmaM <= 0.1)
+        precondition((1...60).contains(configuration.maturityAngleDegrees))
+        precondition((0.2...2).contains(configuration.keyframePeriodS))
+        precondition((0.2...8).contains(configuration.maximumPatchAgeS))
+        self.configuration = configuration
+    }
+
     struct Frame {
         let time: Double
         let image: Image
@@ -69,6 +84,7 @@ final class ObjectVisualTracker {
     private var nextID = 0
     private let maxFeatures = 125
     private let maxKeys = 7
+    private(set) var events: [String: Int] = [:]
 
     func process(_ frame: Frame) -> Result? {
         guard !continuityLost, frame.time.isFinite, frame.time > lastTime, frame.camera.valid,
@@ -113,7 +129,7 @@ final class ObjectVisualTracker {
                                       pixels: &pixels, depths: &depths)
         let current = ids.indices.map { i in
             Measurement(id: ids[i], pixel: pixels[i], depth: depths[i],
-                        depthSigma: Self.depthSigma(at: pixels[i], in: frame, border: border))
+                        depthSigma: depthSigma(at: pixels[i], in: frame, border: border))
         }
         guard let fitted = solveWindow(frame: frame, measurements: current, proposal: proposal),
               let pose = fitted.fit.poses.last else { return nil }
@@ -183,7 +199,7 @@ final class ObjectVisualTracker {
             nextID += 1
             points[id] = toObject.transform(seed.point)
             result.append(Measurement(id: id, pixel: seed.pixel, depth: seed.point.z,
-                                      depthSigma: Self.depthSigma(at: seed.pixel, in: frame, border: border)))
+                                      depthSigma: depthSigma(at: seed.pixel, in: frame, border: border)))
         }
         return result
     }
@@ -237,7 +253,7 @@ final class ObjectVisualTracker {
         var gradients: Geometry.ImageGradients?
         for key in keys {
             let age = frame.time - key.measurement.time
-            guard (0.14...1.05).contains(age) else { continue }
+            guard (0.14...configuration.maximumPatchAgeS).contains(age) else { continue }
             let eligible = key.features.compactMap { old -> (Int, Measurement)? in
                 guard let i = indices[old.id], !replaced.contains(i) else { return nil }
                 let p = proposal.transform(mapPoints[i])
@@ -318,7 +334,8 @@ final class ObjectVisualTracker {
         if let last = keys.last {
             let dt = frame.measurement.time - last.measurement.time
             let turn = Self.rotationDegrees(Geometry.compose(frame.pose, Geometry.inverse(last.pose)))
-            if dt >= 0.55 || (dt >= 0.55 * 0.53 && turn >= 12) {
+            let period = configuration.keyframePeriodS
+            if dt >= period || (dt >= period * 0.53 && turn >= 12) {
                 if keys.count == maxKeys {
                     freeze(oldest: keys[0], latest: frame)
                     keys.removeFirst()
@@ -335,6 +352,7 @@ final class ObjectVisualTracker {
     }
 
     private func freeze(oldest: Keyframe, latest: Keyframe) {
+        events["freeze_calls", default: 0] += 1
         let now = Dictionary(uniqueKeysWithValues: latest.features.map { ($0.id, $0) })
         var history = keys
         if let previous, keys.last !== previous { history.append(previous) }
@@ -348,11 +366,13 @@ final class ObjectVisualTracker {
             guard !mature.contains(id), counts[id, default: 0] >= 5, let last = now[id], let point = points[id] else {
                 continue
             }
+            events["maturity_history_supported", default: 0] += 1
             let u = a - point, v = b - point
-            guard Geometry.dot(u, v) < cos(7 * Double.pi / 180) * Geometry.length(u) * Geometry.length(v),
+            guard Geometry.dot(u, v) < cos(configuration.maturityAngleDegrees * Double.pi / 180) * Geometry.length(u) * Geometry.length(v),
                   Self.verifies(point, key: oldest, observation: first),
                   Self.verifies(point, key: latest, observation: last) else { continue }
             mature.insert(id)
+            events["landmarks_frozen", default: 0] += 1
         }
     }
 
@@ -384,14 +404,14 @@ final class ObjectVisualTracker {
         return Geometry.Plane(pixel: pixel, point: p, normal: n / span)
     }
 
-    private static func depthSigma(at pixel: Pixel, in frame: Frame, border: [Int]) -> Double {
+    private func depthSigma(at pixel: Pixel, in frame: Frame, border: [Int]) -> Double {
         let index = Int(pixel.y.rounded()) * frame.image.width + Int(pixel.x.rounded())
         let b = sqrt(Double(border[index])) * (640 / Double(frame.image.width))
-        let cosine = localPlane(at: pixel, in: frame, bounded: false).map { plane in
+        let cosine = Self.localPlane(at: pixel, in: frame, bounded: false).map { plane in
             abs(Geometry.dot(plane.normal, plane.point)) / Geometry.length(plane.point)
         } ?? 0.25
         let c = max(0.25, min(1, cosine))
-        return 0.007 * min(4, (0.65 + 0.83 * (1 - c) / c) * (1 + 1.35 * exp(-b / 9)))
+        return configuration.depthSigmaM * min(4, (0.65 + 0.83 * (1 - c) / c) * (1 + 1.35 * exp(-b / 9)))
     }
 
     private static func pixelDistance(_ a: Pixel, _ b: Pixel) -> Double { hypot(a.x - b.x, a.y - b.y) }

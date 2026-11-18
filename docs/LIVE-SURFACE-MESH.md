@@ -111,3 +111,89 @@ comparison arm, not production behaviour. Device verification is in the
 - iOS source parsing passed. Apple SDK type checking, SceneKit rendering, phone heat,
   memory and recording-drop tests remain pending. GitHub remote access still fails
   with `Could not resolve host: github.com`; no new IPA was built for this change.
+
+## Drift correction — 2026-11-19
+
+This section supersedes the earlier statement that global corrections are unavailable.
+The in-hand mesh now has a separate appearance-revisit worker and a bounded metric
+pose graph. Local tracking retains its original coordinate frame. The mesh keeps each
+raw pose and applies the graph's interpolated correction before rebuilding retained
+depth packets, including after packet capacity is reached. Repeated publications do
+not apply the same correction twice.
+
+The worker copies up to 1280×960 luma from the exact writer-admitted RGB frame, at most
+2.5 times/s and only while ready. Calibration, SIFT, matching and graph solving run
+on its own single-flight utility queue. It retains at most 160 sparse frames, each
+with at most 500 features; it does not retain camera pixel buffers. Detection uses the
+masked object's bounding rectangle with context. The descriptor budget is applied
+after masking, so background features cannot consume it. OpenCV is pinned to
+[4.12.0](https://github.com/yeatse/opencv-spm/tree/4.12.0), whose package pins its
+binary checksum. The same C++ feature code runs in the replay and phone bridge.
+
+Matches require mutual descriptor agreement, at least 12 distinct physical feature
+locations, spatial support, metric depth agreement, and forward/backward image
+checks after pose refinement. Duplicate SIFT orientations cannot count as independent
+points. One strongest verified revisit is admitted per event. The graph measures
+translation at the observed object patch, alongside rotation; independently weighting
+camera-centre translation produced a better-looking path but worse surface alignment
+and was rejected. An optimizing step alone is not treated as correspondence evidence.
+
+### Measured on the original Build 16 recording
+
+The C++ frontend used original higher-resolution RGB, the existing forward-only
+EdgeTAM mask journal, and measured depth. The actual Swift graph ran chronologically
+on saved causal Swift local poses. Reference poses were read only afterward for
+scoring. No fitted reference poses or known shape entered estimation or meshing.
+
+| Metric, same 60 s recording | Previous tracker | With verified revisits |
+|---|---:|---:|
+| Endpoint camera-position drift | 19.58 cm | 1.89 cm |
+| Endpoint rotation drift | 80.07° | 8.72° |
+| Position p90 over 69 reference views, final rebuilt map | 15.14 cm | 4.51 cm |
+| Rotation median, final rebuilt map | 34.93° | 8.69° |
+| Independent surface-pair median, 558 correspondences | 5.064 mm | 4.877 mm |
+| Independent surface-pair p90 | 9.808 mm | 9.727 mm |
+| Independent viewing-angle error p90 | 23.99° | 15.94° |
+
+Six long revisits passed the production checks. At 640×480, none passed the same
+checks; increasing real image detail made the difference. The independent surface
+set has 23 candidate pairs but only one stricter pair, and mainly checks earlier
+views; it does not establish full-surface accuracy. The 22 s Fixture B replay found
+no revisit and left its 220 poses unchanged (its existing endpoint error remains
+5.57 cm / 14.53°). Synthetic tests independently exercise verified loops and invalid
+matches, including actual textured images rotated by 60° and 180°.
+
+Final corrected fusion produces 22,112 triangles from the same 148 native-depth
+packets, versus 28,849 before correction. These counts are not completeness scores.
+The comparison at `dist/coverage-preview/drift-mesh-comparison.png` uses actual Swift
+fusion, with neutral shading because focus/motion grading was not replayed.
+
+On the host, cropped feature detection took 6.21 s and all matching 21.28 s across
+148 events; the largest graph solve took 70.44 ms. The sparse archive is bounded to
+about 42.6 MB, but measured whole replay peak RSS was about 297 MB because SIFT also
+needs temporary image pyramids. These are CPU-host measurements, not iPhone timing
+or memory results. No change to recording resolution, cadence, exposure, or PC
+reconstruction was made by this drift fix.
+
+### Remaining validation
+
+This reduces measured drift; it does not make tracking exact or correct it before
+recognizable surfaces return. Unobserved areas remain empty. Ambiguous appearances
+can still prevent a revisit, and a lost local track still requires a new recording.
+Phone heat, memory, rendering, and recording contention require a real device scan.
+The app continues to pause coverage on thermal/drop conditions.
+
+Portable Swift: 81 tests passed, excluding the same pre-existing Linux-only
+NSNumber/CGFloat assertion. The actual mesh harness additionally checks global
+correction at retention capacity and repeated-revision idempotence. C++ self-tests,
+the capture admission/join harness, and all seven capture diagnostic tests pass.
+The complete server suite passed 882 tests with six skips.
+The cached reconstruction audit remains 3 pass / 6 pre-existing failures, unchanged.
+Astra planning and read-only Sol review were completed; the review's capacity-copy
+waste was fixed. Claude cross-provider review remains unavailable due to its quota.
+
+Replay entry points: `research/revisit_highres_pack.py`,
+`research/revisit_core_replay.cpp`, `swift/ObjectGraphReplay.swift`, and
+`research/object_loop_replay.py`, under `server/scripts/coverage/`. Online-at-emission
+and final rebuilt pose arrays are exported separately. Evidence is recorded in
+`server/scripts/coverage/evidence/object-drift-20261119.json`.

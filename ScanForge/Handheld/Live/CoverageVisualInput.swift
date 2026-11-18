@@ -10,7 +10,8 @@ struct CoverageVisualInput {
     let height: Int
     let pixels: [UInt8]
 
-    static func copy(_ buffer: CVPixelBuffer) -> Self? {
+    static func copy(_ buffer: CVPixelBuffer, maximumWidth: Int = 640) -> Self? {
+        guard maximumWidth == 640 || maximumWidth == 1280 else { return nil }
         let format = CVPixelBufferGetPixelFormatType(buffer)
         guard format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
                 || format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -21,7 +22,7 @@ struct CoverageVisualInput {
         let sourceWidth = CVPixelBufferGetWidthOfPlane(buffer, 0)
         let sourceHeight = CVPixelBufferGetHeightOfPlane(buffer, 0)
         guard sourceWidth >= 8, sourceHeight >= 8 else { return nil }
-        let scale = min(1, min(640 / Double(sourceWidth), 480 / Double(sourceHeight)))
+        let scale = min(1, min(Double(maximumWidth) / Double(sourceWidth), Double(maximumWidth * 3 / 4) / Double(sourceHeight)))
         let w = Int((Double(sourceWidth) * scale).rounded())
         let h = Int((Double(sourceHeight) * scale).rounded())
         var source = vImage_Buffer(data: base, height: vImagePixelCount(sourceHeight),

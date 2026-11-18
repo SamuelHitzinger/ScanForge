@@ -78,7 +78,7 @@ struct CoverageVisualInput {
         let mask: [Bool]?
     }
 
-    static func copy(_ buffer: CVPixelBuffer) -> Self? { Self(imageTag: buffer.tag) }
+    static func copy(_ buffer: CVPixelBuffer, maximumWidth: Int = 640) -> Self? { Self(imageTag: buffer.tag) }
 
     func calibrated(_ frame: RGBDRecordingWriter.Frame, mask: LiveSegmenter.Mask? = nil,
                     requiresMotion: Bool = true) -> Calibrated? {
@@ -136,6 +136,7 @@ final class ObjectVisualTracker {
         let imageTag: Int
         let cameraTag: Int
         let measuredDepth: Double?
+        var objectToCamera: RGBDWindowOptimizer.Pose { .identity }
         var refinedPoses: [Double: Int] = [:]
     }
 
@@ -159,7 +160,20 @@ final class CaptureSurfaceMesh {
     func stop() {}
     func current() -> Output { Output() }
     func submit(_ frame: RGBDRecordingWriter.Frame, pose: CoveragePose, mask: LiveSegmenter.Mask?,
-                sharp: ClosedRange<Double>?, qualified: Bool, corrections: [Double: CoveragePose]) {}
+                sharp: ClosedRange<Double>?, qualified: Bool, corrections: [Double: CoveragePose],
+                rawObjectPose: RGBDWindowOptimizer.Pose? = nil, graphCorrections: ObjectCoverageGraph.Snapshot? = nil) {}
+}
+
+final class CaptureObjectRevisits {
+    struct Output {
+        var graph: ObjectCoverageGraph.Snapshot?
+        var metadata: [String: Any] = [:]
+    }
+    func stop() {}
+    var ready: Bool { true }
+    func current() -> Output { Output() }
+    func submit(_ visual: CoverageVisualInput, frame: RGBDRecordingWriter.Frame,
+                mask: LiveSegmenter.Mask, tracking: ObjectVisualTracker.Result) {}
 }
 
 struct StationaryVisualTracker {

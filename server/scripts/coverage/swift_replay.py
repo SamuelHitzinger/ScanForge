@@ -88,7 +88,7 @@ def export(bundle_path: Path, output: Path, every: int, fps: float) -> None:
 def run(data: Path | None, compiler: str, output: Path | None) -> None:
     sources = [REPO / "ScanForge/Lab" / f"{name}.swift" for name in (
         "CalibratedDistance", "SurfaceCoveragePolicy", "SurfaceMeshFusion", "VisualFeatureTracking", "RGBDWindowOptimizer",
-        "StationaryVisualTracker", "StationaryImageDepth", "MetricRigidAlignment",
+        "StationaryVisualTracker", "StationaryImageDepth", "MetricRigidAlignment", "MetricPoseGraph", "ObjectCoverageGraph",
         "ObjectPlaneTracking", "ObjectVisualTracker")]
     sources += [REPO / "ScanForge/Handheld/Live" / f"SurfaceCoverage{name}.swift" for name in ("Depth", "Geometry", "Tracker")]
     sources.append(REPO / "ScanForge/Handheld/Live/CaptureSurfaceMesh.swift")
