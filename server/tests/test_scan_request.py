@@ -12,6 +12,14 @@ import shutil
 import pytest
 
 from scanforge_server.handheld import scan_request as R
+
+
+@pytest.fixture(autouse=True)
+def _multi_tap_experiment(request, monkeypatch):
+    """The multi-tap tests run with the experiment switch on; ``default_off`` tests see the shipped default."""
+    if "default_off" not in request.keywords:
+        from scanforge_server.config import settings
+        monkeypatch.setattr(settings, "hh_multi_tap", True)
 from scanforge_server.handheld.synthetic import SceneSpec, make_scene
 
 from test_v2_pipeline import api, prepared, publish  # noqa: F401  (fixtures)
@@ -76,12 +84,18 @@ EXPRESSIBLE = {
 }
 
 
+RUNS_NOW = {"multi_tap"}                                            # milestone 2
+
+
 @pytest.mark.parametrize("name", EXPRESSIBLE)
 def test_every_mode_can_be_stated_and_parses_to_a_fixed_point(name):
     canonical = R.parse(EXPRESSIBLE[name])
     assert R.parse(canonical) == canonical
     assert json.loads(json.dumps(canonical)) == canonical          # plain JSON, stored on the job as is
-    with pytest.raises(R.RequestError) as refused:                  # none of them runs on this server yet
+    if name in RUNS_NOW:
+        R.check_intent(canonical)
+        return
+    with pytest.raises(R.RequestError) as refused:                  # the rest does not run on this server yet
         R.check_intent(canonical)
     assert refused.value.status == 422
 
@@ -174,7 +188,9 @@ UNSUPPORTED = {
     "large object": (request("large_object"), "mode_unsupported"),
     "scene": (request("scene", selections=[]), "mode_unsupported"),
     "surface": (EXPRESSIBLE["surface"], "mode_unsupported"),
-    "two taps": (EXPRESSIBLE["multi_tap"], "selection_unsupported"),
+    "taps on two images": (request(selections=[tap(), tap(id="s2", frame_id=9)]), "selection_unsupported"),
+    "nine taps": (request(selections=[tap(id=f"s{k}", geometry={"point": [0.05 + 0.1 * k, 0.4]}) for k in range(9)]),
+                  "selection_unsupported"),
     "whole-object lasso": (request(selections=[{"id": "s1", "kind": "lasso", "frame_id": 1, "roles": ["output", "tracking"],
                                                 "geometry": {"polygon": LASSO}}]), "selection_unsupported"),
     "separate tracking and output": (EXPRESSIBLE["part_lasso"], "selection_unsupported"),
@@ -572,3 +588,30 @@ def test_cli_run_refuses_an_unsupported_recording(tmp_path, recording, monkeypat
     assert "Surface mode is not supported yet" in capsys.readouterr().err
     (job_dir,) = (tmp_path / "jobs").iterdir()
     assert not (job_dir / "stages").exists() and not (job_dir / "hh").exists()
+
+
+# --------------------------------------------------------------------------- milestone 2: several taps
+
+def test_several_taps_on_the_seed_image_are_one_rigid_target():
+    stated = R.parse(EXPRESSIBLE["multi_tap"])
+    R.check_intent(stated)
+    R.check_recording(stated, seed=SEED, pass_id=None, frame_ids={5})
+    other_revision = R.parse(request(selections=[tap(), tap(id="s2", geometry={"point": [0.7, 0.6]},
+                                                         image_revision="rectified-v2")]))
+    with pytest.raises(R.RequestError) as refused:
+        R.check_recording(other_revision, seed=SEED, pass_id=None, frame_ids={5})
+    assert refused.value.status == 409 and "selections[1]" in refused.value.path
+    first_not_seed = R.parse(request(selections=[tap(geometry={"point": [0.7, 0.6]}), tap(id="s2")]))
+    with pytest.raises(R.RequestError) as refused:
+        R.check_recording(first_not_seed, seed=SEED, pass_id=None, frame_ids={5})
+    assert refused.value.code == "seed_disagrees"
+
+
+@pytest.mark.default_off
+def test_several_taps_are_refused_unless_the_experiment_is_on():
+    from scanforge_server.config import settings
+    assert settings.hh_multi_tap is False
+    with pytest.raises(R.RequestError) as refused:
+        R.check_intent(R.parse(EXPRESSIBLE["multi_tap"]))
+    assert refused.value.status == 422 and "Several tapped objects are not supported yet" in refused.value.message
+    R.check_intent(R.parse(request()))                     # one tap is unaffected

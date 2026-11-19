@@ -33,6 +33,7 @@ from ...tools import Cancelled
 from . import color as C, export as X, hull as H, mvs as M, preview, scale as S, sfm as F
 from . import attitude, stationary, support, verify, volume as V
 from . import prior as PR
+from . import components as MT
 from .dataset import Observations, segment_value
 from .errors import NotReconstructable
 
@@ -385,6 +386,16 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     timings, started = {}, time.monotonic()
+    # Several tapped objects, one rigid target (SCAN-MODES.md, milestone 2): only a dataset whose mask revision holds
+    # component maps comes here. The shape prior is off for it (one photo cannot condition a group of objects).
+    selected = MT.selections(obs) if segment == 1 else []
+    components = sorted({s["component"] for s in selected})
+    multi = len(components) > 1 or len(selected) > 1
+    multi_report = None
+    if multi:
+        from dataclasses import replace
+
+        config = replace(config, shape_prior=False)
 
     def tick(fraction, text):
         if cancel is not None and cancel.is_set():
@@ -505,6 +516,13 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     shift[:3, 3] = middle
     coverage = verify.view_coverage({i: T @ shift for i, T in trusted.items()})
     timed("verify")
+    if multi:
+        tick(0.6, "Checking that the selected objects moved together")
+        verdict = MT.rigidity(obs, agreed.hull.mesh(agreed.tolerance), views, agreed.trusted, sfm_m, components)
+        multi_report = {"selections": selected, "rigidity": verdict}
+        _json(out / "selections.json", multi_report)
+        MT.refuse_if_needed(verdict, {s["component"]: s["id"] for s in selected})
+        timed("verify")
 
     # 4. fine hull -----------------------------------------------------------------------
     tick(0.62, "Carving the outline shape")
@@ -568,14 +586,14 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         # Stereo may only refine the outline shape. Depth maps of views whose poses are a little off
         # each other vote free space where the object is; on a stationary capture that carved an
         # 80 mm object down to a 12 mm flake although the views agreed on its outline.
-        hull_v, hull_f = V.extract_mesh(hull_sdf, lo, voxel, smooth=config.smooth_voxels)
+        hull_v, hull_f = V.extract_mesh(hull_sdf, lo, voxel, smooth=config.smooth_voxels, keep_largest=not multi)
         before_scores = verify.outline_scores(hull_v, hull_f, trusted_views, segment)
         before = float(np.nanmedian([s["iou"] for s in before_scores.values()]))
 
         def against_hull(field_in):
             """(median outline agreement, p90 of the paired per-view losses) of a field's mesh."""
             try:
-                v_, f_ = V.extract_mesh(field_in, lo, voxel, smooth=config.smooth_voxels)
+                v_, f_ = V.extract_mesh(field_in, lo, voxel, smooth=config.smooth_voxels, keep_largest=not multi)
                 scores = verify.outline_scores(v_, f_, trusted_views, segment)
                 losses = np.array([s["iou"] - scores[i]["iou"] for i, s in before_scores.items()])
                 return (float(np.nanmedian([s["iou"] for s in scores.values()])),
@@ -646,14 +664,15 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         surface cut when it is more than max_unobserved_fraction of the area and ``trim``) and its vertex classes."""
         import trimesh
 
-        cv_, cf_ = V.extract_mesh(field_in, lo, voxel, smooth=config.smooth_voxels)
+        cv_, cf_ = V.extract_mesh(field_in, lo, voxel, smooth=config.smooth_voxels, keep_largest=not multi)
         counts = support.face_support(cv_, cf_, trusted_views, segment)
         seen_ = support.supported_faces(cv_, cf_, counts["seen"], min_views=config.min_support_views)
         closed_ = trimesh.Trimesh(cv_, cf_, process=False)
         unobserved_ = float(closed_.area_faces[~seen_].sum() / closed_.area)
         trimmed_ = trim and unobserved_ > config.max_unobserved_fraction
         if trimmed_:
-            v_, f_, _ = support.trim(cv_, cf_, seen_)
+            v_, f_, _ = (support.trim(cv_, cf_, seen_, min_component_fraction=0.0) if multi
+                         else support.trim(cv_, cf_, seen_))
             face_seen_ = np.ones(len(f_), bool)
         else:
             v_, f_, face_seen_ = cv_, cf_, seen_
@@ -668,6 +687,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     # 5b. shape prior ---------------------------------------------------------------------
     # Completes and refines what the views could not measure (prior.py has the method and the measurements).
     prior_report: dict = {"enabled": bool(config.shape_prior), "used": False}
+    if multi:
+        prior_report["reason"] = "off for several tapped objects (SCAN-MODES.md, milestone 2)"
     prior_zone = own_vertices = None
     if config.shape_prior:
         available, why = PR.availability()
@@ -709,6 +730,14 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         placed = PR.prior_vertices(vertices, own_vertices, config.prior, vertex_class)
         vertex_class[placed] = SUPPORT_CLASSES["prior"]
         prior_report["vertex_fraction"] = float(placed.mean())
+    if multi:
+        # Every part on the selected objects' pixels is delivered; a selected object without one refuses the model.
+        try:
+            vertices, faces, kept, multi_report["parts"] = MT.select_parts(obs, vertices, faces, trusted_views, segment,
+                                                                           components)
+        finally:
+            _json(out / "selections.json", multi_report)
+        vertex_class = vertex_class[kept]
     import trimesh
 
     mesh = trimesh.Trimesh(vertices, faces, process=False)
@@ -821,6 +850,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         "coverage": coverage,
         "stereo": stereo,
         "shape_prior": prior_report,
+        **({"selections": multi_report} if multi else {}),
         "surface": {"voxel_m": voxel, "vertices": int(len(vertices)), "faces": int(len(faces)),
                     "extent_mm": extent.round(2).tolist(),
                     "unobserved_area_fraction": unobserved, "unobserved_removed": bool(trimmed),

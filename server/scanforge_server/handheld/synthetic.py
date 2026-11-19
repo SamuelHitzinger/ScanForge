@@ -533,12 +533,25 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
         "motion_format": {"quaternion": "xyzw", "direction": "device_to_reference",
                           "reference_frame": "z_up", "clock_domain": "host_uptime_s", "hz": 100},
     }
+    if meta.get("taps"):                                    # several taps: the phone's scan request (SCAN-MODES.md)
+        first = manifest["seed"]
+        manifest["scan_request"] = {
+            "schema": "scanforge-scan-request-v1", "mode": "normal_object",
+            "target": {"id": "target-1", "kind": "rigid_object"}, "tracking": {"source": "selections"},
+            "selections": [{"id": f"s{k + 1}", "kind": "tap", "frame_id": first["frame_id"], "t": first["t"],
+                            "image_revision": "native-v1", "geometry": {"point": [float(x), float(y)]},
+                            "operation": "include", "roles": ["tracking", "output"], "scope": "whole_object",
+                            "prompt": first["prompt"] if k == 0 else None}
+                           for k, (x, y) in enumerate(meta["taps"])],
+            "calibration_groups": [{"id": "g1", "frames": "all"}]}
     _json(rec / "manifest.json", manifest)
 
     # ground truth, next to the recording
     gt.mkdir(parents=True)
     shutil.copytree(raw / "labels", gt / "labels")
-    for name in ("poses.json", "object.ply", "hand.ply", "hand_poses.json"):
+    if (raw / "instances").is_dir():
+        shutil.copytree(raw / "instances", gt / "instances")
+    for name in ("poses.json", "object.ply", "companion.ply", "hand.ply", "hand_poses.json"):
         if (raw / name).exists():
             shutil.copy2(raw / name, gt / name)
     _json(gt / "meta.json", {
@@ -950,6 +963,11 @@ class SceneSpec:
     border_cut: tuple[float, float, float] | None = None  # (t0, t1, fraction of the target width outside)
     exposure: tuple[tuple[float, float, float, float], ...] = ()   # (t0, t1, gain0, gain1) RGB gain ramps
     hand_color: tuple[float, float, float] | None = None   # None: the conspicuous magenta proxy
+    # A second selected object beside the target, not touching it (docs/SCAN-MODES.md, multi-tap): "rigid" moves
+    # with the target; "independent" also turns and slides on its own during the scan. The recording then carries
+    # a two-tap scan request and the truth an instance map (instances/: 1 target, 2 companion).
+    companion: str | None = None
+    companion_motion: float = 1.0      # scales the independent companion's turn and slide
 
 
 VISIBLE_FRACTION = 0.002            # target_visible / hand_visible: >= 0.2 % of the image
@@ -1031,6 +1049,31 @@ def _variant(spec: SceneSpec) -> int:
 def _half(spec: SceneSpec) -> tuple[float, float, float]:
     v = _variant(spec)
     return (.045 + .001 * (v % 4), .03 + .001 * ((v // 2) % 5), .06 + .001 * (v % 7))
+
+
+COMPANION_LABEL = 6                 # render-internal; written as target (1) in labels and as 2 in instances
+COMPANION_HALF = (0.03, 0.025, 0.04)
+COMPANION_GAP = 0.03                # free space between the target's +x face and the companion's -x face
+
+
+def _companion_prims(spec: SceneSpec) -> list[_Prim]:
+    """A smaller, differently textured box with its own tab, so that its pose is not ambiguous."""
+    v = _variant(spec)
+    colors = np.roll(np.asarray(_FACE_COLORS), (v + 3) % 6, axis=0).tolist()
+    tex = {"kind": "faces", "colors": colors, "seed": spec.seed + 13 + 37 * v, "freq": 55 + v % 11}
+    body = _Prim("box", COMPANION_HALF, "companion", _T(), COMPANION_LABEL, tex)
+    tab = _Prim("box", (.012, .01, .012), "companion", _T(t=[0, COMPANION_HALF[1] + .006, .015]), COMPANION_LABEL, tex)
+    return [body, tab]
+
+
+def _companion_T(spec: SceneSpec, phase: str, u: float) -> np.ndarray:
+    """The companion in the target's object frame. Independent: during the scan it turns 120 deg about its own
+    vertical axis and slides 4 cm along y, which the target's frame cannot explain."""
+    T = _T(t=[_half(spec)[0] + COMPANION_GAP + COMPANION_HALF[0], 0.0, 0.0])
+    if spec.companion == "independent" and phase == "scan":
+        k = spec.companion_motion
+        T = T @ _T(_rot([0, 0, 1], 120.0 * k * u), [0.0, 0.04 * k * math.sin(math.pi * u), 0.0])
+    return T
 
 
 def _target_prims(spec: SceneSpec) -> list[_Prim]:
@@ -1253,9 +1296,19 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
 
 def _target_mesh(spec: SceneSpec) -> tuple[np.ndarray, np.ndarray]:
     """Exterior of the body + tab union; internal overlap faces are not ground truth."""
+    return _body_tab_mesh(*_target_prims(spec))
+
+
+def _companion_mesh(spec: SceneSpec) -> tuple[np.ndarray, np.ndarray]:
+    """The companion's exterior in the target's object frame (where it rests before any independent motion)."""
+    v, f = _body_tab_mesh(*_companion_prims(spec))
+    T = _companion_T(spec, "settle", 0.0)
+    return v @ T[:3, :3].T + T[:3, 3], f
+
+
+def _body_tab_mesh(body: _Prim, tab: _Prim) -> tuple[np.ndarray, np.ndarray]:
     import trimesh
 
-    body, tab = _target_prims(spec)
     vertices, faces, indices = [], [], {}
 
     def polygon(points):
@@ -1390,15 +1443,17 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
     if not 0 < spec.hfov_deg < 180 or spec.distance_m <= 0:
         raise ValueError("field of view and camera distance must be positive")
     _validate_edges(spec)
+    if spec.companion not in (None, "rigid", "independent"):
+        raise ValueError("companion must be None, 'rigid' or 'independent'")
     raw = Path(raw_dir)
     shutil.rmtree(raw, ignore_errors=True)
-    for sub in ("rgb", "depth", "labels"):
+    for sub in ("rgb", "depth", "labels") + (("instances",) if spec.companion else ()):
         (raw / sub).mkdir(parents=True)
     (W, H), (w, h) = spec.rgb_size, spec.depth_size
     K = _intrinsics(spec)
     Kd = depth_K(K, spec.rgb_size, spec.depth_size)
     rays_rgb, rays_d = _rays(K, W, H), _rays(Kd, w, h)
-    prims = _static_prims(spec)
+    prims = _static_prims(spec) + (_companion_prims(spec) if spec.companion else [])
     v = _variant(spec)
     light_R = _rot([0, 0, 1], v * 13 % 120)
     lights = [(light_R @ L, I * (1 - .02 * (v % 4))) for L, I in _LIGHTS]
@@ -1437,6 +1492,8 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         T_WC, R_WD = device_pose(st["C"], st["P"], spec.camera_position, st["roll"])
         body = {"world": np.eye(4), "target": st["T_WO"], "occluder": st["occluder"],
                 **{name: T for name, (T, _) in st["hands"].items()}, **st["extra"]}
+        if spec.companion:
+            body["companion"] = st["T_WO"] @ _companion_T(spec, phase, u)
         scene = prims + [p for ps in prims_by_hand.values() for p in ps]
         target_hidden, hand_hidden = _inside(spec.target_hidden, t_rel), _inside(spec.hand_hidden, t_rel)
         if target_hidden or hand_hidden:
@@ -1447,6 +1504,10 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
                 if pr.contains(local[:3]):
                     raise RuntimeError(f"frame {i}: the phone is inside a {pr.kind} ({pr.body})")
         rgb, _, labels = render(scene, body, T_WC, K, (W, H), rays=rays_rgb, lights=lights)
+        if spec.companion:                                  # both selected objects are the target in the labels
+            instances = np.where(labels == 1, 1, np.where(labels == COMPANION_LABEL, 2, 0)).astype(np.uint8)
+            cv2.imwrite(str(raw / "instances" / f"f_{i:06d}.png"), instances)
+            labels = np.where(labels == COMPANION_LABEL, 1, labels).astype(np.uint8)
         _, z, _ = render(scene, body, T_WC, Kd, (w, h), shade=False, rays=rays_d)
         noise = np.random.default_rng([spec.seed, 7, i]).normal(0, 1.0, rgb.shape)   # sensor noise, ~1 level
         gain = _exposure_gain(spec, t_rel)
@@ -1480,11 +1541,22 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
                    and f["exposure_gain"] >= SEED_MIN_GAIN), None)
     if seed_f is None:
         raise ValueError("no frame shows the target visible, well exposed and inside the image for the seed tap")
-    mask = (cv2.imread(str(raw / "labels" / f"f_{seed_f['id']:06d}.png"), cv2.IMREAD_UNCHANGED) == 1).astype(np.uint8)
-    dist = cv2.distanceTransform(mask, cv2.DIST_L2, 3)
-    sy, sx = np.unravel_index(int(dist.argmax()), dist.shape)
-    seed = {"frame_id": seed_f["id"], "x": round((sx + 0.5) / W, 6), "y": round((sy + 0.5) / H, 6),
-            "prompt": spec.prompt}
+    def interior(mask):
+        dist = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3)
+        sy, sx = np.unravel_index(int(dist.argmax()), dist.shape)
+        return round((sx + 0.5) / W, 6), round((sy + 0.5) / H, 6), float(dist.max())
+
+    taps = None
+    if spec.companion:                                      # the seed on the target, a second tap on the companion
+        inst = cv2.imread(str(raw / "instances" / f"f_{seed_f['id']:06d}.png"), cv2.IMREAD_UNCHANGED)
+        x, y, _ = interior(inst == 1)
+        cx, cy, depth_px = interior(inst == 2)
+        if depth_px < 3:
+            raise ValueError("the companion is not visible on the seed frame")
+        taps = [[x, y], [cx, cy]]
+    else:
+        x, y, _ = interior(cv2.imread(str(raw / "labels" / f"f_{seed_f['id']:06d}.png"), cv2.IMREAD_UNCHANGED) == 1)
+    seed = {"frame_id": seed_f["id"], "x": x, "y": y, "prompt": spec.prompt}
     phases, dt = [], 1.0 / spec.fps
     for name in ("settle", "upright", "scan"):
         ids = [f["id"] for f in frames if f["phase"] == name]
@@ -1530,6 +1602,10 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
                          "exposure": [list(x) for x in spec.exposure]},
         "frames": [{k: v for k, v in f.items() if k != "phase"} for f in frames],
     }
+    if taps is not None:
+        meta["taps"] = taps
+        meta["companion"] = {"motion": spec.companion, "half_extents_m": list(COMPANION_HALF),
+                             "T_O_companion": [float(x) for x in _companion_T(spec, "settle", 0.0).ravel()]}
     (raw / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     (raw / "poses.json").write_text(json.dumps({"frames": poses_out}), encoding="utf-8")
     grip_ids = {(g["hand"], g["name"]): g["grip"] for g in grips}
@@ -1538,6 +1614,8 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
             hnd["grip"] = grip_ids[(hnd["hand"], hnd.pop("name"))]
     _json(raw / "hand_poses.json", {"frames": hand_poses})
     write_ply(raw / "object.ply", *_target_mesh(spec))
+    if spec.companion:
+        write_ply(raw / "companion.ply", *_companion_mesh(spec))
     if grips:
         verts, faces, tags, offset = [], [], [], 0
         for g in grips:

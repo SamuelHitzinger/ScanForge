@@ -10,3 +10,7 @@ def _shape_prior_needs_slow(monkeypatch):
     for minutes; ordinary tests reconstruct without it unless SCANFORGE_SLOW=1."""
     if os.environ.get("SCANFORGE_SLOW") != "1":
         monkeypatch.setenv("SCANFORGE_SHAPE_PRIOR", "off")
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "default_off: run with the shipped defaults of experiment switches (test_scan_request.py)")

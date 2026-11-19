@@ -50,6 +50,9 @@ class Settings:
     # the stage existed have none and end with the dataset as before.
     hh_reconstruct: bool = os.environ.get("SCANFORGE_HH_RECONSTRUCT", "1").lower() not in ("0", "false", "no", "off")
     hh_reconstruct_segment: str = os.environ.get("SCANFORGE_HH_RECONSTRUCT_SEGMENT", "focus")
+    # Several tapped objects as one rigid target (docs/SCAN-MODES.md, milestone 2): EXPERIMENT ONLY. Off, the server
+    # refuses such requests; the synthetic validation of 2026-11-19 delivered a moved object twice (SCAN-MODES.md 7).
+    hh_multi_tap: bool = os.environ.get("SCANFORGE_HH_MULTI_TAP", "0").lower() in ("1", "true", "yes", "on")
 
     @property
     def data(self) -> Path:

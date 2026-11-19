@@ -69,6 +69,7 @@ CAMERAS = ("back", "front")
 EVIDENCE = ("mask", "depth", "rays")
 
 MAX_SELECTIONS = 64
+MAX_TAPS = 8                      # whole-object taps this server segments (one tracker run each)
 MAX_VERTICES = 4096
 MAX_GROUPS = 64
 MIN_AREA = 1e-6                   # normalised image area of a lasso or rectangle: below it the drawing is a line
@@ -441,6 +442,13 @@ def explicit(api_request: dict | None, manifest: dict | None) -> tuple[dict | No
 
 # --------------------------------------------------------------------------- what this server runs
 
+def multi_tap_enabled() -> bool:
+    """Several tapped objects are an experiment until the rigidity check is proven (SCANFORGE_HH_MULTI_TAP)."""
+    from ..config import settings
+
+    return bool(getattr(settings, "hh_multi_tap", False))
+
+
 def check_intent(request: dict) -> None:
     """Refuse (422) what no recording can make runnable on this server; needs no recording."""
     mode = request["mode"]
@@ -448,11 +456,20 @@ def check_intent(request: dict) -> None:
         raise _unsupported("mode_unsupported",
                            f"{MODE_NAMES[mode]} mode is not supported yet; this server builds normal-object models only.")
     selections = request["selections"]
-    if (len(selections) != 1 or selections[0]["kind"] != "tap" or selections[0]["operation"] != "include"
-            or selections[0]["roles"] != sorted(ROLES) or selections[0]["scope"] != "whole_object"):
+    if (not 1 <= len(selections) <= MAX_TAPS
+            or any(s["kind"] != "tap" or s["operation"] != "include" or s["roles"] != sorted(ROLES)
+                   or s["scope"] != "whole_object" for s in selections)):
         raise _unsupported("selection_unsupported",
-                           "This server supports one whole-object tap that serves tracking and output; several taps, "
-                           "lassos, rectangles, exclusions and separate tracking or output regions are not supported yet.")
+                           f"This server supports 1 to {MAX_TAPS} whole-object taps that serve tracking and output (all "
+                           "tapped objects are one rigid object); lassos, rectangles, exclusions and separate tracking or "
+                           "output regions are not supported yet.")
+    if len(selections) > 1 and not multi_tap_enabled():
+        raise _unsupported("selection_unsupported",
+                           "Several tapped objects are not supported yet: the server cannot yet verify that they moved "
+                           "together. Tap one object.")
+    if len({s["frame_id"] for s in selections}) != 1:
+        raise _unsupported("selection_unsupported",
+                           "All taps must be made on the same image; taps on different images are not supported yet.")
     if request["tracking"]["source"] != "selections":
         raise _unsupported("selection_unsupported",
                            "Tracking from automatically found object pixels is not supported yet; the tap must serve "
@@ -518,10 +535,13 @@ def check_recording(request: dict, *, seed: dict | None, pass_id: str | None, fr
                 raise _malformed(path, "names a file the recording does not have")
             if hashlib.sha256(file.read_bytes()).hexdigest() != item["sha256"]:
                 raise _malformed(path, "does not match the file's SHA-256")
-    if len(request["selections"]) != 1 or request["selections"][0]["kind"] != "tap":
+    if not request["selections"] or request["selections"][0]["kind"] != "tap":
         return
-    tap = request["selections"][0]
+    tap = request["selections"][0]                        # the first tap is the recording's seed
     path = f"{where}.selections[0]"
+    for i, other in enumerate(request["selections"][1:], 1):
+        if other["kind"] == "tap" and other["image_revision"] != tap["image_revision"]:
+            raise _conflict(f"{where}.selections[{i}].image_revision", "image revision")
     point = tap["geometry"]["point"]
     if (seed is None or seed.get("frame_id") != tap["frame_id"]
             or abs(seed["x"] - point[0]) > SEED_TOLERANCE or abs(seed["y"] - point[1]) > SEED_TOLERANCE):

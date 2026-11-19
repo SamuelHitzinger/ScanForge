@@ -322,3 +322,80 @@ reconstruction is unchanged, not the boundary; the boundary is covered by the te
 - stated fields the pipeline ignores going unchecked;
 - no per-selection group, and no way to state automatic whole-object tracking;
 - missing tests.
+
+Committed as e3b5fa8.
+
+### Milestone 2: several tapped objects — first design failed validation (2026-11-19)
+
+**Status: in progress. The server refuses several taps** unless the experiment switch `SCANFORGE_HH_MULTI_TAP=1` is
+set. The user chose to redesign (below). The app's multi-tap screens are written but held back, uncommitted and
+never compiled, until the server can process several taps.
+
+**Built (committed, behind the switch):**
+- `handheld/multi_target.py`: one unchanged single-object tracker run per tap, fused per frame:
+  - object where exactly one object claims a pixel; uncertain on double claims and contact bands;
+  - component maps beside the labels;
+  - a frame is usable only when every object is tracked or confidently absent;
+  - an identity-conflict guard: two objects' masks overlapping by more than half of the smaller reject both
+    tracklets everywhere.
+- `recon/components.py`:
+  - the three-way rigidity verdict over all registered views: outline lag against the best object, a run of
+    lagging views, and track span;
+  - part selection that keeps every selected object and refuses when an object's own pixels are less than 70 %
+    covered by the delivered mesh.
+- `recon/pipeline.py`: for several objects only, the shape prior is off and the largest-part rule is off.
+- `synthetic.py`: a second, differently textured box beside the target (`companion` rigid or independent,
+  `companion_motion`), with instance truth and a two-tap scan request in the manifest.
+
+**Unchanged, measured:**
+- Single-tap scans: the 9-case suite with this code passes 9 of 9, every compared file bit-identical to milestone 1
+  (`compare_m2.json`).
+- Legacy synthetic renders are byte-identical (three scenarios).
+- Full server tests: 995 passed, 6 skipped.
+- Stage code changed (segmentation and reconstruction), so stored jobs rerun those stages once if they are
+  processed again, as after every earlier stage change. The suite's datasets are fixed, so it is not affected.
+
+**Measured on synthetic two-box recordings** (turntable in hand, 640 × 480, 150 frames; `m2/`):
+
+| fixture | expected | first code | final code (identity guard) |
+|---|---|---|---|
+| rigid | model | model, both objects, rigid | model, both objects, rigid |
+| independent (120°, 4 cm) | refused | **model (wrong)** | **model (wrong)**, after re-segmentation |
+| independent, half motion | refused | refused (moved) | refused (moved) |
+| independent variant 1 | refused | **model (wrong)**: both trackers re-acquired box 1 | refused, too few frames |
+| rigid variants 2, 3 | model | refused, not enough evidence | refused, too few frames (guard) |
+
+What these show:
+- The outline signal misses an object that turns about its own place: it keeps projecting onto object pixels.
+- Track span (0.72 rigid, 0.23 independent on the first pair) is not stable: a re-segmentation of the same
+  recording gave 0.54 and passed.
+- Per-tap trackers swap identity.
+- The guard against swaps also rejects ordinary rigid scans.
+- The tracker loses both boxes about halfway through the turn on several fixtures (each face has its own palette),
+  so coverage is 25 to 40 % of directions.
+
+**Redesign (agreed with the user, challenged by Astra, 2026-11-19).** Not built yet; these are targets, not results.
+
+1. **One multi-object tracking session:**
+   - persistent selection ids and exclusive visible ownership with an explicit unknown class;
+   - raw per-object masks kept for diagnosis;
+   - conflicts quarantined and re-propagated from the last reliable anchor;
+   - re-acquisition needs positive identity evidence.
+2. **An explicit relative-motion test:**
+   - each object's own RGB-D feature correspondences between the same frame pairs (short and wide baselines) must
+     imply the same camera motion;
+   - per-object sparse maps where depth is weak;
+   - separate full pose solves as the reference used to validate the cheaper test.
+3. **Verdicts:**
+   - "not rigid" needs measured relative displacement above a tolerance;
+   - "rigid" needs bounds below it over all captured intervals;
+   - everything else is "not enough evidence".
+4. **Fixtures:**
+   - fair ones (matte objects with continuous texture);
+   - the hard ones kept (per-face colours, similar objects, contact, occlusion, symmetry, move and return,
+     slow drift).
+5. **Completion bar:**
+   - thresholds frozen before held-out tests;
+   - zero moved-object deliveries;
+   - a predeclared acceptance rate for rigid scans;
+   - phone captures end to end.

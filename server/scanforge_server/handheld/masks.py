@@ -364,6 +364,13 @@ def stage_config(ctx):
             from .track_video import tracker_config
 
             config["tracker"] = tracker_config(ctx.job.get("hh_tracker_config"))
+    # Several tapped objects (docs/SCAN-MODES.md, milestone 2): only such jobs carry the key, so a single-tap job
+    # keeps its provenance config.
+    from .multi_target import VERSION as MULTI_VERSION, selections
+
+    taps = selections(ctx.job)
+    if taps is not None:
+        config["selections"] = {"fusion": MULTI_VERSION, "taps": taps}
     return config
 
 
@@ -436,14 +443,23 @@ def st_masks(ctx):
             "camera_position", "back"
         ),
     }
+    from . import multi_target
+
+    taps = multi_target.selections(ctx.job)
+    if taps is not None and (correction["seed"] or review.get("points") or review.get("rejected_candidates")
+                             or review.get("rejected_frame_ids") or review.get("excluded_intervals")):
+        raise ValueError("Review corrections of a scan with several tapped objects are not supported yet")
     (root / "hh").mkdir(exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix="mask_work_", dir=root / "hh"))
     request["staging"] = staging.relative_to(root).as_posix()
-    atomic_json(root / "hh/mask_request.json", request)
     try:
-        ctx.python_stage(
-            "masks", "scanforge_server.handheld.segment_video", "masks", str(root)
-        )
+        if taps is None:
+            atomic_json(root / "hh/mask_request.json", request)
+            ctx.python_stage(
+                "masks", "scanforge_server.handheld.segment_video", "masks", str(root)
+            )
+        else:
+            multi_target.segment(ctx, root, request, taps, staging)
         report = read_json(staging / "report.json")
         validate_report(report)
         ctx.provenance.publish_masks(staging)
