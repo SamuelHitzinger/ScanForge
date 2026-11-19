@@ -15,6 +15,9 @@ from .config import settings
 from .runtime import Context
 from scanforge_server.tools import Cancelled, ToolError
 from .handheld import stages as hh_stages, provenance as hp
+# Not stage code: the scan request is checked here, before any stage runs, and is kept out of every stage's
+# fingerprint (docs/SCAN-MODES.md, milestone 1).
+from .handheld import scan_request as hsr
 
 
 # The model stage is registered here rather than in handheld/stages.py on purpose: stages.py is
@@ -182,7 +185,10 @@ class JobStore:
         quality: str = "high",
         hh_route: str | None = None,
         job_id: str | None = None,
+        scan_request: dict | None = None,
     ) -> dict:
+        """``scan_request``: a request already parsed by scan_request.parse (the create-job body's); it is checked
+        against the recording when the upload is checked (scan_request.admit)."""
         if input_type != "handheld" or hh_route not in (None, hh_stages.ROUTE):
             raise ValueError("v2 accepts handheld recordings only")
         hh_route = hh_stages.ROUTE
@@ -215,6 +221,8 @@ class JobStore:
                 "enabled": bool(settings.hh_reconstruct),
                 "segment": settings.hh_reconstruct_segment,
             }
+            if scan_request is not None:
+                job[hsr.API_KEY] = scan_request
         return self.save(job)
 
     def list(self) -> list[dict]:
@@ -242,6 +250,7 @@ class JobStore:
         def choose(job):
             if not hh_stages.is_active(job):
                 raise ValueError("Legacy scan is read-only in v2")
+            hsr.check_model_request(job, segment)       # before anything is changed or forgotten
             job["reconstruction"] = {
                 "enabled": True,
                 "segment": segment or job_settings(job)["segment"],
@@ -342,8 +351,12 @@ class Worker:
         )  # provenance: not stage code (CPU orchestration)
         from .handheld.recon import stage as recon  # provenance: not stage code
 
-        cancel = self.cancel_events[job_id] = threading.Event()
         root = self.store.dir(job_id)
+        refusal = hsr.gate(job, root)   # a stated request this server cannot run: refuse before touching anything
+        if refusal is not None:
+            hsr.refuse(self.store, job_id, refusal)
+            return
+        cancel = self.cancel_events[job_id] = threading.Event()
         (root / "stages").mkdir(exist_ok=True)
         running = None
         try:

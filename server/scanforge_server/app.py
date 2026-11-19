@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from . import __version__
 from .config import settings
 from .handheld import stages as hh_stages, provenance as hh_provenance, passes as hh_passes
+from .handheld import scan_request as hh_request
 from .handheld.recon import stage as hh_recon
 from .jobs import JobStore, Worker, stage_names_for, stages_for
 
@@ -188,10 +189,20 @@ def create_job(body: dict = Body(...)):
         or body.get("hh_route", "v2") != "v2"
     ):
         raise HTTPException(400, "v2 accepts handheld recordings only")
+    # An optional scan request (docs/SCAN-MODES.md): refused here, before a job exists, when it is malformed (400)
+    # or asks for what this server cannot run whatever the recording (422).
+    scan_request = None
+    if body.get("scan_request") is not None:
+        try:
+            scan_request = hh_request.parse(body["scan_request"])
+            hh_request.check_intent(scan_request)
+        except hh_request.RequestError as exc:
+            raise HTTPException(exc.status, exc.message)
     return store.create(
         str(body.get("name") or "Scan"),
         "handheld",
         str(body.get("prompt") or ""),
+        scan_request=scan_request,
     )
 
 
@@ -455,7 +466,7 @@ def _check_and_queue(job_id: str, still_needed) -> None:
     """Handheld: unpack + validate the recording, then queue it, if `still_needed(job)` holds
     under the lock (two /start calls must not unpack into bundle/ at the same time)."""
     with hh_stages.PREPARE_LOCK:
-        if still_needed(store.get(job_id)) and hh_stages.prepare(store, job_id):
+        if still_needed(store.get(job_id)) and hh_request.prepare_and_admit(store, job_id, hh_stages.prepare):
             worker.enqueue(job_id)
 
 
@@ -957,7 +968,10 @@ def rebuild_model(job_id: str, body: dict | None = Body(None)):
         _require_idle(job)
         if job["status"] != "done":
             raise HTTPException(409, "The segmented scan data is not ready yet")
-        job = store.request_model(job_id, segment)
+        try:
+            job = store.request_model(job_id, segment)
+        except hh_request.RequestError as exc:
+            raise HTTPException(exc.status, exc.message)
     worker.enqueue(job_id)
     return {"ok": True, "model": "queued", "segment": job["reconstruction"]["segment"]}
 

@@ -8,6 +8,7 @@ import threading
 import time
 from .jobs import RECONSTRUCTION, JobStore, Worker, model_enabled
 from .handheld import stages
+from .handheld import scan_request
 
 
 def main():
@@ -64,7 +65,7 @@ def main():
             p.error("This scan has no model stage; use `reconstruct JOB_ID` to add one")
         if a.from_stage:
             store.reset_from(job["id"], a.from_stage)
-    if not stages.prepare(store, job["id"]):
+    if not scan_request.prepare_and_admit(store, job["id"], stages.prepare):
         p.error(store.get(job["id"])["error"])
     Worker(store).enqueue(job["id"])
     print("job", job["id"])
@@ -89,7 +90,10 @@ def reconstruct(p, store, job_id, segment):
         p.error("Legacy scans are read-only in v2")
     if job["status"] != "done":
         p.error("The scan's segmented data is not ready (status: " + job["status"] + ")")
-    job = store.request_model(job_id, segment)
+    try:
+        job = store.request_model(job_id, segment)
+    except scan_request.RequestError as exc:
+        p.error(exc.message)
     store.update(job_id, {"status": "queued", "error": None})
     print("job", job_id, "segment", job["reconstruction"]["segment"])
     worker = Worker(store, start=False)
