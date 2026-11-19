@@ -166,6 +166,13 @@ and printed truth offline before treating coverage colours as an accuracy guaran
 
 ## 8. Preview readiness regression — 2026-11-19
 
+**Update:** live coverage is now suspended in normal builds. Mesh-specific steps below
+apply only to a development build with `SCANFORGE_EXPERIMENTAL_LIVE_COVERAGE` enabled.
+For normal builds, verify that an upgrade with both old overlay preferences enabled
+shows no live-guidance controls, mesh or heuristic panels, model-download requirement,
+or coverage summary. Preview, selection, manual Start, recording and upload must still
+work. Repeat without EdgeTAM installed. See [current status](LIVE-SURFACE-MESH.md).
+
 The first physical build-28 test had no installed EdgeTAM models. Its saved manifest
 reported `segmentation_unavailable`, zero submitted/processed coverage frames, and
 2,282 RGB frames at 4032 × 3024 with zero source or writer RGB drops. The old empty

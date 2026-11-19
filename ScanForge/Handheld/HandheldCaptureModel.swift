@@ -47,15 +47,28 @@ final class HandheldCaptureModel {
             if !experimentalSelfie && sensor == .frontTrueDepth { sensor = .avfLiDAR }
         }
     }
-    var liveGuidanceEnabled = LiveModelStore.installed && (UserDefaults.standard.object(forKey: "handheldLiveGuidance") as? Bool != false) {
+    // Parked pending reliable on-device validation. Normal builds must ignore old
+    // enabled preferences, including the legacy overlay's model-installed default.
+    // Opt-in development builds can retain the controls and existing implementation.
+    #if SCANFORGE_EXPERIMENTAL_LIVE_COVERAGE
+    static let experimentalLiveCoverageAvailable = true
+    #else
+    static let experimentalLiveCoverageAvailable = false
+    #endif
+
+    var liveGuidanceEnabled = UserDefaults.standard.bool(forKey: "handheldLiveGuidance") {
         didSet { UserDefaults.standard.set(liveGuidanceEnabled, forKey: "handheldLiveGuidance") }
     }
     private(set) var guidance = LiveGuidance.Snapshot()
     var surfaceCoverageEnabled = UserDefaults.standard.bool(forKey: "handheldSurfaceCoverage") {
         didSet { UserDefaults.standard.set(surfaceCoverageEnabled, forKey: "handheldSurfaceCoverage") }
     }
-    var usesSurfaceViewMap: Bool { surfaceCoverageEnabled && sensor == .avfLiDAR }
-    var usesLegacyLiveGuidance: Bool { liveGuidanceEnabled && !usesSurfaceViewMap }
+    var usesSurfaceViewMap: Bool {
+        Self.experimentalLiveCoverageAvailable && surfaceCoverageEnabled && sensor == .avfLiDAR
+    }
+    var usesLegacyLiveGuidance: Bool {
+        Self.experimentalLiveCoverageAvailable && liveGuidanceEnabled && !usesSurfaceViewMap
+    }
     var scanInstruction: String {
         switch workflow {
         case .stationary: return "Keep the object still. Move the phone slowly to show each side."
@@ -804,7 +817,7 @@ final class HandheldCaptureModel {
             do {
                 try await Task.detached { try await LiveModelStore.install(config: config) }.value
                 self?.modelStatus = "EdgeTAM installed"
-                self?.liveGuidanceEnabled = UserDefaults.standard.object(forKey: "handheldLiveGuidance") as? Bool != false
+                self?.liveGuidanceEnabled = UserDefaults.standard.bool(forKey: "handheldLiveGuidance")
             } catch { self?.modelStatus = error.localizedDescription }
             self?.installingModels = false
         }

@@ -112,25 +112,32 @@ struct HandheldCaptureView: View {
                 Text("Cross-sensor validation is incomplete. ARKit controls its own stabilization; rear AVFoundation LiDAR is the default.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Live guidance") {
-                if model.sensor == .avfLiDAR {
-                    Toggle("Experimental surface view map", isOn: $model.surfaceCoverageEnabled)
-                    Text("Shows view diversity on measured depth samples in both workflows. In-hand tracking requires EdgeTAM.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Toggle("Heuristic depth preview and directions", isOn: $model.liveGuidanceEnabled)
-                    .disabled(model.usesSurfaceViewMap)
-                if model.usesSurfaceViewMap {
-                    Text("Heuristic directions are available when the surface view map is off.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text(model.modelStatus).font(.caption)
-                Button(model.installingModels ? "Installing…" : "Install EdgeTAM from paired PC") { model.installLiveModels() }
-                    .disabled(model.installingModels)
+            if HandheldCaptureModel.experimentalLiveCoverageAvailable {
+                experimentalLiveCoverageControls
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
             Button(model.starting ? "Starting…" : "Continue") { model.start() }
                 .disabled(model.starting || model.installingModels)
+        }
+    }
+
+    // Kept outside the normal capture form while live coverage is suspended.
+    private var experimentalLiveCoverageControls: some View {
+        Section("Experimental live coverage") {
+            if model.sensor == .avfLiDAR {
+                Toggle("Experimental surface view map", isOn: $model.surfaceCoverageEnabled)
+                Text("Shows view diversity on measured depth samples in both workflows. In-hand tracking requires EdgeTAM.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Toggle("Heuristic depth preview and directions", isOn: $model.liveGuidanceEnabled)
+                .disabled(model.usesSurfaceViewMap)
+            if model.usesSurfaceViewMap {
+                Text("Heuristic directions are available when the surface view map is off.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(model.modelStatus).font(.caption)
+            Button(model.installingModels ? "Installing…" : "Install EdgeTAM from paired PC") { model.installLiveModels() }
+                .disabled(model.installingModels)
         }
     }
 

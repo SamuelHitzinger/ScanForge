@@ -1,5 +1,23 @@
 # Detailed live surface mesh — 2026-11-18
 
+## Current status — suspended 2026-11-19
+
+Live coverage is temporarily disabled in normal builds following another unsuccessful
+phone test. Both the surface mesh and the older heuristic depth/direction overlay are
+parked; saved enabled preferences and installed EdgeTAM models cannot activate them.
+Their controls, model-install action, live panels and post-recording summary are hidden.
+Normal capture does not construct either coverage pipeline or require its model download.
+Preview, object selection, camera preparation, distance feedback and explicit Start
+recording remain available.
+
+The implementation, replay tools and tests are retained for future work. To expose the
+experimental controls in a development build, add `SCANFORGE_EXPERIMENTAL_LIVE_COVERAGE`
+to `SWIFT_ACTIVE_COMPILATION_CONDITIONS`, then explicitly select the desired overlay.
+Neither overlay defaults on for a fresh install, even in that development build.
+Previously saved opt-ins apply only when the development build flag is present.
+Do not enable the flag in the normal distribution workflow until device validation passes.
+The sections below describe the retained experiment, not the default capture experience.
+
 The sparse point indicator did not meet the requested surface display. The replacement
 uses measured, connected triangles with per-vertex view-diversity colours, a larger live
 view and an expandable orbit/zoom view. Camera recording still uses the selected RGB
