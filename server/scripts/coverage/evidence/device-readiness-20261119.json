@@ -30,5 +30,28 @@
     "version": 1
   },
   "server_observation": "Tailscale proxy configured; no listener on localhost:8765. Restarted using existing start-server.ps1; local and tailnet /api/health both returned ok. Enabled existing per-user autostart script.",
-  "fix": "Preview-only preparation and explicit start; automatic model installation preflight; actual empty-mesh status. Device behavior of the corrected build not yet measured."
+  "fix": "Preview-only preparation and explicit start; automatic model installation preflight; actual empty-mesh status. Device behavior of the corrected build not yet measured.",
+  "build_verification": {
+    "source_commit": "b6b4809",
+    "run_url": "https://github.com/SamuelHitzinger/ScanForge/actions/runs/44425438713",
+    "macos_policy_tests": 82,
+    "ios_policy_tests": 82,
+    "ios_hosted_tests": 16,
+    "device_build": "passed",
+    "ipa": {
+      "build": "30",
+      "version": "0.1.0",
+      "platform": "iphoneos",
+      "sha256": "2ec48348c72e1f416b1d6e6678f355023d9adaeb6fd3799db585dbe126af9134",
+      "file": "dist\\ScanForge-readiness-b6b4809.ipa"
+    },
+    "device": {
+      "installed_build": "30",
+      "installed_version": "0.1.0",
+      "failed_test_recording_preserved": true,
+      "recording_folder_unchanged": true
+    }
+  },
+  "review": "Read-only Sol review: exact recorded-mask join, failed mask rejection, fresh project merge and mandatory encoder assertions addressed with passing regression tests. Claude planning unavailable due quota.",
+  "remaining": "First model installation and new physical mesh-on recording required; no mesh timing, heat or quality result claimed for build30."
 }
