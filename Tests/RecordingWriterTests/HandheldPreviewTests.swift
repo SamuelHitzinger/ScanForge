@@ -61,11 +61,10 @@ final class HandheldPreviewTests: XCTestCase {
         wait(for: [finished], timeout: 10)
         XCTAssertEqual(HandheldFiles.manifest(folder)?["preparation_state"] as? String, "ready")
         XCTAssertEqual(writer.stats.firstTime, 120)
-        if latest.frameID != nil {
-            XCTAssertEqual(latest.seedFrame?.recordingID, writer.recordingID)
-            XCTAssertGreaterThanOrEqual(latest.seedFrame?.id ?? -1, 0)
-            XCTAssertEqual(latest.seedFrame?.time, 120)
-        }
+        XCTAssertNotNil(latest.frameID, "The hosted test must exercise a real encoded frame")
+        XCTAssertEqual(latest.seedFrame?.recordingID, writer.recordingID)
+        XCTAssertGreaterThanOrEqual(latest.seedFrame?.id ?? -1, 0)
+        XCTAssertEqual(latest.seedFrame?.time, 120)
     }
 
     func testUnavailableSegmentationIsAnExplicitBlocker() {
@@ -82,5 +81,74 @@ final class HandheldPreviewTests: XCTestCase {
         let point = try XCTUnwrap(mask.selectionPoint)
         XCTAssertTrue(mask.contains(x: Double(point.x), y: Double(point.y)))
         XCTAssertNil(LiveSegmenter.Mask(values: [0], width: 1, height: 1, time: 1).selectionPoint)
+    }
+
+    func testRecordedSeedRequiresMaskOnExactEncodedTimestamp() throws {
+        let source = source(), buffer = try pixels()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("seed-join-\(UUID())")
+        let writer = try RGBDRecordingWriter(folder: folder, manifest: [:], fps: 30)
+        let committed = expectation(description: "exact tracked seed")
+        committed.assertForOverFulfill = true
+        source.beginRecording(writer)
+        source.awaitTrackedRecordingSeed(prompt: nil) { accepted in
+            XCTAssertTrue(accepted); committed.fulfill()
+        }
+        source.queue.sync { source.deliver(.init(pixelBuffer: buffer, rgbTime: 120, info: [:])) }
+        XCTAssertEqual(writer.stats.rgbFrames, 1)
+        // A completed preview mask, a failed unrecorded inference and a future
+        // mask must not become this recording's seed or fail its pending request.
+        source.acceptRecordingSegmentation(.init(time: 1,
+            mask: .init(values: [1,0], width: 2, height: 1, time: 1), isSeed: false))
+        source.acceptRecordingSegmentation(.init(time: 119, mask: nil, isSeed: false))
+        source.acceptRecordingSegmentation(.init(time: 121,
+            mask: .init(values: [1,0], width: 2, height: 1, time: 121), isSeed: false))
+        source.acceptRecordingSegmentation(.init(time: 120,
+            mask: .init(values: [0,1], width: 2, height: 1, time: 120), isSeed: false))
+        wait(for: [committed], timeout: 5)
+        let finished = expectation(description: "finish")
+        source.endRecording(status: "complete") { _, _ in finished.fulfill() }
+        wait(for: [finished], timeout: 10)
+        let seed = try XCTUnwrap(HandheldFiles.manifest(folder)?["seed"] as? [String: Any])
+        XCTAssertEqual(seed["t"] as? Double, 120)
+        XCTAssertEqual(seed["mask_time"] as? Double, 120)
+        XCTAssertEqual(seed["x"] as? Double, 0.75)
+        XCTAssertEqual(seed["frame_id"] as? Int, 0)
+    }
+
+    func testFailedExactRecordedMaskRejectsStart() throws {
+        let source = source(), buffer = try pixels()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("seed-reject-\(UUID())")
+        let writer = try RGBDRecordingWriter(folder: folder, manifest: [:], fps: 30)
+        let rejected = expectation(description: "failed tracked seed")
+        source.beginRecording(writer)
+        source.awaitTrackedRecordingSeed(prompt: nil) { accepted in
+            XCTAssertFalse(accepted); rejected.fulfill()
+        }
+        source.queue.sync { source.deliver(.init(pixelBuffer: buffer, rgbTime: 120, info: [:])) }
+        XCTAssertEqual(writer.stats.rgbFrames, 1)
+        source.acceptRecordingSegmentation(.init(time: 120, mask: nil, isSeed: false))
+        wait(for: [rejected], timeout: 5)
+        let finished = expectation(description: "finish")
+        source.endRecording(status: "failed") { _, _ in finished.fulfill() }
+        wait(for: [finished], timeout: 10)
+        XCTAssertNil(HandheldFiles.manifest(folder)?["seed"])
+    }
+
+    func testStartMergesLatestPassUploadAndRejectsAReplacedPass() throws {
+        var current = ScanProject(name: "test", prompt: nil, lowTexture: false, captureForPC: false)
+        var previous = HandheldInfo(bundleFolder: "previous", bundleState: .complete)
+        previous.pcJobID = "completed-during-preview"
+        var upload = HandheldUploadState(); upload.bytesSent = 1234
+        previous.upload = upload
+        current.handheld = previous
+        let next = HandheldInfo(bundleFolder: "next", bundleState: .recording)
+        let merged = try XCTUnwrap(current.startingHandheldPass(next, expectedPreviousBundle: "previous",
+            preservePrevious: true, prompt: "test"))
+        XCTAssertEqual(merged.earlierPasses.first?.pcJobID, "completed-during-preview")
+        XCTAssertEqual(merged.earlierPasses.first?.upload?.bytesSent, 1234)
+        XCTAssertEqual(current.handheld, previous) // Preparing/cancelling does not mutate the saved project.
+        XCTAssertTrue(current.earlierPasses.isEmpty)
+        XCTAssertNil(current.startingHandheldPass(next, expectedPreviousBundle: "replaced",
+            preservePrevious: true, prompt: "test"))
     }
 }

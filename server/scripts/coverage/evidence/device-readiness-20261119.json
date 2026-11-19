@@ -1,0 +1,34 @@
+{
+  "date": "2026-11-19",
+  "source": "physical iPhone saved recording; copied over USB",
+  "app": {
+    "build": "28",
+    "version": "0.1.0"
+  },
+  "recording_stats": {
+    "depth_frames": 2241,
+    "depth_source_dropped": 0,
+    "duration_s": 76.00703320899993,
+    "frames": 2282,
+    "rgb_frames": 2282,
+    "rgb_source_dropped": 0,
+    "rgb_writer_dropped": 0,
+    "thermal_max": 1
+  },
+  "coverage_disabled_reason": "segmentation_unavailable",
+  "coverage_submitted": 0,
+  "coverage_processed": 0,
+  "full_resolution_health": {
+    "rgb_attempts": 2282,
+    "rgb_drop_fraction": 0,
+    "rgb_flagged_or_encoder_dropped": 0,
+    "rgb_stored": 2282,
+    "state": "within_provisional_limits",
+    "stored_rgb_with_depth_fraction": 0.9820333041191937,
+    "stored_rgb_with_depth_same_callback": 2241,
+    "thermal_serious": false,
+    "version": 1
+  },
+  "server_observation": "Tailscale proxy configured; no listener on localhost:8765. Restarted using existing start-server.ps1; local and tailnet /api/health both returned ok. Enabled existing per-user autostart script.",
+  "fix": "Preview-only preparation and explicit start; automatic model installation preflight; actual empty-mesh status. Device behavior of the corrected build not yet measured."
+}

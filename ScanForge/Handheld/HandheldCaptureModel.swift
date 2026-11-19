@@ -160,7 +160,7 @@ final class HandheldCaptureModel {
     }
 
     private func begin() {
-        guard var project = store.project(id: projectID) else { return }
+        guard let project = store.project(id: projectID) else { return }
         guard sensor != .arkitSceneDepth || experimentalARKit else { error = "Enable experimental ARKit mode first."; return }
         guard sensor != .frontTrueDepth || experimentalSelfie else { error = "Enable experimental selfie mode first."; return }
         let arkit = sensor == .arkitSceneDepth
@@ -212,8 +212,7 @@ final class HandheldCaptureModel {
         case .first:
             passIndex = project.earlierPasses.count + 1
         case .flip:
-            if let previous, previous.hasRecording { project.earlierPasses.append(previous) }
-            passIndex = project.earlierPasses.count + 1
+            passIndex = project.earlierPasses.count + (previous?.hasRecording == true ? 2 : 1)
         case .retake:
             passIndex = previous?.passIndex ?? project.earlierPasses.count + 1
             manifestRole = (previous?.passRole).flatMap(CapturePassRole.init(rawValue:)) ?? (passIndex > 1 ? .flip : .first)
@@ -284,18 +283,22 @@ final class HandheldCaptureModel {
             info.passIndex = passIndex
             info.passRole = manifestRole.rawValue
             info.resolution = recorded
-            project.handheld = info
-            project.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            project.status = .new
-            project.errorMessage = nil
-            let preparedProject = project
+            let preparedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            let preservePrevious = passRole == .flip
+            let expectedPreviousBundle = previous?.bundleFolder
             let preparedManifest = manifest
             pendingRecording = { [store, projectID] in
+                guard let current = store.project(id: projectID),
+                      let updated = current.startingHandheldPass(info, expectedPreviousBundle: expectedPreviousBundle,
+                          preservePrevious: preservePrevious, prompt: preparedPrompt) else {
+                    throw NSError(domain: "ScanForgeCapture", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "The previous pass changed. Reopen capture before recording."])
+                }
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 let capabilities = try JSONSerialization.data(withJSONObject: LabCapabilities.report(), options: [.sortedKeys])
                 try capabilities.write(to: folder.appendingPathComponent("capabilities.json"), options: .atomic)
                 let writer = try RGBDRecordingWriter(folder: folder, manifest: preparedManifest, fps: fps)
-                try store.save(preparedProject)
+                try store.save(updated)
                 store.activeHandheldProjectID = projectID
                 return writer
             }
@@ -345,7 +348,8 @@ final class HandheldCaptureModel {
                     livePipeline?.onSegmentationScheduled = { [weak coverage] time in
                         coverage?.scheduleSegmentation(at: time)
                     }
-                    livePipeline?.onSegmentationResult = { [weak coverage] result in
+                    livePipeline?.onSegmentationResult = { [weak coverage, weak source] result in
+                        source?.acceptRecordingSegmentation(result)
                         coverage?.submitSegmentation(result)
                     }
                 }
@@ -487,6 +491,22 @@ final class HandheldCaptureModel {
             lightAdvice = nil
             phases = []
             source.beginRecording(writer)
+            if usesSurfaceViewMap && workflow == .inHand {
+                let identity = writer.recordingID
+                source.awaitTrackedRecordingSeed(prompt: prompt) { [weak self, weak source] accepted in
+                    Task { @MainActor in
+                        guard let self, let source, self.source === source,
+                              self.isRecording, self.recordingID == identity else { return }
+                        guard accepted else {
+                            self.error = "Object tracking failed on the recorded image. Select the object again before recording."
+                            self.stop(reason: "failed")
+                            return
+                        }
+                        self.awaitingRecordedSeed = false
+                        self.startRecordedCountdown()
+                    }
+                }
+            }
             source.setManifestValue("preview_selection", ["time": selectedAt ?? startedAt,
                 "x": Double(selectedPoint?.x ?? 0), "y": Double(selectedPoint?.y ?? 0),
                 "recording_requested_at": startedAt, "preview_is_recorded": false])
@@ -566,16 +586,17 @@ final class HandheldCaptureModel {
             guidance = livePipeline.snapshot()
         }
         if live.frameTime != nil { lastFrameAt = HostClock.now() }
-        if awaitingRecordedSeed, let frame = live.seedFrame, frame.id >= 0,
+        if awaitingRecordedSeed, !(usesSurfaceViewMap && workflow == .inHand),
+           let frame = live.seedFrame, frame.id >= 0,
            frame.recordingID == recordingID, let source, let roi = live.feedback?.roi,
            live.feedback?.tracking == true {
-            awaitingRecordedSeed = false
             // A fresh encoded frame anchors the PC bundle. The earlier preview
             // tap is never assigned a recording frame ID or timestamp.
-            let point = guidance.segmentation.mask?.selectionPoint ?? CGPoint(x: roi.midX, y: roi.midY)
+            let point = CGPoint(x: roi.midX, y: roi.midY)
             source.selectSeed(frame, point: point, prompt: prompt) { [weak self, weak source] in
                 Task { @MainActor in
                     guard let self, let source, self.source === source else { return }
+                    self.awaitingRecordedSeed = false
                     self.startRecordedCountdown()
                 }
             }

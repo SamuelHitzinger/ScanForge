@@ -163,3 +163,31 @@ Repeat with an untextured/symmetric object and a short pass with no return view.
 revisit is verified, the app must not invent one or claim drift has been removed. The
 existing lost-track/new-recording rule still applies. Compare repeated surface locations
 and printed truth offline before treating coverage colours as an accuracy guarantee.
+
+## 8. Preview readiness regression — 2026-11-19
+
+The first physical build-28 test had no installed EdgeTAM models. Its saved manifest
+reported `segmentation_unavailable`, zero submitted/processed coverage frames, and
+2,282 RGB frames at 4032 × 3024 with zero source or writer RGB drops. The old empty
+view incorrectly said it was building a mesh. The PC's Tailscale proxy was running
+while the local server was stopped, explaining HTTP 502. The server was restarted
+and the existing login-startup entry enabled; both authenticated `/api/me` and
+`/api/models` succeeded using the phone's saved pairing configuration.
+
+For the corrected build, press Continue with in-hand mesh enabled. Missing models
+must download and compile before the camera opens; installation failure must remain
+on the setup screen with an error. This one-time setup needs the paired PC. Once
+installed, live tracking and meshing run on the phone.
+
+Leave the preview open for at least 30 seconds, tap the object, and wait at Ready.
+There must be no recording timer, file-writing frames, automatic countdown, or new
+pass until Start recording is pressed. Cancel preview must retain the previous pass.
+If the tracked object is wrong or lost, Choose object again must permit reselection.
+Press Start recording: its fresh encoded seed must belong to this recording; the
+preview image must not be assigned a recorded frame ID. Check the countdown, upright
+phase and scan phase, then stop and inspect the actual mesh/status. Retry the saved
+build-28 upload too; do not delete it to recover from an upload error.
+
+Evidence: `server/scripts/coverage/evidence/device-readiness-20261119.json`.
+This diagnoses the empty mesh in that test; it does not qualify on-phone performance
+with EdgeTAM and the mesher enabled. Repeat the paired recording checks above.

@@ -65,6 +65,22 @@ struct ScanProject: Codable, Identifiable, Hashable {
     /// Every pass with a recording slot, oldest first: the earlier passes, then the latest.
     var allPasses: [HandheldInfo] { earlierPasses + (handheld.map { [$0] } ?? []) }
 
+    /// Merge at the user's Start action, after any uploads completed during preview.
+    /// A different recording replacing the selected pass requires reopening capture.
+    func startingHandheldPass(_ info: HandheldInfo, expectedPreviousBundle: String?,
+                              preservePrevious: Bool, prompt: String) -> ScanProject? {
+        guard handheld?.bundleFolder == expectedPreviousBundle else { return nil }
+        var result = self
+        if preservePrevious, let previous = handheld, previous.hasRecording {
+            result.earlierPasses.append(previous)
+        }
+        result.handheld = info
+        result.prompt = prompt
+        result.status = .new
+        result.errorMessage = nil
+        return result
+    }
+
     /// The pass recorded in `folder` (nil: the latest).
     func pass(_ folder: String?) -> HandheldInfo? {
         guard let folder else { return handheld }

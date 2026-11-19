@@ -108,6 +108,8 @@ class LabCaptureSource: NSObject {
     private var seedSelected = false
     let previewID = UUID()
     private var pendingManifest: [String: Any] = [:]
+    private var seedFrameIDs: [Double: Int] = [:]
+    private var trackedSeedRequest: (prompt: String?, completion: (Bool) -> Void)?
     private var recordingDeadline: Double?
     private var reachedDeadline = false
 
@@ -167,13 +169,15 @@ class LabCaptureSource: NSObject {
             self.writer = writer
             for (key, value) in pendingManifest { writer.setManifestValue(key, value) }
             pendingManifest.removeAll()
-            writer.setManifestValue("capture_settings", handheldSettings)
+            if !handheldSettings.isEmpty { writer.setManifestValue("capture_settings", handheldSettings) }
             describeNext = true
             reportedWriteFailure = false
             checkedRGBSize = false
             rgbSizeMismatch = false
             storedRGBWithDepth = 0
             seedSelected = false
+            seedFrameIDs.removeAll()
+            trackedSeedRequest = nil
             recordingDeadline = nil
             reachedDeadline = false
             recordStart = nil
@@ -198,6 +202,8 @@ class LabCaptureSource: NSObject {
                 return
             }
             self.writer = nil
+            trackedSeedRequest = nil
+            seedFrameIDs.removeAll()
             writer.sourceDropped = (droppedRGB, droppedDepth)
             var resolutionFailure: String?
             if profile == .handheld, mode == .rearLiDAR, format.width == CaptureResolution.full.width,
@@ -245,6 +251,36 @@ class LabCaptureSource: NSObject {
                 guard let self, self.writer == nil else { return }
                 DispatchQueue.main.async { completion() }
             }
+        }
+    }
+
+    /// Keep the preview's object identity. Commit its first successful mask on
+    /// an exact writer-admitted RGB timestamp, without reseeding from a later UI.
+    func awaitTrackedRecordingSeed(prompt: String?, completion: @escaping (Bool) -> Void) {
+        queue.async { [self] in
+            guard writer != nil, !seedSelected else { return }
+            trackedSeedRequest = (prompt, completion)
+        }
+    }
+
+    func acceptRecordingSegmentation(_ result: LiveSegmenter.FrameResult) {
+        queue.async { [self] in
+            guard let writer, let request = trackedSeedRequest, !seedSelected,
+                  let frameID = seedFrameIDs[result.time] else { return }
+            guard let mask = result.mask, mask.time == result.time,
+                  let point = mask.selectionPoint else {
+                trackedSeedRequest = nil
+                DispatchQueue.main.async { request.completion(false) }
+                return
+            }
+            var seed = HandheldCoordinates.seed(frameID: frameID, time: result.time, point: point, prompt: request.prompt)
+            seed["selection_source"] = "preview_object_track_exact_recorded_mask"
+            seed["mask_time"] = mask.time
+            writer.setManifestValueAndCheckpoint("seed", seed)
+            seedSelected = true
+            trackedSeedRequest = nil
+            seedFrameIDs.removeAll()
+            DispatchQueue.main.async { request.completion(true) }
         }
     }
 
@@ -373,6 +409,14 @@ class LabCaptureSource: NSObject {
                 }
             }
             written = writer.append(f)
+            if profile == .handheld, !seedSelected, let written, written.rgbStored, let time = frame.rgbTime {
+                seedFrameIDs[time] = written.id
+                // Only frame IDs are retained, never pixels. Allow a bounded
+                // asynchronous inference to finish without substituting timestamps.
+                if seedFrameIDs.count > 90, let oldest = seedFrameIDs.keys.min() {
+                    seedFrameIDs.removeValue(forKey: oldest)
+                }
+            }
             if written?.rgbStored == true, frame.depth != nil, frame.depthSize != nil, frame.depthTime != nil {
                 storedRGBWithDepth += 1
             }
