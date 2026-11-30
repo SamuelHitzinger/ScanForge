@@ -1,7 +1,7 @@
 # ScanForge v2 server
 
 Only handheld RGB-D recordings are accepted for new jobs. New jobs carry
-`pipeline_version: 3` and `hh_route: "v2"` (the product branch remains v2).
+`pipeline_version: 3` and `hh_route: "v2"` (v2 is the product name; it lives on `main`).
 
 The stage registry is `scanforge_server/handheld/stages.py`:
 

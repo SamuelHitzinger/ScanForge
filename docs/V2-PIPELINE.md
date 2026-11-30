@@ -4,7 +4,7 @@ The product has three public stages: **ingest → segmentation → reconstructio
 Segmentation automatically publishes a versioned observation dataset; reconstruction
 rebuilds one chosen segment of it as a metric 3D model. There is no review gate,
 BundleSDF or orientation stage. New jobs use `pipeline_version: 3` and `hh_route: "v2"`;
-the branch/product name remains v2. Jobs stored before the model stage existed have no
+the product name remains v2 (branch `main`). Jobs stored before the model stage existed have no
 `reconstruction` field and keep the two earlier stages.
 
 ## Modules

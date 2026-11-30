@@ -32,7 +32,7 @@ Existing older pipeline jobs are read-only: they can be listed, inspected and do
 cannot be retried, mutated or resumed. Original recordings, models, historical engine
 evidence and the preserved reconstruction diagnostic scripts are retained. Legacy
 pose readers and CPU saved-data diagnostic dependencies remain for that purpose.
-`main` retains the previous full implementation; this work is isolated on `v2`.
+v2 is on `main`; the previous full implementation is kept on the `main_old` branch.
 
 ## Run and verify
 
