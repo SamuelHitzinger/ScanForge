@@ -13,12 +13,7 @@ from contextlib import asynccontextmanager
 from functools import wraps
 from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Request, Response
-from fastapi.responses import (
-    FileResponse,
-    JSONResponse,
-    PlainTextResponse,
-    StreamingResponse,
-)
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from . import __version__
@@ -29,11 +24,7 @@ from .handheld.recon import stage as hh_recon
 from .jobs import JobStore, Worker, stage_names_for, stages_for
 
 store = JobStore()
-INSPECTOR_ONLY = os.environ.get("SCANFORGE_INSPECTOR_ONLY", "").lower() in (
-    "1",
-    "true",
-    "yes",
-)
+INSPECTOR_ONLY = os.environ.get("SCANFORGE_INSPECTOR_ONLY", "").lower() in ("1", "true", "yes")
 worker = None if INSPECTOR_ONLY else Worker(store)
 
 
@@ -44,19 +35,9 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(
-    title="ScanForge v2",
-    version=__version__,
-    docs_url=None,
-    redoc_url=None,
-    lifespan=lifespan,
-)
-app.include_router(
-    __import__("scanforge_server.models_route", fromlist=["router"]).router
-)
-app.include_router(
-    __import__("scanforge_server.inspection", fromlist=["router"]).router
-)
+app = FastAPI(title="ScanForge v2", version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
+app.include_router(__import__("scanforge_server.models_route", fromlist=["router"]).router)
+app.include_router(__import__("scanforge_server.inspection", fromlist=["router"]).router)
 COOKIE = "sf_token"
 OPEN_PATHS = {"/api/pair", "/api/health"}
 _SHA = re.compile(r"^[0-9a-f]{64}$")
@@ -80,10 +61,7 @@ def _authorised(request: Request) -> bool:
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path not in OPEN_PATHS and not _authorised(request):
-        return JSONResponse(
-            {"detail": "Not paired. Open the pairing link from the PC once."},
-            status_code=401,
-        )
+        return JSONResponse({"detail": "Not paired. Open the pairing link from the PC once."}, status_code=401)
     if (
         INSPECTOR_ONLY
         and path.startswith("/api/")
@@ -96,17 +74,11 @@ async def auth_middleware(request: Request, call_next):
             },
             status_code=409,
         )
-    if path.startswith("/api/jobs/") and request.method not in (
-        "GET",
-        "HEAD",
-        "OPTIONS",
-    ):
+    if path.startswith("/api/jobs/") and request.method not in ("GET", "HEAD", "OPTIONS"):
         job_id = path.split("/")[3]
         try:
             if not hh_stages.is_active(store.get(job_id)):
-                return JSONResponse(
-                    {"detail": "Legacy scan is read-only in v2"}, status_code=409
-                )
+                return JSONResponse({"detail": "Legacy scan is read-only in v2"}, status_code=409)
         except KeyError:
             return JSONResponse({"detail": "No such scan"}, status_code=404)
     response = await call_next(request)
@@ -121,33 +93,18 @@ def pair(response: Response, body: dict = Body(...)):
     if not hmac.compare_digest(token, settings.token()):
         time.sleep(1.0)  # slow down guessing
         raise HTTPException(403, "Wrong pairing code")
-    response.set_cookie(
-        COOKIE,
-        token,
-        max_age=3600 * 24 * 365,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-    )
+    response.set_cookie(COOKIE, token, max_age=3600 * 24 * 365, httponly=True, secure=True, samesite="lax")
     return {"ok": True}
 
 
 @app.get("/api/health")
 def health():
-    return {
-        "ok": True,
-        "version": __version__,
-        "mode": "inspection" if INSPECTOR_ONLY else "processing",
-    }
+    return {"ok": True, "version": __version__, "mode": "inspection" if INSPECTOR_ONLY else "processing"}
 
 
 @app.get("/api/me")
 def me():
-    return {
-        "paired": True,
-        "busy": worker is not None and worker.current is not None,
-        "inspector_only": INSPECTOR_ONLY,
-    }
+    return {"paired": True, "busy": worker is not None and worker.current is not None, "inspector_only": INSPECTOR_ONLY}
 
 
 def _job_or_404(job_id: str) -> dict:
@@ -184,10 +141,7 @@ def list_jobs():
 
 @app.post("/api/jobs")
 def create_job(body: dict = Body(...)):
-    if (
-        body.get("input_type", "handheld") != "handheld"
-        or body.get("hh_route", "v2") != "v2"
-    ):
+    if body.get("input_type", "handheld") != "handheld" or body.get("hh_route", "v2") != "v2":
         raise HTTPException(400, "v2 accepts handheld recordings only")
     # An optional scan request (docs/SCAN-MODES.md): refused here, before a job exists, when it is malformed (400)
     # or asks for what this server cannot run whatever the recording (422).
@@ -199,10 +153,7 @@ def create_job(body: dict = Body(...)):
         except hh_request.RequestError as exc:
             raise HTTPException(exc.status, exc.message)
     return store.create(
-        str(body.get("name") or "Scan"),
-        "handheld",
-        str(body.get("prompt") or ""),
-        scan_request=scan_request,
+        str(body.get("name") or "Scan"), "handheld", str(body.get("prompt") or ""), scan_request=scan_request
     )
 
 
@@ -312,20 +263,12 @@ def register_file(job_id: str, body: dict = Body(...)):
         files = _files(job)
         for fid, f in files.items():
             if f["fingerprint"] == fp:
-                result.update(
-                    file_id=fid, received=f["received"], complete=f["complete"]
-                )
+                result.update(file_id=fid, received=f["received"], complete=f["complete"])
                 return
         if sum(f["size"] for f in files.values()) + size > settings.max_upload_bytes:
             raise HTTPException(413, "Upload too large")
         fid = fp[:16]
-        files[fid] = {
-            "name": name,
-            "size": size,
-            "fingerprint": fp,
-            "received": 0,
-            "complete": False,
-        }
+        files[fid] = {"name": name, "size": size, "fingerprint": fp, "received": 0, "complete": False}
         result.update(file_id=fid, received=0, complete=False)
 
     store.mutate(job_id, register)
@@ -367,15 +310,11 @@ def _receive_upload_chunk(job_id: str, fid: str, offset: int, data: bytes):
         job = _job_or_404(job_id)
         f = _files(job).get(fid)
         if not f or job["status"] != "uploading" or f["complete"]:
-            raise HTTPException(
-                409, "This file is already complete or no longer accepting bytes"
-            )
+            raise HTTPException(409, "This file is already complete or no longer accepting bytes")
         return _write_upload_chunk(job_id, fid, f, offset, data, True)
 
 
-def _write_upload_chunk(
-    job_id: str, fid: str, f: dict, offset: int, data: bytes, durable: bool
-):
+def _write_upload_chunk(job_id: str, fid: str, f: dict, offset: int, data: bytes, durable: bool):
     part = _part_path(job_id, fid, f)
     part.parent.mkdir(parents=True, exist_ok=True)
     current = part.stat().st_size if part.exists() else 0
@@ -456,9 +395,7 @@ def start_job(job_id: str):
     files = _files(job)
     if not files or not all(f["complete"] for f in files.values()):
         raise HTTPException(409, "Upload not finished")
-    _check_and_queue(
-        job_id, lambda j: j["status"] not in ("queued", "running", "review", "done")
-    )
+    _check_and_queue(job_id, lambda j: j["status"] not in ("queued", "running", "review", "done"))
     return {"ok": True, "job": _summary(store.get(job_id))}
 
 
@@ -495,9 +432,7 @@ def _revision_edit(kind):
                 _require_idle(job)
                 revision = hh_provenance.current_mask_revision(store.dir(job_id))
                 if not revision or body.get("expected_revision") != revision:
-                    raise HTTPException(
-                        409, "The shown revision is stale or missing; refresh the scan"
-                    )
+                    raise HTTPException(409, "The shown revision is stale or missing; refresh the scan")
                 return fn(job_id, body)
 
         return edit
@@ -516,9 +451,7 @@ def _parse_clicks(points, frame_ids: set[int]) -> dict[str, list]:
     if not isinstance(points, dict) or not points:
         raise HTTPException(400, "No points")
     if len(points) > MAX_CLICK_FRAMES:
-        raise HTTPException(
-            400, f"Points on at most {MAX_CLICK_FRAMES} frames at a time"
-        )
+        raise HTTPException(400, f"Points on at most {MAX_CLICK_FRAMES} frames at a time")
     out = {}
     for key, pts in points.items():
         try:
@@ -535,17 +468,11 @@ def _parse_clicks(points, frame_ids: set[int]) -> dict[str, list]:
                 nx, ny, label = p
                 nx, ny = _number(nx), _number(ny)
             except (TypeError, ValueError):
-                raise HTTPException(
-                    400, "Each point is [x, y, label] with x, y between 0 and 1"
-                )
+                raise HTTPException(400, "Each point is [x, y, label] with x, y between 0 and 1")
             if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
-                raise HTTPException(
-                    400, "Each point is [x, y, label] with x, y between 0 and 1"
-                )
+                raise HTTPException(400, "Each point is [x, y, label] with x, y between 0 and 1")
             if label not in CLICK_LABELS:
-                raise HTTPException(
-                    400, "Point labels are object, occluder or background"
-                )
+                raise HTTPException(400, "Point labels are object, occluder or background")
             clean.append([nx, ny, label])
         out[str(fid)] = clean
     return out
@@ -561,11 +488,7 @@ def correct_segmentation(job_id: str, body: dict = Body(...)):
         table = hh_stages.read_json(d / "hh/frames.json")
         if not isinstance(table, dict) or not isinstance(table.get("frames"), list):
             raise HTTPException(409, "No frames to review yet")
-        ids = {
-            f["id"]
-            for f in table["frames"]
-            if isinstance(f, dict) and type(f.get("id")) is int
-        }
+        ids = {f["id"] for f in table["frames"] if isinstance(f, dict) and type(f.get("id")) is int}
         path = d / "hh/segmentation_corrections.json"
         old = hh_stages.read_json(path)
         old = old if isinstance(old, dict) else {}
@@ -581,15 +504,8 @@ def correct_segmentation(job_id: str, body: dict = Body(...)):
         }
         # An action history retains the image revision each correction was drawn against;
         # aggregate fields below are the current instructions consumed by the masks stage.
-        event = {
-            "action": action,
-            "mask_revision": body["expected_revision"],
-            "space": "native_norm",
-        }
-        if (
-            action in ("points", "seed")
-            and body.get("space", "native_norm") != "native_norm"
-        ):
+        event = {"action": action, "mask_revision": body["expected_revision"], "space": "native_norm"}
+        if action in ("points", "seed") and body.get("space", "native_norm") != "native_norm":
             raise HTTPException(400, "space must be native_norm")
         if action == "points":
             new = _parse_clicks(body.get("points"), ids)
@@ -604,8 +520,7 @@ def correct_segmentation(job_id: str, body: dict = Body(...)):
         elif action == "reject_candidate":
             tracklet = body.get("tracklet_id")
             if not (
-                (type(tracklet) is int and tracklet >= 0)
-                or (isinstance(tracklet, str) and 0 < len(tracklet) <= 128)
+                (type(tracklet) is int and tracklet >= 0) or (isinstance(tracklet, str) and 0 < len(tracklet) <= 128)
             ):
                 raise HTTPException(400, "tracklet_id must name a candidate")
             rejected = list(old.get("rejected_candidates", []))
@@ -615,21 +530,10 @@ def correct_segmentation(job_id: str, body: dict = Body(...)):
             event["tracklet_id"] = tracklet
         elif action == "exclude":
             first, last = body.get("from_id"), body.get("to_id")
-            if (
-                type(first) is not int
-                or type(last) is not int
-                or first not in ids
-                or last not in ids
-                or first > last
-            ):
-                raise HTTPException(
-                    400, "from_id and to_id must be an ordered interval of frame ids"
-                )
+            if type(first) is not int or type(last) is not int or first not in ids or last not in ids or first > last:
+                raise HTTPException(400, "from_id and to_id must be an ordered interval of frame ids")
             interval = {"from_id": first, "to_id": last}
-            corrections["excluded_intervals"] = [
-                *old.get("excluded_intervals", []),
-                interval,
-            ]
+            corrections["excluded_intervals"] = [*old.get("excluded_intervals", []), interval]
             event.update(interval)
         else:
             fid = body.get("frame_id")
@@ -638,33 +542,18 @@ def correct_segmentation(job_id: str, body: dict = Body(...)):
             try:
                 nx, ny = _number(body.get("nx")), _number(body.get("ny"))
             except (ValueError, TypeError):
-                raise HTTPException(
-                    400, "Seed coordinates must be numbers between 0 and 1"
-                )
-            if (
-                not (0 <= nx <= 1 and 0 <= ny <= 1)
-                or body.get("space") != "native_norm"
-            ):
-                raise HTTPException(
-                    400, "Seed must use native_norm coordinates between 0 and 1"
-                )
+                raise HTTPException(400, "Seed coordinates must be numbers between 0 and 1")
+            if not (0 <= nx <= 1 and 0 <= ny <= 1) or body.get("space") != "native_norm":
+                raise HTTPException(400, "Seed must use native_norm coordinates between 0 and 1")
             seed = {"frame_id": fid, "nx": nx, "ny": ny, "space": "native_norm"}
             corrections["seed"] = seed
             event.update(seed)
-        corrections["history"] = [
-            *old.get("history", []),
-            {"revision": corrections["revision"], **event},
-        ]
+        corrections["history"] = [*old.get("history", []), {"revision": corrections["revision"], **event}]
         _write_json(path, corrections)
-        store.update(
-            job_id, {"segmentation_corrections_revision": corrections["revision"]}
-        )
+        store.update(job_id, {"segmentation_corrections_revision": corrections["revision"]})
         hh_stages.invalidate(store, job_id, "corrections")
     else:
-        raise HTTPException(
-            400,
-            "action must be points, reject_candidate, exclude or seed",
-        )
+        raise HTTPException(400, "action must be points, reject_candidate, exclude or seed")
     worker.enqueue(job_id)
     return {"ok": True, "segmentation": "queued"}
 
@@ -691,8 +580,7 @@ def mask_thumb(job_id: str, name: str):
     job = _job_or_404(job_id)
     if _is_handheld(job):
         return FileResponse(
-            _safe_file(_review_assets(store.dir(job_id), "thumbs"), name),
-            headers={"Cache-Control": "no-store"},
+            _safe_file(_review_assets(store.dir(job_id), "thumbs"), name), headers={"Cache-Control": "no-store"}
         )
     return FileResponse(_safe_file(store.dir(job_id) / "seg/thumbs", name))
 
@@ -702,18 +590,14 @@ def output_file(job_id: str, name: str, download: int = 0):
     job = _job_or_404(job_id)
     p = _safe_file(store.dir(job_id) / "output", name)
     headers = {"Cache-Control": "no-store"}
-    filename = (
-        re.sub(r"[^A-Za-z0-9_.-]", "_", job["name"]) + "_" + name if download else None
-    )
+    filename = re.sub(r"[^A-Za-z0-9_.-]", "_", job["name"]) + "_" + name if download else None
     return FileResponse(p, headers=headers, filename=filename)
 
 
 @app.get("/api/jobs/{job_id}/log", response_class=PlainTextResponse)
 def job_log(job_id: str):
     _job_or_404(job_id)
-    logs = sorted(
-        (store.dir(job_id) / "logs").glob("*.log"), key=lambda p: p.stat().st_mtime
-    )
+    logs = sorted((store.dir(job_id) / "logs").glob("*.log"), key=lambda p: p.stat().st_mtime)
     if not logs:
         return ""
     text = logs[-1].read_text(encoding="utf-8", errors="replace")
@@ -744,9 +628,7 @@ def _prepared(job_id):
     if manifest.get("schema") == "scanforge-segmented-observations-v3":
         if manifest.get("publication") != "automatic":
             raise HTTPException(409, "Invalid automatic observation publication")
-    elif manifest.get(
-        "schema"
-    ) != "scanforge-segmented-observations-v2" or approval != manifest.get("approval"):
+    elif manifest.get("schema") != "scanforge-segmented-observations-v2" or approval != manifest.get("approval"):
         # Read-only compatibility for datasets published by the previous v2 contract.
         raise HTTPException(409, "Historical approval does not match this dataset")
     return root, manifest
@@ -775,14 +657,7 @@ def _dataset_artifact(root, manifest, name):
     for record in manifest.get("segmentation_artifacts", []):
         allowed[record["path"]] = record
     for row in manifest["frames"]:
-        for key in (
-            "rgb_working",
-            "rgb_tracking",
-            "labels_working",
-            "labels_tracking",
-            "depth",
-            "points",
-        ):
+        for key in ("rgb_working", "rgb_tracking", "labels_working", "labels_tracking", "depth", "points"):
             record = row.get(key)
             if isinstance(record, dict) and record.get("path"):
                 allowed[record["path"]] = record
@@ -831,9 +706,7 @@ def _dataset_artifact(root, manifest, name):
         ".mov": "video/quicktime",
     }.get(path.suffix.lower(), "application/octet-stream")
     return StreamingResponse(
-        chunks(),
-        media_type=media,
-        headers={"Content-Length": str(length), "Cache-Control": "no-store"},
+        chunks(), media_type=media, headers={"Content-Length": str(length), "Cache-Control": "no-store"}
     )
 
 
@@ -844,16 +717,8 @@ def datasets(job_id: str):
     selected = hh_stages.read_json(root / "prepared/current.json") or {}
     rows = []
     for directory in sorted((root / "prepared").glob("*")):
-        if (
-            re.fullmatch("[0-9a-f]{16}", directory.name)
-            and (directory / "manifest.json").is_file()
-        ):
-            manifest = (
-                hh_stages.read_json(
-                    _safe_file(root / "prepared", directory.name + "/manifest.json")
-                )
-                or {}
-            )
+        if re.fullmatch("[0-9a-f]{16}", directory.name) and (directory / "manifest.json").is_file():
+            manifest = hh_stages.read_json(_safe_file(root / "prepared", directory.name + "/manifest.json")) or {}
             rows.append(
                 {
                     "revision": directory.name,
@@ -875,9 +740,7 @@ def _historical_dataset(job_id, revision):
     if not re.fullmatch("[0-9a-f]{16}", revision):
         raise HTTPException(404, "No such dataset")
     root = store.dir(job_id)
-    manifest = hh_stages.read_json(
-        _safe_file(root / "prepared", revision + "/manifest.json")
-    )
+    manifest = hh_stages.read_json(_safe_file(root / "prepared", revision + "/manifest.json"))
     if not manifest or manifest.get("schema") not in (
         "scanforge-segmented-observations-v2",
         "scanforge-segmented-observations-v3",
@@ -908,17 +771,11 @@ def _model(job_id):
     model = job.get("model")
     if not isinstance(model, dict) or model.get("status") != "ready":
         reason = model.get("reason") if isinstance(model, dict) else None
-        raise HTTPException(
-            404, "No 3D model for this scan" + (f": {reason}" if reason else "")
-        )
+        raise HTTPException(404, "No 3D model for this scan" + (f": {reason}" if reason else ""))
     root = store.dir(job_id) / hh_recon.ROOT
     pointer = hh_stages.read_json(root / "current.json") or {}
     revision = pointer.get("revision")
-    if (
-        not isinstance(revision, str)
-        or not re.fullmatch("[0-9a-f]{16}", revision)
-        or revision != model.get("revision")
-    ):
+    if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{16}", revision) or revision != model.get("revision"):
         raise HTTPException(409, "The 3D model is stale or being rebuilt")
     report = hh_stages.read_json(_safe_file(root, revision + "/report.json"))
     if not isinstance(report, dict):
@@ -939,15 +796,10 @@ def model_file(job_id: str, name: str, download: int = 0):
     if record is None:
         raise HTTPException(404, "Not a model file")
     path = _safe_file(directory, name)
-    if (
-        path.stat().st_size != record["bytes"]
-        or hh_provenance.sha256(path) != record["sha256"]
-    ):
+    if path.stat().st_size != record["bytes"] or hh_provenance.sha256(path) != record["sha256"]:
         raise HTTPException(409, "Model file changed")
     job = store.get(job_id)
-    filename = (
-        re.sub(r"[^A-Za-z0-9_.-]", "_", job["name"]) + "_" + name if download else None
-    )
+    filename = re.sub(r"[^A-Za-z0-9_.-]", "_", job["name"]) + "_" + name if download else None
     return FileResponse(
         path,
         media_type=MODEL_MEDIA.get(path.suffix.lower(), "application/octet-stream"),

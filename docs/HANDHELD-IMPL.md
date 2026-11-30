@@ -1,6 +1,6 @@
 # Handheld scan: implementation contract
 
-Implements `HANDHELD-PLAN.md` (the design; section numbers below refer to it). This file pins
+Implements the archived `HANDHELD-PLAN.md` (the v1 design, see ARCHIVE.md; section numbers below refer to it). This file pins
 the interfaces that the parts are built against. It is not a second design. If a part must
 deviate from the plan, the deviation goes into the plan's §13 "Deviations" (with the reason)
 and the code says so in a comment.

@@ -24,6 +24,8 @@ import hashlib
 import json
 import subprocess
 import tempfile
+import threading
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -209,7 +211,17 @@ def build_camera(bundle, cfg=settings):
     return cam, sp
 
 
+@lru_cache(maxsize=4)
+def _pixel_grid(w, h):
+    """(x, y) of every pixel centre of a w x h image, row by row; read-only, shared by every frame."""
+    yy, xx = np.mgrid[:h, :w]
+    grid = np.c_[xx.ravel(), yy.ravel()]
+    grid.flags.writeable = False
+    return grid
+
+
 _LENS_CACHE: dict = {}
+_LENS_LOCK = threading.Lock()
 
 
 class CoordinateSpaces:
@@ -234,14 +246,16 @@ class CoordinateSpaces:
             key = (inverse, hashlib.blake2b(np.ascontiguousarray(p).tobytes(), digest_size=16).digest(),
                    lut.values.tobytes(), lut.center.tobytes(), lut.reference.tobytes(),
                    tuple(self.data['native']), lut.pixel_origin)
-            hit = _LENS_CACHE.get(key)
+            with _LENS_LOCK:
+                hit = _LENS_CACHE.get(key)
             if hit is not None:
                 return hit.copy()
         out = lut.map_grid(p, np.asarray(self.data['native']), inverse=inverse)
         if key is not None:
-            _LENS_CACHE[key] = out.copy()
-            while len(_LENS_CACHE) > 4:
-                _LENS_CACHE.pop(next(iter(_LENS_CACHE)))
+            with _LENS_LOCK:   # frames are converted on several threads (ingest, observations)
+                _LENS_CACHE[key] = out.copy()
+                while len(_LENS_CACHE) > 4:
+                    _LENS_CACHE.pop(next(iter(_LENS_CACHE)))
         return out
 
     def _inside(self, p, size):
@@ -302,8 +316,7 @@ class CoordinateSpaces:
 
     def remap(self, frame_id, target='working'):
         w, h = self.data[target]
-        yy, xx = np.mgrid[:h, :w]
-        q = self.convert(np.c_[xx.ravel(), yy.ravel()], target, 'native', frame_id)
+        q = self.convert(_pixel_grid(w, h), target, 'native', frame_id)
         q[~np.isfinite(q)] = -10000
         return q[:, 0].reshape(h, w).astype('float32'), q[:, 1].reshape(h, w).astype('float32')
 

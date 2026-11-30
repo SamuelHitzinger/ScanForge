@@ -18,18 +18,13 @@ HANDHELD_STAGES = [
     ("ingest", 0.30, "Preparing calibrated observations"),
     ("segmentation", 0.70, "Segmenting and categorizing scan data"),
 ]
-STAGE_FUNCS = {
-    "ingest": "ingest:st_ingest",
-    "segmentation": "masks:st_masks",
-}
+STAGE_FUNCS = {"ingest": "ingest:st_ingest", "segmentation": "masks:st_masks"}
 PREPARE_LOCK = threading.Lock()
 
 
 def is_active(job):
     return (
-        job.get("input_type") == "handheld"
-        and job.get("pipeline_version") == VERSION
-        and job.get("hh_route") == ROUTE
+        job.get("input_type") == "handheld" and job.get("pipeline_version") == VERSION and job.get("hh_route") == ROUTE
     )
 
 
@@ -74,11 +69,7 @@ def segmentation_report(job_dir):
 def invalidate(store, job_id, edit):
     from .observations import clear_selection  # provenance: not stage code (pointer invalidation only)
 
-    stage = {
-        "corrections": "segmentation",
-        "segmentation": "segmentation",
-        "ingest": "ingest",
-    }[edit]
+    stage = {"corrections": "segmentation", "segmentation": "segmentation", "ingest": "ingest"}[edit]
     store.reset_from(job_id, stage)
     clear_selection(store.dir(job_id))
     store.update(job_id, {"result": None})
@@ -92,11 +83,7 @@ def _check(b) -> tuple[list[str], list[str]]:
         return ["This version of the server can't check handheld recordings."], []
     report = b.verify()
     errors = [str(e) for e in b.validate_for_handheld(report)]
-    warnings = (
-        [str(w) for w in b.handheld_warnings(report)]
-        if hasattr(b, "handheld_warnings")
-        else []
-    )
+    warnings = [str(w) for w in b.handheld_warnings(report)] if hasattr(b, "handheld_warnings") else []
     return errors, warnings
 
 
@@ -113,13 +100,9 @@ def prepare(store, job_id: str) -> bool:
             raise hb.BundleError(f"Expected one recording, got {len(zips)} zip files.")
         if zips:
             root = hb.extract_zip(zips[0], bundle_dir)
-            zips[0].unlink(
-                missing_ok=True
-            )  # the unpacked recording is the data from now on
+            zips[0].unlink(missing_ok=True)  # the unpacked recording is the data from now on
         elif not bundle_dir.exists():
-            raise hb.BundleError(
-                "No recording was uploaded (expected the recording .zip)."
-            )
+            raise hb.BundleError("No recording was uploaded (expected the recording .zip).")
         else:
             root = hb.find_root(bundle_dir)
         errors, warnings = _check(hb.Bundle.load(root))
@@ -136,20 +119,12 @@ def prepare(store, job_id: str) -> bool:
         AttributeError,
     ) as e:
         errors, warnings = [str(e) or type(e).__name__], []
-    except (
-        Exception
-    ) as e:  # a bug in the check must not leave the job stuck in "uploading"
+    except Exception as e:  # a bug in the check must not leave the job stuck in "uploading"
         traceback.print_exc()
         errors, warnings = [f"The check itself failed ({type(e).__name__}: {e})."], []
-    info = {
-        "root": root.relative_to(d).as_posix() if root else None,
-        "errors": errors,
-        "warnings": warnings,
-    }
+    info = {"root": root.relative_to(d).as_posix() if root else None, "errors": errors, "warnings": warnings}
     if errors:
-        text = " ".join(
-            e if e.endswith((".", "!", "?")) else e + "." for e in errors[:5]
-        )
+        text = " ".join(e if e.endswith((".", "!", "?")) else e + "." for e in errors[:5])
         if len(errors) > 5:
             text += f" (and {len(errors) - 5} more)"
         store.update(

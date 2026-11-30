@@ -24,7 +24,7 @@ and resolution controls remain under Advanced. No additional approval of those d
   one full-turn synthetic fixture and correlate with stereo-supported vertex density on the real build16
   object, but fail monotonicity on the high-resolution comparison scene. The live display says **view
   diversity**, remains off by default and never calls green reconstructed or complete. See the validation
-  reports under `server/scripts/coverage/evidence/` when present; oracle poses/masks are labelled separately.
+  reports under `server/scripts/coverage/evidence/` (archived) when present; oracle poses/masks are labelled separately.
 - Earlier in-hand oracle replays had both missing-mask pairing and coordinate-grid errors. Prepared masks
   live on the rectified common grid; their pixels cannot directly index raw distorted depth. Those runs are
   not clean feasibility tests. A new calibrated common-grid test tracked all 850 eligible oracle frames,
@@ -40,7 +40,7 @@ and resolution controls remain under Advanced. No additional approval of those d
   These trajectory results do not establish 1 cm surface association. Independent revisit and lower-cadence
   checks are required; baseline currently loses long-term tracking at 5 Hz. Host tracking timings exclude
   capture-buffer copying, rectification and rendering and are not phone timings.
-  [Reproduction and surface checks](../server/scripts/coverage/evidence/swift-stationary-visual-20261118.md).
+  Reproduction and surface checks (archived).
 - Official chronological EdgeTAM replay now uses the recorded Build16 tap plus a same-frame instance box.
   Tap alone selected only the protrusion; box plus tap follows the whole object. The Core ML-style seed
   mask selection accepted 753/753 sampled inputs. On 312 scan frames with prepared reference masks,
@@ -55,7 +55,7 @@ and resolution controls remain under Advanced. No additional approval of those d
   Scoring those Swift poses in the Python conservative surface replay at 10 Hz yields green precision
   **83.3% / 92.3%**, recall **27.1% / 13.5%**, against reference view grades on the two rendered scans.
   These are surface-view tests, not reconstruction
-  completeness or phone measurements. [Native replay evidence](../server/scripts/coverage/evidence/swift-object-visual-20261118.md).
+  completeness or phone measurements. Native replay evidence (archived).
 - In-hand association uses separate oriented layers, a 13 mm tangent / 4 mm normal gate, 25° normal
   agreement and rejection of ambiguous neighboring layers. The view margin is 8° per ray and the
   incidence margin is 10°. These are fixed replay hypotheses, not calibrated confidence bounds.
@@ -64,7 +64,7 @@ and resolution controls remain under Advanced. No additional approval of those d
 - Capture observability and downstream mesh error are separate. Texture and photometric repeatability
   better predict stereo support than view count alone in the saved fixtures, while one saved mesh has
   a systematic shape error even on well-observed patches. We do not tune live advice to hide that failure.
-  [Measured patch checks](../server/scripts/coverage/evidence/patch-observability-20261118.md).
+  Measured patch checks (archived).
 - Global tone mapping still changes its global curve with the scene, according to Apple. Its effect on
   our matching is unmeasured. An Advanced test switch permits an actual on/off comparison on one build.
 - The flicker experiment did not establish a reliable lamp-frequency detector. Automatic setup records
@@ -124,7 +124,7 @@ The actual `CaptureCoverage` worker also passes **10 Linux integration scenarios
 platform/geometry boundaries: both result arrival orders, writer rejection, busy/stop behavior,
 pre-activation seed failure, loss during a worker, eviction, drops before the first mask, delayed depth,
 and RGB-only continuity. This tests scheduling and telemetry, not Core ML or AVFoundation performance.
-[Harness evidence](../server/scripts/coverage/evidence/swift-capture-worker-20261118.json).
+Harness evidence (archived).
 
 The requested Sol review and a follow-up static integration check were completed. Fixes include retaining
 historical flip-pass settings, using the locked focus distance for map scale, matching the replay's calibration

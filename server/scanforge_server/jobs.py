@@ -15,10 +15,10 @@ from .config import settings
 from .runtime import Context
 from scanforge_server.tools import Cancelled, ToolError
 from .handheld import stages as hh_stages, provenance as hp
+
 # Not stage code: the scan request is checked here, before any stage runs, and is kept out of every stage's
 # fingerprint (docs/SCAN-MODES.md, milestone 1).
 from .handheld import scan_request as hsr
-
 
 # The model stage is registered here rather than in handheld/stages.py on purpose: stages.py is
 # part of every stage's code fingerprint (provenance.py imports it), so editing its table would
@@ -88,13 +88,8 @@ def run_operation(store, job_id, ctx, record, operation, fn):
         store.update(
             job_id,
             {
-                "timings": {
-                    **current.get("timings", {}),
-                    operation: round(time.monotonic() - started, 2),
-                },
-                "warnings": list(
-                    dict.fromkeys([*current.get("warnings", []), *ctx.warnings])
-                ),
+                "timings": {**current.get("timings", {}), operation: round(time.monotonic() - started, 2)},
+                "warnings": list(dict.fromkeys([*current.get("warnings", []), *ctx.warnings])),
             },
         )
 
@@ -139,9 +134,7 @@ class JobStore:
     def save(self, job: dict) -> dict:
         with self._lock:
             existing = self.dir(job["id"]) / "job.json"
-            if existing.exists() and not hh_stages.is_active(
-                json.loads(existing.read_text())
-            ):
+            if existing.exists() and not hh_stages.is_active(json.loads(existing.read_text())):
                 raise ValueError("Legacy scan is read-only in v2")
             job["updated"] = time.time()
             path = self.dir(job["id"]) / "job.json"
@@ -155,10 +148,7 @@ class JobStore:
                     os.replace(tmp, path)
                     break
                 except PermissionError as exc:
-                    if (
-                        getattr(exc, "winerror", None) not in (5, 32, 33)
-                        or attempt == 5
-                    ):
+                    if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 5:
                         raise
                     time.sleep(0.02 * 2**attempt)
             return job
@@ -250,11 +240,8 @@ class JobStore:
         def choose(job):
             if not hh_stages.is_active(job):
                 raise ValueError("Legacy scan is read-only in v2")
-            hsr.check_model_request(job, segment)       # before anything is changed or forgotten
-            job["reconstruction"] = {
-                "enabled": True,
-                "segment": segment or job_settings(job)["segment"],
-            }
+            hsr.check_model_request(job, segment)  # before anything is changed or forgotten
+            job["reconstruction"] = {"enabled": True, "segment": segment or job_settings(job)["segment"]}
 
         with self._lock:
             self.mutate(job_id, choose)
@@ -290,9 +277,7 @@ class Worker:
         self._queued = set()
         self._lock = threading.Lock()
         if start:  # the CLI's single-stage runs drive _process themselves
-            threading.Thread(
-                target=self._loop, daemon=True, name="scanforge-worker"
-            ).start()
+            threading.Thread(target=self._loop, daemon=True, name="scanforge-worker").start()
 
     def enqueue(self, job_id):
         with self.store.transaction():
@@ -300,9 +285,7 @@ class Worker:
             if not hh_stages.is_active(job):
                 return False
             with self._lock:
-                if job_id in self._queued or (
-                    job_id == self.current and job["status"] in ("running", "queued")
-                ):
+                if job_id in self._queued or (job_id == self.current and job["status"] in ("running", "queued")):
                     return False
                 self._queued.add(job_id)
             self.store.update(job_id, {"status": "queued", "error": None})
@@ -340,19 +323,32 @@ class Worker:
                 with self._lock:
                     self.current = None
 
+    def _progress_writer(self, job_id, base, weight, interval=0.25):
+        """Progress of one operation into job.json: a new text or the end is written at once, a mere
+        fraction at most every ``interval`` seconds (a stage reports every frame; each write rewrites
+        the job file)."""
+        last = {"text": None, "time": 0.0}
+
+        def write(fraction, text):
+            now = time.monotonic()
+            if text == last["text"] and fraction < 1 and now - last["time"] < interval:
+                return
+            last.update(text=text, time=now)
+            self.store.update(job_id, {"progress": round(base + weight * fraction, 4), "stage_text": text})
+
+        return write
+
     def _process(self, job_id, only=None):
         """Run the job's stages in order, skipping those whose provenance is still valid.
         `only` restricts the run to one operation (CLI `reconstruct`)."""
         job = self.store.get(job_id)
         if not hh_stages.is_active(job) or job["status"] == "cancelled":
             return
-        from .handheld import (
-            observations,
-        )  # provenance: not stage code (CPU orchestration)
+        from .handheld import observations  # provenance: not stage code (CPU orchestration)
         from .handheld.recon import stage as recon  # provenance: not stage code
 
         root = self.store.dir(job_id)
-        refusal = hsr.gate(job, root)   # a stated request this server cannot run: refuse before touching anything
+        refusal = hsr.gate(job, root)  # a stated request this server cannot run: refuse before touching anything
         if refusal is not None:
             hsr.refuse(self.store, job_id, refusal)
             return
@@ -370,22 +366,15 @@ class Worker:
                     root,
                     self.store.get(job_id),
                     cancel,
-                    lambda fraction, text, b=base, w=weight: self.store.update(
-                        job_id,
-                        {"progress": round(b + w * fraction, 4), "stage_text": text},
-                    ),
+                    self._progress_writer(job_id, base, weight),
                     lambda changes: self.store.update(job_id, changes),
                 )
                 record = hp.StageProvenance(ctx, operation, fn)
                 if record.marker.exists() and record.valid():
                     if operation == "observations":
-                        self.store.update(
-                            job_id, {"result": observations.result_from_current(root)}
-                        )
+                        self.store.update(job_id, {"result": observations.result_from_current(root)})
                     elif operation == "reconstruction":
-                        self.store.update(
-                            job_id, {"model": recon.model_from_current(root)}
-                        )
+                        self.store.update(job_id, {"model": recon.model_from_current(root)})
                     continue
                 if operation in ("ingest", "segmentation"):
                     self.store.reset_from(job_id, operation)
@@ -403,13 +392,7 @@ class Worker:
                     if self.store.get(job_id).get("model") is not None:
                         cleared["model"] = None
                 self.store.update(
-                    job_id,
-                    {
-                        "status": "running",
-                        "stage": public_stage,
-                        "operation": operation,
-                        **cleared,
-                    },
+                    job_id, {"status": "running", "stage": public_stage, "operation": operation, **cleared}
                 )
                 run_operation(self.store, job_id, ctx, record, operation, fn)
             self.store.update(
@@ -429,18 +412,12 @@ class Worker:
             if keep:
                 observations.clear_selection(root)
             recon.clear_model(root)
-            self.store.update(
-                job_id,
-                {"status": "cancelled", "stage_text": "Cancelled", "model": None, **keep},
-            )
+            self.store.update(job_id, {"status": "cancelled", "stage_text": "Cancelled", "model": None, **keep})
         except Exception as exc:
             keep = {} if running == "reconstruction" else {"result": None}
             if keep:
                 observations.clear_selection(root)
             recon.clear_model(root)
-            self.store.update(
-                job_id,
-                {"status": "failed", "error": str(exc), "model": None, **keep},
-            )
+            self.store.update(job_id, {"status": "failed", "error": str(exc), "model": None, **keep})
         finally:
             self.cancel_events.pop(job_id, None)

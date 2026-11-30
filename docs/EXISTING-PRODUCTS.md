@@ -4,7 +4,7 @@ Research of 2026-11-17. It looks at phone apps, Apple Object Capture, desktop ph
 handheld structured-light scanners and open research methods. For each it asks what we can
 adopt for five scenarios: (S1) a stationary object, (S2) part of a larger object, (S3) a very
 small object, (S4) a metrology-like surface, (S5) an object turned in the hand or moving.
-It builds on [HANDHELD-RESEARCH.md](HANDHELD-RESEARCH.md) and does not repeat it. Our own
+It builds on HANDHELD-RESEARCH.md (archived) and does not repeat it. Our own
 state is in [RECONSTRUCTION.md](RECONSTRUCTION.md), [V2-PIPELINE.md](V2-PIPELINE.md),
 [CAPTURE-INPUT-QUALITY.md](CAPTURE-INPUT-QUALITY.md) and
 [PRINT-BENCHMARK.md](PRINT-BENCHMARK.md).

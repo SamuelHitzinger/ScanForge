@@ -39,5 +39,7 @@ estimator, orientation stage, static-photo route, reference-capture route or Sen
 upload route in v2. Shared capture-diagnostic
 readers and the old saved-result inspector remain.
 
-`server/scripts/*/evidence/` contains historical setup evidence, not executable v2
-engines. Old engine guides and benchmark/reconstruction reports are v1 history.
+`scripts/recon/` holds the reconstruction regression suite (`run_suite.py`, `suite.json`) and
+evaluation tools; `scripts/coverage/` replays phone capture telemetry; `benchmarks/` builds the
+synthetic and printed fixtures. Retired v1 engines and evidence are archived (see
+[docs/README.md](../docs/README.md#archive)).

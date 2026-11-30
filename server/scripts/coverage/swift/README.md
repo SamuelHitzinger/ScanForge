@@ -35,7 +35,7 @@ The comparison matches trusted PC frames by ID and reports an alignment at fixed
 matched time span and endpoint displacement error expose partial tracks and accumulated drift.
 
 For the in-hand frontend and its offline scoring commands, see the
-[Swift in-hand replay](../evidence/swift-object-visual-20261118.md).
+Swift in-hand replay (archived).
 
 ## Capture worker integration
 
@@ -51,4 +51,4 @@ calibration with no depth measurement.
 python3 server/scripts/coverage/swift/run_capture_coverage.py --output /tmp/coverage-worker.json
 ```
 
-[Capture worker evidence](../evidence/swift-capture-worker-20261118.json)
+Capture worker evidence (archived)

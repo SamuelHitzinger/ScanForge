@@ -173,7 +173,7 @@ still hide missing slots; that limitation and model provenance are recorded.
 Nil synchronized entries, explicit source flags, encoder rejection and manifest
 source/writer counters stay separate; absent metadata remains unknown, not zero.
 All-recording, phase and post-verified-lock scan summaries are separate, using
-own sample timestamps in `[t0,t1)` windows. The two real scan depth rates are
+own sample timestamps in `t0,t1)` windows. The two real scan depth rates are
 28.861/28.676 fps with 64/79 inferred one-slot holes, despite ~30 fps median
 interval rates. Missing timestamp pairs remain 65/80; row offsets are not a
 physical lag. Benchmark version is now `capture-input-benchmark-v2-cadence`;
@@ -227,7 +227,7 @@ physical extrinsics, timing/age, bounded history/reset and unavailable support.
 Python tests cover cadence jitter, variable durations, discontinuities, boundaries,
 flags and CPU diagnostic PnP direction/withheld-match behavior. Phone runtime
 latency and real guidance still require device validation; hosted tests cannot
-establish those. See [the calibrated local pose audit](CAPTURE-POSE-SUPPORT.md)
+establish those. See [the calibrated local pose audit (archived)
 for existing-recording evidence and the explicitly unrun GPU refinement experiment.
 
 ## Capture behavior
@@ -481,7 +481,7 @@ connected, and no production ingest, GPU run, push, PR or external build was per
 - Tests/build wiring: `Package.swift`, `Tests/CapturePolicyTests`,
   `Tests/RecordingWriterTests`, `project.yml`, `.github/workflows/build.yml`, `.gitignore`.
 - Server: `server/scanforge_server/handheld/capture_calibration.py`,
-  `capture_benchmark.py`, `adapter.py`, `bundle.py`, `ingest.py`, `e0.py`, plus
+  `capture_benchmark.py`, `adapter.py`, `bundle.py`, `ingest.py`, plus
   `server/scanforge_server/cli.py` and the two new capture test modules.
 - Documentation: this file. The pre-existing reconstruction changes are excluded.
 

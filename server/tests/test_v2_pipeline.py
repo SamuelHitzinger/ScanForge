@@ -6,12 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import cv2, numpy as np, pytest
 from scanforge_server.jobs import JobStore, Worker, stages_for
-from scanforge_server.handheld import (
-    adapter,
-    stages,
-    observations as obs,
-    provenance as p,
-)
+from scanforge_server.handheld import adapter, stages, observations as obs, provenance as p
 from scanforge_server.handheld.source_catalog import file_record
 from scanforge_server.runtime import Context
 
@@ -21,14 +16,7 @@ def prepared(tmp_path):
     store = JobStore(tmp_path / "jobs")
     job = store.create("scan", "handheld")
     root = store.dir(job["id"])
-    for sub in [
-        "hh/depth",
-        "hh/track",
-        "images",
-        "hh/masks/0123456789abcdef/labels_track",
-        "stages",
-        "bundle",
-    ]:
+    for sub in ["hh/depth", "hh/track", "images", "hh/masks/0123456789abcdef/labels_track", "stages", "bundle"]:
         (root / sub).mkdir(parents=True, exist_ok=True)
     camera = {
         "width": 4,
@@ -48,9 +36,7 @@ def prepared(tmp_path):
         },
         {"id": 1, "t": 2.0, "use": {"track": False, "pose": False}},
     ]
-    p.atomic_json(
-        root / "hh/frames.json", {"image_revision": "image1", "frames": derived}
-    )
+    p.atomic_json(root / "hh/frames.json", {"image_revision": "image1", "frames": derived})
     p.atomic_json(root / "hh/camera.json", camera)
     p.atomic_json(root / "hh/spaces.json", {"image_revision": "image1"})
     p.atomic_json(
@@ -68,22 +54,10 @@ def prepared(tmp_path):
     cv2.imwrite(str(mask / "labels_track/f_000000.png"), label)
     p.atomic_json(
         mask / "report.json",
-        {
-            "status": "ok",
-            "frames": [
-                {
-                    "id": 0,
-                    "identity_status": "tracking",
-                    "tracklet_id": 0,
-                    "excluded": False,
-                }
-            ],
-        },
+        {"status": "ok", "frames": [{"id": 0, "identity_status": "tracking", "tracklet_id": 0, "excluded": False}]},
     )
     p.atomic_json(root / "hh/masks/current.json", {"revision": mask.name})
-    cv2.imwrite(
-        str(root / "hh/track/f_000000.jpg"), np.full((4, 4, 3), [10, 20, 30], np.uint8)
-    )
+    cv2.imwrite(str(root / "hh/track/f_000000.jpg"), np.full((4, 4, 3), [10, 20, 30], np.uint8))
     np.savez_compressed(
         root / "hh/depth/f_000000.npz",
         depth=np.ones((2, 2), np.float32),
@@ -114,12 +88,7 @@ def prepared(tmp_path):
         {
             "id": 0,
             "capture_metadata": raw0,
-            "source_rgb": {
-                "stream_path": video_ref["path"],
-                "segment": 0,
-                "segment_frame": 0,
-                "pts_s": 1.0,
-            },
+            "source_rgb": {"stream_path": video_ref["path"], "segment": 0, "segment_frame": 0, "pts_s": 1.0},
             "source_depth_callback": {"timestamp_s": 0.8},
         },
         {
@@ -130,12 +99,7 @@ def prepared(tmp_path):
         },
         {
             "id": 2,
-            "capture_metadata": {
-                "id": 2,
-                "t_depth": 0.97,
-                "chunk": 0,
-                "chunk_frame": 0,
-            },
+            "capture_metadata": {"id": 2, "t_depth": 0.97, "chunk": 0, "chunk_frame": 0},
             "source_rgb": None,
             "source_depth_callback": {"chunk": 0, "chunk_frame": 0},
         },
@@ -161,13 +125,7 @@ def prepared(tmp_path):
             "frames": source,
         },
     )
-    ctx = Context(
-        root,
-        job,
-        threading.Event(),
-        lambda *a: None,
-        lambda changes: store.update(job["id"], changes),
-    )
+    ctx = Context(root, job, threading.Event(), lambda *a: None, lambda changes: store.update(job["id"], changes))
     return store, root, ctx
 
 
@@ -179,9 +137,7 @@ def publish(prepared):
     ctx.provenance.publish()
     store.update(ctx.job["id"], {"status": "done"})
     pointer = json.loads((root / "prepared/current.json").read_text())
-    return json.loads(
-        (root / "prepared" / pointer["revision"] / "manifest.json").read_text()
-    )
+    return json.loads((root / "prepared" / pointer["revision"] / "manifest.json").read_text())
 
 
 def test_public_stages_and_previous_contract_is_read_only(tmp_path):
@@ -193,9 +149,7 @@ def test_public_stages_and_previous_contract_is_read_only(tmp_path):
     assert [s[0] for s in stages_for(job)] == ["ingest", "segmentation", "reconstruction"]
     stored = {k: v for k, v in job.items() if k != "reconstruction"}
     assert [s[0] for s in stages_for(stored)] == ["ingest", "segmentation"]
-    assert not stages.is_active(
-        {"input_type": "handheld", "hh_route": "v2", "pipeline_version": 2}
-    )
+    assert not stages.is_active({"input_type": "handheld", "hh_route": "v2", "pipeline_version": 2})
 
 
 def test_automatic_output_preserves_raw_callbacks_color_depth_and_metadata(prepared):
@@ -208,10 +162,7 @@ def test_automatic_output_preserves_raw_callbacks_color_depth_and_metadata(prepa
     assert row["capture_metadata"]["color"]["primaries"] == "P3"
     assert row["object_pose"] is None and row["scene_object_identities"] is None
     assert row["time"]["depth_minus_rgb_ms"] == pytest.approx(-30)
-    assert (
-        row["time"]["callback_depth_s"] == 0.8
-        and row["time"]["associated_depth_s"] == 0.97
-    )
+    assert row["time"]["callback_depth_s"] == 0.8 and row["time"]["associated_depth_s"] == 0.97
     assert row["capture_feedback"]["role"] == "capture_feedback_only"
     focus = next(s for s in row["segments"] if s["role"] == "focus")
     assert focus["tracklet_id"] == 0 and focus["selection_id"] == "focus:0"
@@ -227,17 +178,12 @@ def test_automatic_output_preserves_raw_callbacks_color_depth_and_metadata(prepa
     assert manifest["frames"][2]["availability"]["depth"] == "processed_for_other_rgb"
     assert manifest["frames"][2]["depth_consumed_by_rgb_frame_ids"] == [0]
     assert manifest["frames"][1]["availability"]["rgb"] == "decoded_not_selected"
-    assert manifest["ingest_warnings"] == [
-        "Physical lens registration remains unvalidated"
-    ]
+    assert manifest["ingest_warnings"] == ["Physical lens registration remains unvalidated"]
     assert manifest["frames"][3]["capture_metadata"]["thermal"] == "nominal"
     assert manifest["frames"][1]["availability"]["segmentation"] == "not_segmented"
     assert manifest["segmentation_scope"]["other_object_discovery"] == "not_estimated"
     assert manifest["label_values"]["other_or_background"] == 0
-    assert any(
-        s["role"] == "occluder" and s["object_class"] == "unresolved"
-        for s in row["segments"]
-    )
+    assert any(s["role"] == "occluder" and s["object_class"] == "unresolved" for s in row["segments"])
     assert p.StageProvenance(ctx, "observations", obs.st_observations).valid()
 
 
@@ -246,14 +192,9 @@ def test_flagged_segmentation_is_published_without_approval(prepared):
     directory = p.mask_directory(root)
     p.atomic_json(
         directory / "report.json",
-        {
-            "status": "needs_review",
-            "frames": [{"id": 0, "identity_status": "uncertain", "tracklet_id": 0}],
-        },
+        {"status": "needs_review", "frames": [{"id": 0, "identity_status": "uncertain", "tracklet_id": 0}]},
     )
-    cv2.imwrite(
-        str(directory / "labels_track/f_000000.png"), np.full((4, 4), 3, np.uint8)
-    )
+    cv2.imwrite(str(directory / "labels_track/f_000000.png"), np.full((4, 4), 3, np.uint8))
     manifest = publish(prepared)
     assert manifest["segmentation_flags"]["report_status"] == "needs_review"
     assert manifest["frames"][0]["object_confident_machine"] is False
@@ -308,10 +249,7 @@ def test_worker_two_stages_and_cpu_rebuild_do_not_rerun_gpu(prepared, monkeypatc
     def updated(context):
         return original(context)
 
-    updated.__provenance__ = {
-        **original.__provenance__,
-        "code_version": "new_cpu_publisher",
-    }
+    updated.__provenance__ = {**original.__provenance__, "code_version": "new_cpu_publisher"}
     monkeypatch.setattr(runtime_obs, "st_observations", updated)
     worker._process(ctx.job["id"])
     second = json.loads((root / "prepared/current.json").read_text())["revision"]
@@ -325,14 +263,10 @@ def test_optional_corrections_invalidate_only_selection_not_old_dataset(prepared
     original = (root / "prepared" / manifest["revision"] / "manifest.json").read_bytes()
     stages.invalidate(store, ctx.job["id"], "corrections")
     assert not (root / "prepared/current.json").exists()
-    assert (
-        root / "prepared" / manifest["revision"] / "manifest.json"
-    ).read_bytes() == original
+    assert (root / "prepared" / manifest["revision"] / "manifest.json").read_bytes() == original
 
 
-def test_dataset_api_prefixes_integrity_and_no_review_endpoint(
-    prepared, api, monkeypatch
-):
+def test_dataset_api_prefixes_integrity_and_no_review_endpoint(prepared, api, monkeypatch):
     store, root, ctx = prepared
     client, module = api
     monkeypatch.setattr(module, "store", store)
@@ -340,11 +274,7 @@ def test_dataset_api_prefixes_integrity_and_no_review_endpoint(
     url = "/api/jobs/" + ctx.job["id"]
     assert client.post(url + "/review", json={"action": "confirm"}).status_code == 404
     assert client.get(url + "/dataset").status_code == 200
-    report = next(
-        r
-        for r in manifest["segmentation_artifacts"]
-        if r["path"].endswith("/report.json")
-    )
+    report = next(r for r in manifest["segmentation_artifacts"] if r["path"].endswith("/report.json"))
     assert client.get(url + "/dataset/files/" + report["path"]).status_code == 200
     motion = manifest["motion"]
     response = client.get(url + "/dataset/files/" + motion["path"])
@@ -354,26 +284,15 @@ def test_dataset_api_prefixes_integrity_and_no_review_endpoint(
     assert len(client.get(url + "/datasets").json()) == 1
     assert client.get(url + "/datasets/" + manifest["revision"]).status_code == 200
     ingest_ref = manifest["ingest_diagnostics"]
-    assert (
-        client.get(url + "/dataset/files/" + ingest_ref["path"]).json()["warnings"]
-        == manifest["ingest_warnings"]
-    )
+    assert client.get(url + "/dataset/files/" + ingest_ref["path"]).json()["warnings"] == manifest["ingest_warnings"]
     (root / "prepared/current.json").unlink()
     assert (
-        client.get(
-            url + "/datasets/" + manifest["revision"] + "/files/" + motion["path"]
-        ).content
-        == response.content
+        client.get(url + "/datasets/" + manifest["revision"] + "/files/" + motion["path"]).content == response.content
     )
     p.atomic_json(root / "prepared/current.json", {"revision": manifest["revision"]})
     artifact = root / manifest["frames"][0]["points"]["path"]
     artifact.write_bytes(b"changed")
-    assert (
-        client.get(
-            url + "/dataset/files/" + artifact.relative_to(root).as_posix()
-        ).status_code
-        == 409
-    )
+    assert client.get(url + "/dataset/files/" + artifact.relative_to(root).as_posix()).status_code == 409
 
 
 def test_old_approved_dataset_remains_read_only_and_readable(api):
@@ -416,20 +335,10 @@ def test_legacy_store_and_worker_do_not_change_any_bytes(tmp_path, monkeypatch):
     store = JobStore(tmp_path)
     root = tmp_path / "old"
     (root / "stages").mkdir(parents=True)
-    job = {
-        "id": "old",
-        "input_type": "handheld",
-        "hh_route": "bundlesdf",
-        "status": "queued",
-        "created": 1,
-    }
+    job = {"id": "old", "input_type": "handheld", "hh_route": "bundlesdf", "status": "queued", "created": 1}
     p.atomic_json(root / "job.json", job)
     (root / "stages/bundlesdf.done").write_bytes(b"original")
-    before = {
-        f.relative_to(root).as_posix(): f.read_bytes()
-        for f in root.rglob("*")
-        if f.is_file()
-    }
+    before = {f.relative_to(root).as_posix(): f.read_bytes() for f in root.rglob("*") if f.is_file()}
     monkeypatch.setattr(Worker, "_loop", lambda self: None)
     worker = Worker(store)
     assert worker.enqueue("old") is False
@@ -443,18 +352,11 @@ def test_legacy_store_and_worker_do_not_change_any_bytes(tmp_path, monkeypatch):
     ]:
         with pytest.raises(ValueError):
             action()
-    assert before == {
-        f.relative_to(root).as_posix(): f.read_bytes()
-        for f in root.rglob("*")
-        if f.is_file()
-    }
+    assert before == {f.relative_to(root).as_posix(): f.read_bytes() for f in root.rglob("*") if f.is_file()}
 
 
 def test_points_use_own_k_pixel_centres_and_preserve_labels():
-    depth = {
-        "depth": np.array([[1, 2], [0, np.nan]], np.float32),
-        "K": np.array([[2, 0, 0.5], [0, 2, 0.5], [0, 0, 1]]),
-    }
+    depth = {"depth": np.array([[1, 2], [0, np.nan]], np.float32), "K": np.array([[2, 0, 0.5], [0, 2, 0.5], [0, 0, 1]])}
     xyz, xy, labels = obs.camera_points(depth, np.array([[1, 2], [0, 3]], np.uint8))
     np.testing.assert_allclose(xyz, [[-0.25, -0.25, 1], [0.5, -0.5, 2]])
     np.testing.assert_array_equal(xy, [[0, 0], [1, 0]])
@@ -481,14 +383,23 @@ def test_working_frames_come_from_the_scan_phase_and_prefer_the_steadiest():
     """Pre-roll (aiming, focus lock, countdown) is tracked but gets none of the reconstruction budget,
     except the tapped frame; inside the scan each time bin gives its frame with the least motion."""
     cfg = SimpleNamespace(hh_track_hard_cap=200, hh_max_pose_frames=20)
-    fs = [{"id": i, "t": i / 30, "depth": None, "phase": None if i < 40 else "settle" if i < 60 else "scan",
-           "flow_px": 0.5 if i % 6 == 3 else 4.0, "sharpness": 10.0} for i in range(180)]
+    fs = [
+        {
+            "id": i,
+            "t": i / 30,
+            "depth": None,
+            "phase": None if i < 40 else "settle" if i < 60 else "scan",
+            "flow_px": 0.5 if i % 6 == 3 else 4.0,
+            "sharpness": 10.0,
+        }
+        for i in range(180)
+    ]
     rows, budget = adapter.select_route_frames(fs, 45, cfg)
     working = [r["id"] for r in rows if r["use"]["pose"]]
     assert budget["track"] == 180 and budget["pose"] == len(working) == 20
-    assert working[0] == 45 and all(i >= 60 for i in working[1:])          # the tap, then the scan only
-    assert all(i % 6 == 3 for i in working[1:])                            # the steady frame of each bin of six
-    assert max(b - a for a, b in zip(working[1:], working[2:])) <= 12       # still spread over the whole scan
+    assert working[0] == 45 and all(i >= 60 for i in working[1:])  # the tap, then the scan only
+    assert all(i % 6 == 3 for i in working[1:])  # the steady frame of each bin of six
+    assert max(b - a for a, b in zip(working[1:], working[2:])) <= 12  # still spread over the whole scan
     # The object's own motion decides where the phone's tracking box gives it: the frame in which the
     # object is steady wins over the frame in which only the background is.
     moving = [dict(f, flow_object_px=0.2 if f["id"] % 6 == 1 else 6.0) for f in fs]
@@ -527,19 +438,18 @@ def test_api_accepts_only_handheld_and_removed_endpoints_are_gone(api):
     assert job["pipeline_version"] == 3
     for kind in ["photos", "native", "lab", "video"]:
         assert client.post("/api/jobs", json={"input_type": kind}).status_code == 400
-    assert [
-        s["name"] for s in client.get("/api/jobs/" + job["id"]).json()["stages"]
-    ] == ["ingest", "segmentation", "reconstruction"]
+    assert [s["name"] for s in client.get("/api/jobs/" + job["id"]).json()["stages"]] == [
+        "ingest",
+        "segmentation",
+        "reconstruction",
+    ]
     for action in ["orient", "component", "scale"]:
-        assert (
-            client.post(f"/api/jobs/{job['id']}/{action}", json={}).status_code == 404
-        )
+        assert client.post(f"/api/jobs/{job['id']}/{action}", json={}).status_code == 404
     assert client.post("/api/reference/captures", json={}).status_code == 404
 
 
 @pytest.mark.parametrize(
-    "endpoint",
-    ["start", "retry", "cancel", "review", "files", "orient", "scale", "component", "reconstruct"],
+    "endpoint", ["start", "retry", "cancel", "review", "files", "orient", "scale", "component", "reconstruct"]
 )
 def test_legacy_api_mutations_are_rejected_and_reads_work(api, endpoint):
     client, a = api
@@ -566,14 +476,8 @@ def test_ingest_and_segmentation_code_do_not_import_retired_estimators():
     from scanforge_server.handheld.masks import st_masks
 
     for fn in (st_ingest, st_masks):
-        names = {
-            f.relative_to(p.PACKAGE_DIR).as_posix()
-            for f in p.code_closure(p.code_roots(fn)[0])
-        }
-        assert not any(
-            "bundlesdf" in n or n.endswith("/orient.py") or n.endswith("/export.py")
-            for n in names
-        )
+        names = {f.relative_to(p.PACKAGE_DIR).as_posix() for f in p.code_closure(p.code_roots(fn)[0])}
+        assert not any("bundlesdf" in n or n.endswith("/orient.py") or n.endswith("/export.py") for n in names)
         assert "handheld/observations.py" not in names
 
 
@@ -583,39 +487,18 @@ def test_handheld_upload_is_resumable_checked_and_direct_job_link_works(api):
     data = b"handheld-recording-placeholder"
     fingerprint = hashlib.sha256(data + data + f"|{len(data)}".encode()).hexdigest()
     url = "/api/jobs/" + job["id"]
-    registration = {
-        "name": "recording.zip",
-        "size": len(data),
-        "fingerprint": fingerprint,
-    }
+    registration = {"name": "recording.zip", "size": len(data), "fingerprint": fingerprint}
     file = client.post(url + "/files", json=registration).json()
     path = url + "/files/" + file["file_id"]
-    headers = {
-        "Content-Type": "application/octet-stream",
-        "X-Chunk-SHA256": hashlib.sha256(data).hexdigest(),
-    }
+    headers = {"Content-Type": "application/octet-stream", "X-Chunk-SHA256": hashlib.sha256(data).hexdigest()}
     assert (
-        client.put(
-            path + "?offset=0",
-            content=data,
-            headers={**headers, "X-Chunk-SHA256": "0" * 64},
-        ).status_code
-        == 400
+        client.put(path + "?offset=0", content=data, headers={**headers, "X-Chunk-SHA256": "0" * 64}).status_code == 400
     )
-    assert client.put(path + "?offset=0", content=data, headers=headers).json()[
-        "received"
-    ] == len(data)
-    assert client.post(url + "/files", json=registration).json()["received"] == len(
-        data
-    )
-    assert client.put(path + "?offset=0", content=data, headers=headers).json()[
-        "received"
-    ] == len(data)
+    assert client.put(path + "?offset=0", content=data, headers=headers).json()["received"] == len(data)
+    assert client.post(url + "/files", json=registration).json()["received"] == len(data)
+    assert client.put(path + "?offset=0", content=data, headers=headers).json()["received"] == len(data)
     assert client.post(path + "/complete").status_code == 200
-    assert (
-        module.store.get(job["id"])["files"][file["file_id"]]["sha256"]
-        == hashlib.sha256(data).hexdigest()
-    )
+    assert module.store.get(job["id"])["files"][file["file_id"]]["sha256"] == hashlib.sha256(data).hexdigest()
     assert client.get("/job/" + job["id"]).status_code == 200
 
 
@@ -635,12 +518,9 @@ def test_full_depth_grid_colors_and_confidence_exceed_remap_row_limit():
     assert len(result["points_camera_m"]) == 76800
     np.testing.assert_array_equal(result["labels"], labels.ravel())
     np.testing.assert_array_equal(result["confidence"], (xx % 3).ravel())
+    np.testing.assert_array_equal(result["source_depth_xy"], np.stack([xx, yy], axis=-1).reshape(-1, 2))
     np.testing.assert_array_equal(
-        result["source_depth_xy"], np.stack([xx, yy], axis=-1).reshape(-1, 2)
-    )
-    np.testing.assert_array_equal(
-        result["rgb_preview_u8"][result["rgb_valid"]],
-        np.tile([30, 20, 10], (result["rgb_valid"].sum(), 1)),
+        result["rgb_preview_u8"][result["rgb_valid"]], np.tile([30, 20, 10], (result["rgb_valid"].sum(), 1))
     )
     assert result["rgb_valid"].mean() > 0.98
 

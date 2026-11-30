@@ -26,9 +26,7 @@ MODEL_REVISIONS = {
     "IDEA-Research/grounding-dino-base": "12bdfa3120f3e7ec7b434d90674b3396eccf88eb",
     "facebook/dinov2-small": "ed25f3a31f01632728cabb09d1542f84ab7b0056",
 }
-STATUSES = frozenset(
-    ("tracking", "uncertain", "lost", "reacquire_pending", "needs_review")
-)
+STATUSES = frozenset(("tracking", "uncertain", "lost", "reacquire_pending", "needs_review"))
 # "identity": segment_video.run_masks (appearance-gated sessions); "tracker": track_video.run_tracker.
 SEGMENTERS = ("identity", "tracker")
 
@@ -59,9 +57,7 @@ def corrections_for(review, previous_report=None):
     previous_report = previous_report or {}
     resolved = {
         str(k): list(v)
-        for k, v in previous_report.get("corrections", {})
-        .get("rejected_tracklets", {})
-        .items()
+        for k, v in previous_report.get("corrections", {}).get("rejected_tracklets", {}).items()
         if str(k) in rejected
     }
     for frame in previous_report.get("frames", []):
@@ -82,23 +78,15 @@ def corrections_for(review, previous_report=None):
 
 def excluded(frame_id, corrections):
     return frame_id in corrections.get("rejected_frame_ids", []) or any(
-        int(x["from_id"]) <= frame_id <= int(x["to_id"])
-        for x in corrections.get("excluded_intervals", [])
+        int(x["from_id"]) <= frame_id <= int(x["to_id"]) for x in corrections.get("excluded_intervals", [])
     )
 
 
 def apply_review_corrections(report_frame, label_map, corrections):
     row, lab = dict(report_frame), labels.check(label_map).copy()
-    rejected = str(row.get("tracklet_id")) in {
-        str(t) for t in corrections.get("rejected_candidates", [])
-    }
+    rejected = str(row.get("tracklet_id")) in {str(t) for t in corrections.get("rejected_candidates", [])}
     if rejected or excluded(row["id"], corrections):
-        row.update(
-            identity_status="lost",
-            tracklet_id=None,
-            excluded=True,
-            correction="excluded_by_review",
-        )
+        row.update(identity_status="lost", tracklet_id=None, excluded=True, correction="excluded_by_review")
     if not reconstruction_usable(row):
         lab[lab == labels.OBJECT] = labels.UNCERTAIN
     row["label_counts"] = labels.label_counts(lab)
@@ -128,14 +116,9 @@ def native_to_tracking(xy_norm, frame_id, spaces, track_size, *, job_dir=None):
         entry = frame_spaces.get(str(frame_id), {})
     spec = {**spaces, **entry}
     native_spec = spec.get("native", {})
-    native = spec.get(
-        "native_size",
-        native_spec.get("size") if isinstance(native_spec, dict) else native_spec,
-    )
+    native = spec.get("native_size", native_spec.get("size") if isinstance(native_spec, dict) else native_spec)
     if native is None:
-        raise ValueError(
-            "hh/spaces.json must declare native_size for review/seed mapping"
-        )
+        raise ValueError("hh/spaces.json must declare native_size for review/seed mapping")
     px = xy * np.asarray(native) - 0.5
     matrix = spec.get("native_to_tracking")
     if matrix is not None:
@@ -166,19 +149,12 @@ def native_to_tracking(xy_norm, frame_id, spaces, track_size, *, job_dir=None):
                 ).ravel(),
             ]
             if "valid" in maps:
-                valid = cv2.remap(
-                    maps["valid"].astype(np.uint8),
-                    x[:, None],
-                    y[:, None],
-                    cv2.INTER_NEAREST,
-                ).ravel()
+                valid = cv2.remap(maps["valid"].astype(np.uint8), x[:, None], y[:, None], cv2.INTER_NEAREST).ravel()
                 out[~valid.astype(bool)] = np.nan
     elif spec.get("identity") is True or spec.get("rectified") is True:
         out = xy * np.asarray(track_size) - 0.5
     else:
-        raise ValueError(
-            "Native-to-tracking map is unavailable; cannot safely apply a tap"
-        )
+        raise ValueError("Native-to-tracking map is unavailable; cannot safely apply a tap")
     w, h = track_size
     available = (
         np.isfinite(out).all(axis=1)
@@ -215,17 +191,7 @@ def rotate_cw(frame, camera_position="back"):
     )
 
 
-def write_review_image(
-    job_dir,
-    image,
-    label_map,
-    frame,
-    spaces,
-    kind,
-    camera_position="back",
-    *,
-    output_dir=None,
-):
+def write_review_image(job_dir, image, label_map, frame, spaces, kind, camera_position="back", *, output_dir=None):
     """Review image is in native coordinates; the UI only needs to undo rotate_cw.
 
     Pull from rectified tracking data through the forward native map. No inverse LUT
@@ -236,27 +202,16 @@ def write_review_image(
     h, w = rgb.shape[:2]
     native_spec = spaces.get("native", {})
     native = spaces.get(
-        "native_size",
-        (
-            native_spec.get("size", [w, h])
-            if isinstance(native_spec, dict)
-            else native_spec
-        ),
+        "native_size", (native_spec.get("size", [w, h]) if isinstance(native_spec, dict) else native_spec)
     )
     scale = min(1.0, 768 / max(native))
     nw, nh = max(1, round(native[0] * scale)), max(1, round(native[1] * scale))
     yy, xx = np.indices((nh, nw))
     norm = np.c_[(xx.ravel() + 0.5) / nw, (yy.ravel() + 0.5) / nh]
-    q = (
-        native_to_tracking(norm, frame["id"], spaces, (w, h), job_dir=job_dir)
-        .reshape(nh, nw, 2)
-        .astype(np.float32)
-    )
+    q = native_to_tracking(norm, frame["id"], spaces, (w, h), job_dir=job_dir).reshape(nh, nw, 2).astype(np.float32)
     q[~np.isfinite(q)] = -100
     painted = labels.overlay(rgb, label_map)
-    native_rgb = cv2.remap(
-        painted, q[..., 0], q[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT
-    )
+    native_rgb = cv2.remap(painted, q[..., 0], q[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
     directory = Path(output_dir) if output_dir is not None else job_dir / "hh/review"
     path = directory / f"f_{frame['id']:06d}.jpg"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -281,11 +236,7 @@ def regenerate_review_assets(job_dir, staging, geometry_frames):
     table = {f["id"]: f for f in read_json(root / "hh/frames.json")["frames"]}
     index = {f["id"]: f for f in read_json(staging / "review/index.json", [])}
     for frame in geometry_frames:
-        if (
-            frame.get("large_change")
-            or frame.get("flags")
-            or frame.get("changed_fraction", 0) > 0
-        ):
+        if frame.get("large_change") or frame.get("flags") or frame.get("changed_fraction", 0) > 0:
             index.setdefault(frame["id"], {"id": frame["id"], "kind": "geometry"})
     camera = read_json(root / "hh/mask_request.json", {}).get("camera_position", "back")
     for folder in ("review", "thumbs"):
@@ -300,9 +251,7 @@ def regenerate_review_assets(job_dir, staging, geometry_frames):
         lab = labels.load(path)
         with Image.open(root / "hh/track" / (name + ".jpg")) as image:
             rgb = np.array(image.convert("RGB"))
-        Image.fromarray(labels.overlay(rgb, lab, max_side=256)).save(
-            staging / "thumbs" / (name + ".jpg"), quality=82
-        )
+        Image.fromarray(labels.overlay(rgb, lab, max_side=256)).save(staging / "thumbs" / (name + ".jpg"), quality=82)
         if fid not in index:
             continue
         entry = write_review_image(
@@ -318,16 +267,12 @@ def regenerate_review_assets(job_dir, staging, geometry_frames):
         result.append({**index[fid], **entry})
     missing = set(index) - {f["id"] for f in result}
     if missing:
-        raise ValueError(
-            f"No corrected review labels for flagged frames: {sorted(missing)}"
-        )
+        raise ValueError(f"No corrected review labels for flagged frames: {sorted(missing)}")
     atomic_json(staging / "review/index.json", sorted(result, key=lambda f: f["id"]))
 
 
 def validate_report(report):
-    if report.get("status") not in ("ok", "needs_review") or not isinstance(
-        report.get("identity_config"), dict
-    ):
+    if report.get("status") not in ("ok", "needs_review") or not isinstance(report.get("identity_config"), dict):
         raise ValueError("Invalid mask report header")
     seen = set()
     for frame in report["frames"]:
@@ -338,9 +283,7 @@ def validate_report(report):
             raise ValueError("A tracking frame must have a tracklet_id")
         if not reconstruction_usable(frame) and frame["label_counts"]["object"]:
             raise ValueError("Unassigned frame contains usable OBJECT labels")
-    if report["counts"] != dict(
-        Counter(f["identity_status"] for f in report["frames"])
-    ):
+    if report["counts"] != dict(Counter(f["identity_status"] for f in report["frames"])):
         raise ValueError("Mask report counts disagree with frames")
 
 
@@ -413,10 +356,7 @@ def stage_config(ctx):
 )
 def st_masks(ctx):
     root = Path(ctx.job_dir)
-    review = read_json(
-        root / "hh/segmentation_corrections.json",
-        read_json(root / "hh/review_clicks.json", {}),
-    )
+    review = read_json(root / "hh/segmentation_corrections.json", read_json(root / "hh/review_clicks.json", {}))
     previous = mask_directory(root)
     # Rejections name the revision the UI showed; resolve its immutable report even if
     # another revision is currently selected after an interrupted rerun.
@@ -431,16 +371,9 @@ def st_masks(ctx):
             previous = p
     if previous and review.get("rejected_candidates"):
         declare(ctx, inputs=[(previous / "report.json").relative_to(root).as_posix()])
-    correction = corrections_for(
-        review, read_json(previous / "report.json", {}) if previous else {}
-    )
-    if any(
-        str(key) not in correction["rejected_tracklets"]
-        for key in correction["rejected_candidates"]
-    ):
-        raise ValueError(
-            "Rejected candidate revision is unavailable; reopen the current review"
-        )
+    correction = corrections_for(review, read_json(previous / "report.json", {}) if previous else {})
+    if any(str(key) not in correction["rejected_tracklets"] for key in correction["rejected_candidates"]):
+        raise ValueError("Rejected candidate revision is unavailable; reopen the current review")
     from .bundle import Bundle, find_root
 
     bundle = Bundle.load(find_root(root / "bundle"))
@@ -453,19 +386,27 @@ def st_masks(ctx):
         "corrections": correction,
         "prompt": ctx.job.get("prompt") or seed.get("prompt") or "",
         "model_revisions": MODEL_REVISIONS,
-        "camera_position": bundle.manifest.get("orientation", {}).get(
-            "camera_position", "back"
-        ),
+        "camera_position": bundle.manifest.get("orientation", {}).get("camera_position", "back"),
     }
     from . import multi_target, static_world
 
     taps = multi_target.selections(ctx.job)
     static = static_world.accepted(ctx.job)
-    if static is not None and (correction["seed"] or review.get("points") or review.get("rejected_candidates")
-                               or review.get("rejected_frame_ids") or review.get("excluded_intervals")):
+    if static is not None and (
+        correction["seed"]
+        or review.get("points")
+        or review.get("rejected_candidates")
+        or review.get("rejected_frame_ids")
+        or review.get("excluded_intervals")
+    ):
         raise ValueError("Review corrections of a static-world scan (surface, scene) are not supported yet")
-    if taps is not None and (correction["seed"] or review.get("points") or review.get("rejected_candidates")
-                             or review.get("rejected_frame_ids") or review.get("excluded_intervals")):
+    if taps is not None and (
+        correction["seed"]
+        or review.get("points")
+        or review.get("rejected_candidates")
+        or review.get("rejected_frame_ids")
+        or review.get("excluded_intervals")
+    ):
         raise ValueError("Review corrections of a scan with several tapped objects are not supported yet")
     (root / "hh").mkdir(exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix="mask_work_", dir=root / "hh"))
@@ -475,9 +416,7 @@ def st_masks(ctx):
             static_world.segment(ctx, root, request, static, staging)
         elif taps is None:
             atomic_json(root / "hh/mask_request.json", request)
-            ctx.python_stage(
-                "masks", "scanforge_server.handheld.segment_video", "masks", str(root)
-            )
+            ctx.python_stage("masks", "scanforge_server.handheld.segment_video", "masks", str(root))
         else:
             multi_target.segment(ctx, root, request, taps, staging)
         from . import output_region

@@ -114,7 +114,7 @@ The 3D mesh is the persistent display. The old preview dots are removed; delayed
 meshes must not be projected onto a newer moving-object image.
 Return to the first object orientation and compare measured surface locations offline.
 Use the causal replay and surface validation tools linked in
-`server/scripts/coverage/evidence/swift-object-visual-20261118.md`; the current real
+`server/scripts/coverage/evidence/swift-object-visual-20261118.md` (archived); the current real
 replay has substantial accumulated drift. A smooth phone animation does not qualify
 surface accuracy or reconstruction completeness.
 
@@ -195,7 +195,7 @@ preview image must not be assigned a recorded frame ID. Check the countdown, upr
 phase and scan phase, then stop and inspect the actual mesh/status. Retry the saved
 build-28 upload too; do not delete it to recover from an upload error.
 
-Evidence: `server/scripts/coverage/evidence/device-readiness-20261119.json`.
+Evidence: `server/scripts/coverage/evidence/device-readiness-20261119.json` (archived).
 This diagnoses the empty mesh in that test; it does not qualify on-phone performance
 with EdgeTAM and the mesher enabled. Repeat the paired recording checks above.
 

@@ -27,7 +27,7 @@ Pinning huggingface_hub to 0.28.1 resolved the timm integration. Conversion subs
 completed, and completed again through `convert.py`. The first failed log was overwritten
 by the successful retry; the error above is transcribed from the command output.
 
-Actual source-converted packages (`evidence/conversion_result.json`):
+Actual source-converted packages (`evidence/conversion_result.json`, archived in tag `archive/pre-cleanup-2026-11-30`):
 
 | Package | Bytes |
 |---|---:|
@@ -114,7 +114,7 @@ were installed. The existing Ubuntu distro was started. Main packages installed 
 coremltools (initially 8.3, upgraded to 9.0), numpy 1.26.4, hydra-core 1.3.2,
 timm 1.0.15, iopath 0.1.10, huggingface-hub 0.28.1, and their dependencies.
 Tree-sitter 0.25.2 and tree-sitter-swift 0.7.4 were added for syntax-only checking.
-The complete exact inventory is `evidence/installed.txt`; local, untracked install
+The complete exact inventory is `evidence/installed.txt` (archived); local, untracked install
 logs were written under `logs/`, not the historical `evidence/` folder.
 
 The isolated directory is approximately 1.5 GB, including source archive/extraction,
@@ -137,4 +137,4 @@ only the four `EdgeTAMVideo*.mlpackage` directories and this fetcher's
 uninstalling these assets. Preserve any other models. On-phone cache is under app
 Application Support/EdgeTAM-v1; deleting the app removes it.
 
-See `IMPLEMENTATION-REPORT.md` for integration boundaries, compile risks and device gates.
+See the archived `IMPLEMENTATION-REPORT.md` (tag `archive/pre-cleanup-2026-11-30`) for integration boundaries, compile risks and device gates.

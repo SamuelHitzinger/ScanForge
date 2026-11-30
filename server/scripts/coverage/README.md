@@ -17,7 +17,7 @@ Current entry points:
   provenance in each report before comparing results.
 - `research/object_swift_replay.py` runs the actual portable Swift object tracker,
   including RGB-only continuity. Its `--paired-only` ablation demonstrates why missing
-  depth must not discard a usable image. See [native object evidence](evidence/swift-object-visual-20261118.md).
+  depth must not discard a usable image. See native object evidence (archived).
 - `visual_replay.py` checks the portable Swift image frontend on real frames.
   `window_parity.py` checks a Swift optimization step against the NumPy implementation.
 - `replay.py` evaluates recorded coverage telemetry and synthetic coverage rules.
@@ -28,7 +28,7 @@ Current entry points:
 Run `--help` on the relevant script for arguments. Use the existing server Python
 environment for export/scoring; the portable Swift harness runs in WSL. Keep large
 binary inputs and transient replay outputs outside the repository. Small measured
-reports belong in `evidence/` or the named research evidence folder, with input and
+reports belong in `evidence/` (archived) or the named research evidence folder, with input and
 estimator provenance. Existing completed reports should be reused when their inputs
 and implementation have not changed.
 

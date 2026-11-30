@@ -54,6 +54,7 @@ from .identity import IDENTITY_CONFIG, config_with, depth_statistics
 from .masks import (MODEL_REVISIONS, apply_review_corrections, excluded, read_json, reconstruction_usable,
                     validate_report, write_review_image)
 from .provenance import atomic_json
+from ..tools import ordered_map
 from .segment_video import GDINO_ID, SAM_ID, Models, _borders, _points, seed_problem
 
 
@@ -1220,7 +1221,10 @@ def run_tracker(job_dir, request, models):
         warnings.append('No hand was found. Object boundaries use a wider uncertain band; review hand/occluder pixels.')
     review_index = []
     spread = set(np.linspace(0, len(frames) - 1, min(cfg['review_spread_count'], len(frames)), dtype=int))
-    for i, (frame, row) in enumerate(zip(frames, rows_list)):
+    def publish(item):
+        """Labels, thumbnail and review image of one tracked frame; uses no model unless masks are refined."""
+        i, (frame, row) = item
+        review = None
         fid = frame['id']
         obj, hand, contested = raw[fid]
         lab = labels.compose(obj, hand, contact_band_px=cfg['contact_band_px'], disagreement=contested)
@@ -1251,8 +1255,15 @@ def run_tracker(job_dir, request, models):
                 'reacquire' if any(e['event'] == 'reacquired' and e['id'] == fid for e in events) else
                 'uncertain' if not reconstruction_usable(row) and not confident_absence else 'spread')
         if (i in spread and not confident_absence) or kind != 'spread':
-            review_index.append(write_review_image(root, rgb, lab, frame, spaces, kind, request.get('camera_position', 'back')))
+            review = write_review_image(root, rgb, lab, frame, spaces, kind, request.get('camera_position', 'back'))
+        return row, review
+
+    # Frames are independent here; with refinement the models run, which stay on this thread.
+    published = ordered_map(publish, enumerate(zip(frames, rows_list)), workers=1 if cfg['refine_working_masks'] else None)
+    for i, (row, review) in enumerate(published):
         rows_list[i] = row
+        if review is not None:
+            review_index.append(review)
     atomic_json(root / 'hh/review/index.json', review_index)
     (stage / 'review').mkdir(exist_ok=True)
     shutil.copy2(root / 'hh/review/index.json', stage / 'review/index.json')

@@ -1,5 +1,0 @@
-{
-  "ok": false,
-  "backend": "mast3r_slam",
-  "status": "not evaluated \u2014 environment blocked: \n==========\n== CUDA ==\n==========\n\nCUDA Version 12.8.0\n\nContainer image Copyright (c) 2016-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.\n\nThis container image and its contents are governed by the NVIDIA Deep Learning Container License.\nBy pulling and using the container, you accept the terms and conditions of this license:\nhttps://developer.nvidia.com/ngc/nvidia-deep-learning-container-license\n\nA copy of this license is made available in this container at /NGC-DL-CONTAINER-LICENSE for your convenience.\n\nSCANFORGE_PROBE={\"ok\": false, \"reason\": \"RuntimeError('mast3r_slam package/checkpoint not installed in this isolated image')\"}\n"
-}

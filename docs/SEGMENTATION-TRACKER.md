@@ -198,9 +198,9 @@ waited for a tap even when nothing needed one.
 
 ## Tracker v2: presence, location prior, evidence-driven hands (2026-11-01)
 
-Plan, Sol critique and revisions: docs/PIPELINE-ROBUSTNESS-PLAN.md; log: docs/PIPELINE-ROBUSTNESS-PROGRESS.md.
+Plan, Sol critique and revisions: archived PIPELINE-ROBUSTNESS-PLAN.md and -PROGRESS.md.
 Code: `track_video.py` (`tracker-v2`), `cues.py`; tests `tests/test_hh_tracker_v2.py`; fast test tier
-`server/scripts/fast_tier/`.
+`server/scripts/fast_tier/` (archived).
 
 What changed, and the evidence that drove each change. Each change was measured on the fast tier and
 caught there when it was wrong.

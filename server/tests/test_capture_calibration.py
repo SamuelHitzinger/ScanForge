@@ -201,14 +201,6 @@ def test_old_derivation_cannot_overwrite_existing_ingest(capture_scene, tmp_path
     assert (tmp_path / 'hh/camera.json').read_bytes() == sentinel
 
 
-def test_E0_does_not_apply_one_K_to_variable_raw_calibration(capture_scene):
-    from scanforge_server.handheld.e0 import analyse
-    b = Bundle.load(capture_scene)
-    for i, row in enumerate(b.frames):
-        row['depth_cal'] = inline_cal(b, shift=i)
-    report = analyse(b, with_sharpness=False)
-    assert report['plane_input'].startswith('per_sample_calibrated_original_rays')
-    assert 'plane' in report
 
 
 def test_corner_origin_K_scales_raw_before_half_pixel_translation():

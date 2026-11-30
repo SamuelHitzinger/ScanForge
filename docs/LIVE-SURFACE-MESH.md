@@ -212,11 +212,11 @@ The cached reconstruction audit remains 3 pass / 6 pre-existing failures, unchan
 Astra planning and read-only Sol review were completed; the review's capacity-copy
 waste was fixed. Claude cross-provider review remains unavailable due to its quota.
 
-Replay entry points: `research/revisit_highres_pack.py`,
-`research/revisit_core_replay.cpp`, `swift/ObjectGraphReplay.swift`, and
-`research/object_loop_replay.py`, under `server/scripts/coverage/`. Online-at-emission
+Replay entry points: `swift/ObjectGraphReplay.swift` under `server/scripts/coverage/`;
+`research/revisit_highres_pack.py`, `research/revisit_core_replay.cpp` and
+`research/object_loop_replay.py` are archived (tag `archive/pre-cleanup-2026-11-30`). Online-at-emission
 and final rebuilt pose arrays are exported separately. Evidence is recorded in
-`server/scripts/coverage/evidence/object-drift-20261119.json`.
+`server/scripts/coverage/evidence/object-drift-20261119.json` (archived).
 
 ### Apple build verification — 2026-11-19
 

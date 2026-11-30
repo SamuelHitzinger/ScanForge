@@ -13,11 +13,7 @@ def context(root, **job):
 
 
 def stage():
-    @p.tracked(
-        inputs=["input.txt"],
-        outputs=["output.txt"],
-        config=lambda ctx: {"value": ctx.job.get("value")},
-    )
+    @p.tracked(inputs=["input.txt"], outputs=["output.txt"], config=lambda ctx: {"value": ctx.job.get("value")})
     def run(ctx):
         (ctx.job_dir / "output.txt").write_text("derived")
 
@@ -63,9 +59,7 @@ def test_missing_output_never_gets_a_completion_marker(tmp_path):
     assert not record.marker.exists()
 
 
-def test_code_fingerprint_tracks_imported_code_but_not_unrelated_files(
-    tmp_path, monkeypatch
-):
+def test_code_fingerprint_tracks_imported_code_but_not_unrelated_files(tmp_path, monkeypatch):
     pkg = tmp_path / "scanforge_server"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("")
@@ -93,12 +87,7 @@ def test_mask_publication_retains_old_revisions_and_selected_binding(tmp_path):
             p.publish_masks(
                 tmp_path,
                 staging,
-                {
-                    "inputs": {},
-                    "config": {"generation": i},
-                    "model_revisions": {},
-                    "code_version": "test",
-                },
+                {"inputs": {}, "config": {"generation": i}, "model_revisions": {}, "code_version": "test"},
             )
         )
     assert p.current_mask_revision(tmp_path) == revisions[-1]
@@ -124,13 +113,6 @@ def test_segmentation_resume_requires_its_own_selected_mask_revision(tmp_path):
     second.mkdir()
     p.atomic_json(second / "report.json", {"id": 2})
     p.publish_masks(
-        tmp_path,
-        second,
-        {
-            "inputs": {},
-            "config": {"revision": 2},
-            "model_revisions": {},
-            "code_version": "test",
-        },
+        tmp_path, second, {"inputs": {}, "config": {"revision": 2}, "model_revisions": {}, "code_version": "test"}
     )
     assert not p.StageProvenance(ctx, "segmentation", run).valid()

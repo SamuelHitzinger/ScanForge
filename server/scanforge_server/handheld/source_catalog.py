@@ -46,11 +46,7 @@ def file_record(root, path, *, role, limit=None):
 
 def probe_video(path):
     ffmpeg = Path(settings.ffmpeg)
-    command = (
-        str(ffmpeg.with_name("ffprobe" + ffmpeg.suffix))
-        if ffmpeg.parent != Path(".")
-        else "ffprobe"
-    )
+    command = str(ffmpeg.with_name("ffprobe" + ffmpeg.suffix)) if ffmpeg.parent != Path(".") else "ffprobe"
     try:
         result = subprocess.run(
             [
@@ -100,17 +96,10 @@ def build_catalog(bundle, job_root, *, probe=True):
         return record
 
     add("manifest.json", "capture_manifest")
-    add(
-        "frames.jsonl", "all_recorded_callbacks", bundle._metadata_limit("frames.jsonl")
-    )
-    motion = add(
-        "motion.jsonl", "full_rate_motion", bundle._metadata_limit("motion.jsonl")
-    )
+    add("frames.jsonl", "all_recorded_callbacks", bundle._metadata_limit("frames.jsonl"))
+    motion = add("motion.jsonl", "full_rate_motion", bundle._metadata_limit("motion.jsonl"))
     if bundle.calibration is not None:
-        add(
-            "calibration.json",
-            "first_calibration_summary; own sample calibration is in callback rows",
-        )
+        add("calibration.json", "first_calibration_summary; own sample calibration is in callback rows")
     # Capabilities are useful when present, but an undeclared file in a partial
     # checkpoint is not evidence delivered by that checkpoint.
     declared = set(manifest.get("checksums", {})) | set(manifest.get("metadata", {}))
@@ -123,14 +112,8 @@ def build_catalog(bundle, job_root, *, probe=True):
             record["segment"] = int(segment["index"])
             record["declared_frames"] = segment.get("frames")
             record["completion_state"] = segment.get("complete")
-            record["access_policy"] = (
-                "decode only frame indexes referenced by committed source rows"
-            )
-            record["encoded_metadata"] = (
-                probe_video(source / segment["file"])
-                if probe
-                else {"state": "not_probed"}
-            )
+            record["access_policy"] = "decode only frame indexes referenced by committed source rows"
+            record["encoded_metadata"] = probe_video(source / segment["file"]) if probe else {"state": "not_probed"}
             videos[int(segment["index"])] = record["path"]
     for chunk in manifest.get("depth_chunks", []):
         record = add(chunk["file"], "native_depth_chunk")
@@ -138,13 +121,7 @@ def build_catalog(bundle, job_root, *, probe=True):
             record["chunk"] = int(chunk["index"])
             record["declared_layout"] = {
                 key: chunk[key]
-                for key in (
-                    "frames",
-                    "width",
-                    "height",
-                    "bytes_per_frame",
-                    "pixel_format",
-                )
+                for key in ("frames", "width", "height", "bytes_per_frame", "pixel_format")
                 if key in chunk
             }
             depths[int(chunk["index"])] = record["path"]
@@ -155,9 +132,7 @@ def build_catalog(bundle, job_root, *, probe=True):
     # The processing reader intentionally strips unpublished halves and may
     # omit metadata-only rows in partial captures. Inventory the checkpoint
     # itself; stream references below still require manifest-declared payloads.
-    source_rows, bad_lines = _read_jsonl(
-        source / "frames.jsonl", bundle._metadata_limit("frames.jsonl")
-    )
+    source_rows, bad_lines = _read_jsonl(source / "frames.jsonl", bundle._metadata_limit("frames.jsonl"))
     valid_rows = [row for row in source_rows if _well_typed(row)]
     frames = []
     for row in valid_rows:
