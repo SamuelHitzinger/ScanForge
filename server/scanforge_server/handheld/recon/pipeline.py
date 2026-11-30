@@ -34,6 +34,7 @@ from . import color as C, export as X, hull as H, mvs as M, preview, scale as S,
 from . import attitude, stationary, support, verify, volume as V
 from . import prior as PR
 from . import components as MT
+from . import part as PART
 from .dataset import Observations, segment_value
 from .errors import NotReconstructable
 
@@ -191,6 +192,28 @@ class ReconConfig:
 
 
 STANDARD_WIDTH = 1920
+
+# Settings of the object modes other than Normal (docs/SCAN-MODES.md, milestones 5 and 6). Starting points to be
+# measured, NOT validated results: SCAN-MODES.md section 3 says today's defaults are unsuitable for Small unchanged
+# (0.25 mm minimum voxel, 3 mm stereo band, 960 px outline maps) and that memory and crop limits must not cap a Large
+# object. Normal object (and every legacy scan) keeps ReconConfig() exactly, so its stage revisions do not change.
+PROFILES = {
+    "small_object": {"grid": 400, "min_voxel": 0.0001, "max_voxel": 0.001, "stereo_truncation": 0.0012,
+                     "stereo_behind": 0.0005, "hull_width": 1920, "full_resolution": True},
+    # A bike or a chair: no generative prior (one photo does not condition it), a coarser floor and a wider stereo
+    # band (its views are farther away), outline maps as wide as the images allow.
+    "large_object": {"grid": 400, "min_voxel": 0.001, "max_voxel": 0.008, "stereo_truncation": 0.012,
+                     "stereo_behind": 0.004, "hull_width": 1920, "shape_prior": False},
+}
+
+
+def config_for(mode: str | None, segment: str = "focus") -> "ReconConfig":
+    """The reconstruction settings of a scan mode; Normal object and unknown modes get ReconConfig() unchanged."""
+    from dataclasses import replace
+
+    base = ReconConfig(segment=segment)
+    profile = PROFILES.get(mode or "normal_object")
+    return replace(base, **profile) if profile and segment == "focus" else base
 
 
 def resolution_policy(config: ReconConfig, width: int) -> tuple[ReconConfig, dict]:
@@ -367,6 +390,26 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
             raise stationary.refused(second, retry) from second
 
 
+def _static_world(obs: Observations, out: Path, config: ReconConfig, static: dict, *, progress=None, cancel=None,
+                  reuse_sfm: bool = True) -> dict:
+    """The model of a static-world request (static_world.py publishes the request's block in the mask report)."""
+    from . import surface
+
+    if static.get("mode") == "scene":
+        from . import scene_world
+
+        return scene_world.reconstruct_world(obs, out, config, progress=progress, cancel=cancel, reuse_sfm=reuse_sfm)
+    if static.get("mode") != "surface":
+        raise NotReconstructable(f"{static.get('mode')} mode is not reconstructed by this server yet.")
+    regions = static.get("regions") or []
+    if len(regions) != 1:
+        raise NotReconstructable("A surface scan needs exactly one selected region.")
+    drawn = next((s for s in static.get("region") or [] if s.get("kind") == "rectangle"), None)
+    hint = ((drawn or {}).get("geometry") or {}).get("plane")
+    return surface.reconstruct_surface(obs, out, config, regions[0], progress=progress, cancel=cancel,
+                                       reuse_sfm=reuse_sfm, plane_hint=hint)
+
+
 def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None, *, progress=None,
                  cancel=None, reuse_sfm: bool = True, state: dict | None = None, forced: dict | None = None) -> dict:
     """One attempt. ``state`` receives the pose source that was used; ``forced`` is the pose-source
@@ -375,6 +418,12 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     config, resolution = resolution_policy(config, int(obs.size[0]))
     state = {} if state is None else state
     segment = segment_value(config.segment)
+    if segment == 1:        # a static-world mode (SCAN-MODES.md milestones 3, 7): its focus is the requested region
+        from . import surface
+
+        static = surface.static_request(obs)
+        if static is not None:
+            return _static_world(obs, out, config, static, progress=progress, cancel=cancel, reuse_sfm=reuse_sfm)
     if segment == 0:        # the static scene is open, not an object with an outline: its own method
         from . import scene
 
@@ -392,10 +441,12 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     components = sorted({s["component"] for s in selected})
     multi = len(components) > 1 or len(selected) > 1
     multi_report = None
+    selection_report = {}
     if multi:
         from dataclasses import replace
 
         config = replace(config, shape_prior=False)
+        selection_report = json.loads((MT.directory(obs) / "report.json").read_text(encoding="utf-8"))["multi_target"]
 
     def tick(fraction, text):
         if cancel is not None and cancel.is_set():
@@ -422,7 +473,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     state["pose_source"] = pose_source
     timed("sfm")
 
-    split = segment if config.split_outline_band else None
+    occlusion = selection_report.get("combined_target") and selection_report.get("disputed_seed")
+    split = segment if config.split_outline_band and not occlusion else None
 
     def check_views(sfm, own_pixels: bool):
         """Scale (step 2) and outline consensus (step 3) of one pose solve."""
@@ -433,6 +485,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         tick(0.52, "Checking the views against each other")
         lo, hi = verify.object_bounds(sfm_m.points)
         views = hull_views(obs, sfm_m.poses, config.hull_width, split, config.outline_band_px)
+        if occlusion:
+            MT.limit_free_space(obs, views)
         if pose_source["used"] == "scene" and len(sfm_m.points):
             # Poses of the room hold the object's surface points together only if the object stood in the room.
             # Points of an object that was carried about are triangulated wherever their short tracks happen to
@@ -518,7 +572,17 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     timed("verify")
     if multi:
         tick(0.6, "Checking that the selected objects moved together")
-        verdict = MT.rigidity(obs, agreed.hull.mesh(agreed.tolerance), views, agreed.trusted, sfm_m, components)
+        regions = None
+        if selection_report.get("combined_target") and len(components) > 1:
+            regions = MT.SharedRegions(obs, sfm_m, selection_report["seed_frame"], components)
+        verdict = MT.rigidity(obs, agreed.hull.mesh(agreed.tolerance), views, agreed.trusted, sfm_m, components,
+                              regions=regions)
+        if selection_report.get("combined_target"):
+            audit = MT.audit_shared_pose(obs, sfm_m, components, regions=regions)
+            verdict["shared_pose"] = audit
+            verdict["lacking"] = sorted(set(verdict["lacking"]) | set(audit["lacking"]))
+            if verdict["lacking"] and verdict["verdict"] == "rigid":
+                verdict["verdict"] = "not_enough_evidence"
         multi_report = {"selections": selected, "rigidity": verdict}
         _json(out / "selections.json", multi_report)
         MT.refuse_if_needed(verdict, {s["component"]: s["id"] for s in selected})
@@ -734,7 +798,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         # Every part on the selected objects' pixels is delivered; a selected object without one refuses the model.
         try:
             vertices, faces, kept, multi_report["parts"] = MT.select_parts(obs, vertices, faces, trusted_views, segment,
-                                                                           components)
+                                                                           components, regions=regions)
         finally:
             _json(out / "selections.json", multi_report)
         vertex_class = vertex_class[kept]
@@ -742,6 +806,9 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
 
     mesh = trimesh.Trimesh(vertices, faces, process=False)
     mesh.export(out / "surface_object.ply")                     # object frame, for evaluation and tools
+    # The closed outline shape, object frame: the space not seen empty. Joining passes checks free space with it.
+    np.savez_compressed(out / "outline_shape.npz", vertices=np.asarray(closed_v, np.float32),
+                        faces=np.asarray(closed_f, np.int32))
     timed("mesh")
 
     # A model from wrong poses can pass the outline consensus when all views look from one side.
@@ -800,6 +867,21 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
                      f"unseen cone {coverage['largest_gap_deg']:.0f} deg): sides nobody looked at are missing, and views "
                      "from one side check each other less well. Turn the object all the way round, including top and bottom.")
 
+    # 6b. a lassoed part (SCAN-MODES.md milestone 3): the whole object was built and checked above; the delivered
+    # model is the part of it inside the lasso's viewing cone. Scans without a lasso never come here.
+    part_report = None
+    lassoed = PART.requested(obs) if segment == 1 and not multi else None
+    if lassoed is not None:
+        whole = {"vertices": int(len(vertices)), "faces": int(len(faces)), "area_m2": float(mesh.area)}
+        outlines = [PART.transfer(outline, obs, poses) for outline in lassoed["outlines"]]
+        vertices, faces, vertex_class, part_report = PART.cut(vertices, faces, vertex_class, outlines, poses,
+                                                              obs.K_for)
+        mesh = trimesh.Trimesh(vertices, faces, process=False)
+        mesh.export(out / "surface_object.ply")
+        part_report = {**part_report, "whole_object": whole, "area_m2": float(mesh.area)}
+        notes.append("Only the lassoed part is delivered: the whole object was reconstructed and checked, then cut to "
+                     "the lasso's outline as seen from the frame it was drawn on (the cut is left open).")
+
     # 7. colour --------------------------------------------------------------------------
     tick(0.9, "Colouring the model")
     colour = C.vertex_colors(obs, vertices, faces, trusted, segment=segment)
@@ -851,6 +933,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         "stereo": stereo,
         "shape_prior": prior_report,
         **({"selections": multi_report} if multi else {}),
+        **({"part": part_report} if part_report is not None else {}),
         "surface": {"voxel_m": voxel, "vertices": int(len(vertices)), "faces": int(len(faces)),
                     "extent_mm": extent.round(2).tolist(),
                     "unobserved_area_fraction": unobserved, "unobserved_removed": bool(trimmed),

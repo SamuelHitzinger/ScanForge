@@ -91,6 +91,19 @@ def test_hull_matches_object_and_tolerates_one_bad_view(scene):
     assert tolerant > 0.97 * hull.occupied(0.1).sum()
 
 
+def test_background_ray_stops_at_measured_occluder():
+    labels = np.zeros((3, 3), np.uint8)
+    view = H.HullView(0, np.eye(3), np.eye(4), labels)
+    def cast():
+        return H.carve([view], [0, 0, .25], [.25, .25, 1], voxel=.25, margin_px=0, device="cpu")
+
+    assert cast().outside[0, 0].tolist() == [1, 1, 1, 1]
+    view.free_space_limit = np.full(labels.shape, .5, np.float32)
+    limited = cast()
+    assert limited.outside[0, 0].tolist() == [1, 1, 0, 0]
+    assert limited.seen[0, 0].tolist() == [1, 1, 0, 0]
+
+
 def test_unknown_pixels_do_not_carve(scene):
     vertices, _, poses, _, labels = scene
     lo, hi = vertices.min(0) - 0.01, vertices.max(0) + 0.01

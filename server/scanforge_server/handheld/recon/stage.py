@@ -54,6 +54,20 @@ def _read(path):
         return None
 
 
+def job_mode(job) -> str:
+    """The scan mode of the job's accepted request (``scan_request`` in job.json); Normal object for legacy scans."""
+    stored = job.get("scan_request") if isinstance(job.get("scan_request"), dict) else {}
+    request = stored.get("request") if stored.get("status") == "accepted" else None
+    mode = request.get("mode") if isinstance(request, dict) else None
+    return mode if isinstance(mode, str) else "normal_object"
+
+
+def recon_config(job, segment: str):
+    from . import pipeline
+
+    return pipeline.config_for(job_mode(job), segment)
+
+
 def job_settings(job) -> dict:
     """The job's stored choice; jobs created before the stage existed have none (disabled)."""
     block = job.get("reconstruction") if isinstance(job.get("reconstruction"), dict) else {}
@@ -83,8 +97,12 @@ def _config(ctx):
     from . import pipeline
 
     segment = job_settings(ctx.job)["segment"]
+    mode = job_mode(ctx.job)
+    profiled = mode in pipeline.PROFILES and segment == "focus"
     return {"schema": _schema(), "segment": segment,
-            "reconstruction": asdict(pipeline.ReconConfig(segment=segment)),
+            "reconstruction": asdict(recon_config(ctx.job, segment)),
+            # only modes with their own settings carry the key: Normal and legacy scans keep their stage config
+            **({"mode": mode} if profiled else {}),
             # whether the shape prior can run, and with which model, decides the result as much as the config does
             "shape_prior_runtime": pipeline.PR.runtime_identity()}
 
@@ -229,7 +247,7 @@ def _build(ctx, obs, segment: str, parent: Path, target: Path) -> None:
     staging = Path(tempfile.mkdtemp(prefix=".building-", dir=parent))
     try:
         try:
-            report = pipeline.reconstruct(obs, staging, pipeline.ReconConfig(segment=segment),
+            report = pipeline.reconstruct(obs, staging, recon_config(ctx.job, segment),
                                           progress=ctx.progress, cancel=ctx.cancel)
         except Cancelled:
             raise

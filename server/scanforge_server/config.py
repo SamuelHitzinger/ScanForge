@@ -53,6 +53,10 @@ class Settings:
     # Several tapped objects as one rigid target (docs/SCAN-MODES.md, milestone 2): EXPERIMENT ONLY. Off, the server
     # refuses such requests; the synthetic validation of 2026-11-19 delivered a moved object twice (SCAN-MODES.md 7).
     hh_multi_tap: bool = os.environ.get("SCANFORGE_HH_MULTI_TAP", "0").lower() in ("1", "true", "yes", "on")
+    # The new scan modes (docs/SCAN-MODES.md, milestones 3-7) this server runs: EXPERIMENT ONLY until each is validated
+    # on phone captures. A comma-separated list of surface, part_lasso, flip_join, small_object, large_object, scene;
+    # empty (the default) refuses them all, as before.
+    hh_modes: str = os.environ.get("SCANFORGE_HH_MODES", "")
 
     @property
     def data(self) -> Path:

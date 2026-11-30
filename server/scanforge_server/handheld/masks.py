@@ -371,6 +371,18 @@ def stage_config(ctx):
     taps = selections(ctx.job)
     if taps is not None:
         config["selections"] = {"fusion": MULTI_VERSION, "taps": taps}
+    # Static-world modes (Surface, Scene; SCAN-MODES.md milestones 3 and 7): only such jobs carry the key.
+    from . import static_world
+
+    static = static_world.accepted(ctx.job)
+    if static is not None:
+        config["static_world"] = static_world.config(static)
+    # Output-only lassos round part of the object (milestone 3): tracking is unchanged, the regions are carried.
+    from . import output_region
+
+    lassos = output_region.requested(ctx.job)
+    if lassos is not None:
+        config["output_regions"] = output_region.config(lassos)
     return config
 
 
@@ -394,6 +406,8 @@ def stage_config(ctx):
         "modules": [
             "scanforge_server.handheld.segment_video",
             "scanforge_server.handheld.track_video",
+            "scanforge_server.handheld.joint_track",
+            "scanforge_server.handheld.scene_people",
         ]
     },
 )
@@ -443,9 +457,13 @@ def st_masks(ctx):
             "camera_position", "back"
         ),
     }
-    from . import multi_target
+    from . import multi_target, static_world
 
     taps = multi_target.selections(ctx.job)
+    static = static_world.accepted(ctx.job)
+    if static is not None and (correction["seed"] or review.get("points") or review.get("rejected_candidates")
+                               or review.get("rejected_frame_ids") or review.get("excluded_intervals")):
+        raise ValueError("Review corrections of a static-world scan (surface, scene) are not supported yet")
     if taps is not None and (correction["seed"] or review.get("points") or review.get("rejected_candidates")
                              or review.get("rejected_frame_ids") or review.get("excluded_intervals")):
         raise ValueError("Review corrections of a scan with several tapped objects are not supported yet")
@@ -453,13 +471,20 @@ def st_masks(ctx):
     staging = Path(tempfile.mkdtemp(prefix="mask_work_", dir=root / "hh"))
     request["staging"] = staging.relative_to(root).as_posix()
     try:
-        if taps is None:
+        if static is not None:
+            static_world.segment(ctx, root, request, static, staging)
+        elif taps is None:
             atomic_json(root / "hh/mask_request.json", request)
             ctx.python_stage(
                 "masks", "scanforge_server.handheld.segment_video", "masks", str(root)
             )
         else:
             multi_target.segment(ctx, root, request, taps, staging)
+        from . import output_region
+
+        lassos = output_region.requested(ctx.job)
+        if lassos is not None:
+            output_region.annotate(staging, root, lassos)
         report = read_json(staging / "report.json")
         validate_report(report)
         ctx.provenance.publish_masks(staging)

@@ -198,3 +198,95 @@ build-28 upload too; do not delete it to recover from an upload error.
 Evidence: `server/scripts/coverage/evidence/device-readiness-20261119.json`.
 This diagnoses the empty mesh in that test; it does not qualify on-phone performance
 with EdgeTAM and the mesher enabled. Repeat the paired recording checks above.
+
+## 9. Several tapped objects (multi-tap) — 2026-11-19
+
+Needs the first app build with multi-tap (docs/SCAN-MODES.md, milestone 2). Nothing here has run on the phone.
+Every result is read on the PC (`check_capture.py`, the job's `scan_request` and model report), not judged from
+the screen. Use two small, textured objects that can be held together, for example two composite prints taped
+to one card a few centimetres apart.
+
+1. **Add and remove.** Rear camera, In hand. Tap the first object and wait for Ready. Tap the second object: a cyan
+   box numbered 2 appears and follows it. Tap a third object, then tap inside box 3: it disappears. The hint under
+   the buttons names the number of objects. Start recording must stay disabled while a box is still being found.
+2. **Two objects, held together.** With objects 1 and 2 selected, Start recording. Turn the card a full turn for
+   about 60 s, then stop and send. On the PC the job must show `scan_request` accepted with two selections on the
+   seed frame, and the model must contain both objects (`report.selections`, rigidity "rigid").
+3. **Moved apart.** Repeat with the two objects in separate hands, turning one of them on its own during the
+   recording. The PC must refuse the model with "moved relative to each other" (or "could not be verified"); it
+   must never deliver one object alone.
+4. **Lost before recording.** Select two objects, then cover object 2 with a hand until its box turns red. Start
+   recording must stay disabled and the screen must say "Object 2 was lost". Tap the red box to remove it; Start
+   recording works again with one object.
+5. **Single tap unchanged.** One object only, as before. The PC job must show `scan_request` source "legacy" and
+   process exactly as earlier builds did.
+
+## 10. Surface mode — 2026-11-30
+
+Needs the first app build with Surface mode (docs/SCAN-MODES.md, milestone 3) and the PC server started with
+`SCANFORGE_HH_MODES=surface` (experiment switch; without it the PC refuses the scan with "Surface mode is not
+supported yet"). Nothing here has run on the phone. Read results on the PC (the job's `scan_request`, the model's
+`report.json` keys `region` and `surface`), not from the screen. Use a textured table top (wood grain, a printed
+sheet or newspaper) with something flat but raised on it, for example a book 2–3 cm thick and a coin, and a cup
+standing beside the region.
+
+1. **Select.** Rear camera. Intro: Scan = Surface (the Workflow picker greys out on Stationary). Hold the phone
+   about 35–40 cm above the table, tilted 20–40°. Press and drag over the region (book and coin inside, cup
+   outside). A dashed green rectangle follows the finger; on release the camera settles and the region's outline
+   (solid green) follows the table. A drag smaller than about 4 % of the screen must say "Drag a larger rectangle".
+2. **Record.** Hold still until Ready, press Start recording, keep still for the countdown, then sweep slowly along
+   the region and round it for about 30 s, keeping it in view. Stop and send.
+3. **PC checks.** `scan_request.status` accepted with route "v2 surface (experiment)", one rectangle on the seed
+   frame, the seed inside it. With depth and calibration, the rectangle carries `plane`; the report's
+   `region.phone_plane.phone_normal_angle_deg` should be a few degrees at most. The model is an open patch:
+   `surface.region_cover` above 0.8, the cup absent, the book's top about its thickness above the table
+   (`surface.height_above_plane_mm.p99`), no warning about things cut at the relief band unless something tall
+   stood in the region.
+4. **Measure.** With calipers, measure the book's thickness and one of its edge lengths. Compare with the model
+   (open the GLB in any viewer with a measuring tool). Record both in the job notes. These are the first real
+   accuracy numbers for Surface; the synthetic ones are not device results.
+5. **Refusals.** (a) Drag over a ball or a bowl only: the PC must refuse with "The selected region is not flat".
+   (b) Record a Surface scan without moving the phone: the PC must refuse with "The camera hardly moved".
+6. **Old modes unchanged.** One Object scan as before: `scan_request` source "legacy", processed as earlier.
+
+## 11. Part lasso, flip join, Small, Large, Scene — 2026-11-30
+
+All need the first app build with these modes and the PC server started with the matching experiment switch, for
+example `SCANFORGE_HH_MODES=surface,part_lasso,small_object,large_object,scene` (each mode is refused without its
+name). Nothing here has run on the phone. Read results on the PC (job `scan_request`, model `report.json`).
+
+**Part lasso** (`part_lasso`). Object mode, a mug. Tap the mug, wait for Ready, press **Select a part** and draw a
+loop round the handle only. A mint outline follows the mug; **Whole object again** removes it. Record as usual. PC:
+`scan_request` has a tap with role tracking and a lasso with role output, scope part, both on the seed frame; the
+model is the handle **with its back** (the side away from the phone at drawing time) and is open where it was cut;
+`report.part.whole_object` gives the whole mug's size. Then draw a loop that crosses itself: the app must say "That
+loop could not be used".
+
+**Flip join** (no switch; a PC command). Record a textured, clearly asymmetric object standing (first pass), then
+**Record flip pass**, turned over in place. When both jobs have models, on the PC:
+`python -m scanforge_server.cli join <first job dir> <second job dir> --out <folder>`. Expect `overlap` above 0.25,
+`contradiction` at most 0.03, `rival` null or clearly worse, and `surface_object.ply` with both the top and the
+underside. Repeat with a plain box or a cylinder: the join must be **refused** ("unambiguously"), never guessed.
+
+**Small object** (`small_object`). First the **still-capture feasibility gate**, before trusting any Small detail
+figure: (1) in the app's Lab, record 10 s of the main camera at the highest resolution it offers at 15–20 cm and read
+on the PC the delivered size (`check_capture.py`), the focus distance and lens position against the near-focus limit,
+and whether every RGB frame has a paired depth frame; (2) a 25 mm printed object (composite_v2 smallest part):
+Small object mode, about 15 cm, standing on a speckled card, one pass and one flip pass. PC: `report.config` shows the
+Small settings (`min_voxel` 0.0001, `hull_width` 1920, `full_resolution` true). Measure two lengths with calipers
+that were not used for anything else and compare. Record the results; until then Small promises no finer detail than
+Normal.
+
+**Large object** (`large_object`). A chair. Step back so most of it is in view; walk all the way round, once at hip
+height and once higher. PC: `report.config.shape_prior` false and `min_voxel` 0.001; frames where the chair is cut
+by the image edge are expected (the outline abstains there). Measure the seat height and the diagonal of the seat
+with a tape and compare.
+
+**Scene** (`scene`). Intro: Scan = Scene. Tap something far away (only focus; nothing is selected). After Ready,
+record a slow loop round a room, ending where you started (the limit is 5 minutes; watch the phone's temperature and
+free storage, and note both). Have one person walk through once and one person stand still in view for a while. PC:
+`scan_request` mode scene with no selection; `report.range` (qualified depth, bands), `report.drift`
+(`depth_offset_spread_mm`, `doubled_fraction`), `report.transient`, and the segmentation report's
+`static_world.people.frames_with_people`. The walking person must be absent from the model; record whether the
+standing one is. Measure two room lengths (wall to wall, a doorway width) with a tape and compare. Then once along a
+corridor or outside a house for the full 5 minutes: record the run time, the drift numbers and whether the PC refused.

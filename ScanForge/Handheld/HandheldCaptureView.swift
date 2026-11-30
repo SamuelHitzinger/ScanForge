@@ -78,9 +78,16 @@ struct HandheldCaptureView: View {
                 TextField("Object name (optional)", text: $model.prompt)
             }
             Section("Capture") {
+                Picker("Scan", selection: $model.scanMode) {
+                    ForEach(CaptureScanMode.allCases) { Text($0.title).tag($0) }
+                }
+                if let advice = model.scanMode.advice {
+                    Text(advice).font(.footnote).foregroundStyle(.secondary)
+                }
                 Picker("Workflow", selection: $model.workflow) {
                     ForEach(CaptureWorkflow.allCases) { Text($0.title).tag($0) }
                 }
+                .disabled(model.scanMode == .surface || model.scanMode == .scene)
                 Text("If you flip or reposition a stationary object, stop and start a new pass. Passes are linked for organization; alignment is separate.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -144,13 +151,18 @@ struct HandheldCaptureView: View {
     private var capture: some View {
         VStack(spacing: 12) {
             HandheldPreview(live: model.live, front: model.sensor == .frontTrueDepth,
-                            onSelect: { point, frame in model.select(point: point, frame: frame) })
+                            onSelect: { point, frame in model.select(point: point, frame: frame) },
+                            onDragRegion: model.scanMode == .surface && model.state == .tapSeed
+                                ? { corners, frame in model.selectRegion(corners: corners, frame: frame) } : nil,
+                            region: model.surfaceCorners,
+                            onLasso: model.drawingPart ? { path in model.addPart(path: path) } : nil,
+                            parts: model.partOutlines)
                 .overlay {
                     if let number = model.countdown {
                         Text("\(number)").font(.system(size: 96, weight: .bold)).foregroundStyle(.white).shadow(radius: 8)
                     }
                 }
-                .accessibilityLabel(model.state == .tapSeed ? HandheldCaptureModel.tapCopy : "Camera preview")
+                .accessibilityLabel(model.state == .tapSeed ? model.selectionCopy : "Camera preview")
             VStack(spacing: 10) {
                 Text(instruction).font(.headline).multilineTextAlignment(.center)
                 if !model.isRecording {
@@ -187,8 +199,30 @@ struct HandheldCaptureView: View {
                 if model.state == .ready {
                     Button("Start recording") { model.startRecording() }
                         .buttonStyle(.borderedProminent).disabled(!model.readyToRecord)
-                    if !model.readyToRecord {
+                    if let number = model.lostObjectNumber {
+                        Text("Object \(number) was lost. Tap its red box to remove it, or choose the objects again.")
+                            .font(.caption).foregroundStyle(.orange)
+                    } else if !model.readyToRecord {
                         Text("Keep the selected object in view while tracking becomes ready.").font(.caption)
+                    }
+                    if model.canSelectParts || model.drawingPart || !model.partRelative.isEmpty {
+                        HStack {
+                            Button(model.drawingPart ? "Cancel part" : "Select a part") { model.togglePartDrawing() }
+                                .disabled(!model.canSelectParts && !model.drawingPart)
+                            if !model.partRelative.isEmpty {
+                                Button("Whole object again") { model.clearParts() }
+                            }
+                        }.buttonStyle(.bordered)
+                        if !model.partRelative.isEmpty {
+                            Text("\(model.partRelative.count) part(s) selected: the whole object is followed, only the parts (with their backs) are kept. Experimental: the PC must have part lassos switched on.")
+                                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }
+                    }
+                    if model.canAddObjects {
+                        Text(model.objectCount > 1
+                             ? "\(model.objectCount) objects, scanned as one rigid object. Tap another object to add it, or a numbered box to remove it."
+                             : "Other objects that move with it? Tap each one to add it.")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                     Button("Choose object again") { model.chooseObjectAgain() }
                 }
@@ -204,7 +238,7 @@ struct HandheldCaptureView: View {
 
     private var instruction: String {
         switch model.state {
-        case .tapSeed: return HandheldCaptureModel.tapCopy
+        case .tapSeed: return model.selectionCopy
         case .countdown: return model.countdown == nil && model.lightAdvice == nil ? "Hold still while the camera settles." : "Get ready"
         case .ready: return "Ready when you are"
         case .upright: return HandheldCaptureModel.uprightCopy
@@ -221,6 +255,17 @@ struct HandheldPreview: View {
     var front = false
     var aspectFill = true
     var onSelect: ((CGPoint, LabSeedFrame) -> Void)?
+    /// Surface mode: a press-and-drag gives the region's four corners (native normalised) on the preview image.
+    var onDragRegion: (([CGPoint], LabSeedFrame) -> Void)?
+    /// The selected region's corners (native normalised), drawn while it is followed.
+    var region: [CGPoint]?
+    /// Part lasso: a press-and-drag draws a loop (native normalised points of the path).
+    var onLasso: (([CGPoint]) -> Void)?
+    /// Selected parts (native normalised loops), drawn while the object is followed.
+    var parts: [[CGPoint]] = []
+    @State private var dragStart: CGPoint?
+    @State private var dragEnd: CGPoint?
+    @State private var lassoPath: [CGPoint] = []
 
     var body: some View {
         GeometryReader { geometry in
@@ -242,8 +287,76 @@ struct HandheldPreview: View {
                                 .frame(width: box.width, height: box.height)
                                 .position(x: box.midX, y: box.midY)
                         }
+                        if let region, region.count >= 3 {
+                            let points = region.map {
+                                HandheldCoordinates.previewPoint($0, view: geometry.size, native: native, rotation: rotation,
+                                                                 mirrored: front, aspectFill: aspectFill)
+                            }
+                            Path { path in path.addLines(points); path.closeSubpath() }
+                                .stroke(.green, lineWidth: 2)
+                        }
+                        ForEach(Array(parts.enumerated()), id: \.offset) { _, loop in
+                            let points = loop.map {
+                                HandheldCoordinates.previewPoint($0, view: geometry.size, native: native, rotation: rotation,
+                                                                 mirrored: front, aspectFill: aspectFill)
+                            }
+                            Path { path in path.addLines(points); path.closeSubpath() }
+                                .stroke(.mint, lineWidth: 2)
+                        }
+                        if lassoPath.count > 1 {
+                            Path { path in path.addLines(lassoPath) }
+                                .stroke(.mint, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                        }
+                        if onLasso == nil, let dragStart, let dragEnd {
+                            Rectangle().stroke(.green, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                                .frame(width: abs(dragEnd.x - dragStart.x), height: abs(dragEnd.y - dragStart.y))
+                                .position(x: (dragStart.x + dragEnd.x) / 2, y: (dragStart.y + dragEnd.y) / 2)
+                        }
+                        if let companions = live.feedback?.companions, !companions.isEmpty {
+                            ForEach(Array(companions.enumerated()), id: \.offset) { index, companion in
+                                let box = HandheldCoordinates.previewBox(companion.roi, view: geometry.size, native: native,
+                                                                          rotation: rotation, mirrored: front, aspectFill: aspectFill)
+                                let colour: Color = companion.tracking ? .cyan : .red
+                                Rectangle().stroke(colour, lineWidth: 2)
+                                    .frame(width: box.width, height: box.height)
+                                    .position(x: box.midX, y: box.midY)
+                                Text("\(index + 2)").font(.caption.bold()).foregroundStyle(.white)
+                                    .padding(4).background(colour, in: Circle())
+                                    .position(x: box.minX + 12, y: box.minY + 12)
+                            }
+                        }
                     }
                     .contentShape(Rectangle())
+                    .highPriorityGesture(DragGesture(minimumDistance: 8)
+                        .onChanged { drag in
+                            if onLasso != nil {
+                                if lassoPath.isEmpty { lassoPath.append(drag.startLocation) }
+                                lassoPath.append(drag.location)
+                                return
+                            }
+                            dragStart = drag.startLocation
+                            dragEnd = drag.location
+                        }
+                        .onEnded { drag in
+                            if let onLasso {
+                                let path = lassoPath.compactMap {
+                                    HandheldCoordinates.previewTap($0, view: geometry.size, native: native,
+                                                                   rotation: rotation, mirrored: front, aspectFill: aspectFill)
+                                }
+                                lassoPath = []
+                                onLasso(path)
+                                return
+                            }
+                            dragStart = nil
+                            dragEnd = nil
+                            guard let frame, let display = SurfaceSelection.displayCorners(
+                                start: drag.startLocation, end: drag.location, viewSize: geometry.size) else { return }
+                            let corners = display.compactMap {
+                                HandheldCoordinates.previewTap($0, view: geometry.size, native: native, rotation: rotation,
+                                                               mirrored: front, aspectFill: aspectFill)
+                            }
+                            if corners.count == 4 { onDragRegion?(corners, frame) }
+                        }, including: onDragRegion == nil && onLasso == nil ? .subviews : .all)
                     .gesture(SpatialTapGesture().onEnded { tap in
                         if let frame, let point = HandheldCoordinates.previewTap(tap.location, view: geometry.size,
                                                                                  native: native, rotation: rotation,

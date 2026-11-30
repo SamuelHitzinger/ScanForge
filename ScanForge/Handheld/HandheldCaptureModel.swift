@@ -3,12 +3,40 @@ import AVFoundation
 import Observation
 import UIKit
 
+/// What the scan keeps (docs/SCAN-MODES.md). Object: the tapped object(s); Surface: a flat region dragged over.
+enum CaptureScanMode: String, CaseIterable, Identifiable {
+    case normalObject = "normal_object", smallObject = "small_object", largeObject = "large_object", surface, scene
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .normalObject: return "Object"
+        case .smallObject: return "Small object (under about 4 cm)"
+        case .largeObject: return "Large object (bike, chair)"
+        case .surface: return "Surface (flat region)"
+        case .scene: return "Scene (room, building, street)"
+        }
+    }
+    /// Tapped objects: every mode but Surface and Scene.
+    var isObject: Bool { self != .surface && self != .scene }
+    /// Advice shown before selecting (docs/SCAN-MODES.md section 3, initial capture plans; not validated).
+    var advice: String? {
+        switch self {
+        case .normalObject: return nil
+        case .smallObject: return "Hold the phone about 15–20 cm away, as close as it still focuses. Record the object standing, then turn it over and record a flip pass. Experimental: the PC must have Small object mode switched on."
+        case .largeObject: return "Step back so the object fits in view, or scan it in parts; walk all the way round. Experimental: the PC must have Large object mode switched on."
+        case .surface: return "Drag a rectangle over a flat region (a table top, a wall); only that region is scanned. Experimental: the PC must have Surface mode switched on."
+        case .scene: return "Everything that stands still is kept; people, including you, are left out where they are found. Walk slowly through or round the place, up to 5 minutes, and end where you started. Experimental: the PC must have Scene mode switched on."
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class HandheldCaptureModel {
     enum State { case intro, tapSeed, countdown, ready, upright, scanning, finishing, done, failed }
     static let introCopy = "Use soft, even light. Hold the phone, or put it on a stand, about 30 cm from the object."
     static let tapCopy = "Tap the object from the distance you will scan from."
+    static let dragCopy = "Press and drag over the flat region to scan, from the distance you will scan from."
     static let uprightCopy = "Hold it upright and still"
 
     private(set) var state: State = .intro
@@ -21,6 +49,19 @@ final class HandheldCaptureModel {
     var sensor = HandheldSensor.current
     var exposurePolicy: CaptureExposurePolicy = .automatic
     var workflow: CaptureWorkflow = .inHand
+    /// Surface scans stand still and are walked over: the stationary workflow, no in-hand segmentation.
+    var scanMode: CaptureScanMode = .normalObject {
+        didSet { if scanMode == .surface || scanMode == .scene { workflow = .stationary } }
+    }
+    private var isScene: Bool { scanMode == .scene }
+    /// Surface mode: the dragged corners as fractions of the tracked box, placed again on the recorded frame.
+    private var surfaceRelative: [CGPoint]?
+    /// Lassoed parts of the object (fractions of its tracked box), placed again on the recorded frame.
+    private(set) var partRelative: [[CGPoint]] = []
+    /// The next drag on the preview draws a part's loop instead of doing nothing.
+    private(set) var drawingPart = false
+    static let sceneCopy = "Tap something far away to focus on it; nothing is selected. Then record."
+    var selectionCopy: String { scanMode == .surface ? Self.dragCopy : scanMode == .scene ? Self.sceneCopy : Self.tapCopy }
     var resolution: CaptureResolution = .automatic
     var globalToneMappingEnabled = true
     private(set) var fullResolutionSuspension = UserDefaults.standard.string(forKey: HandheldConfig.fullResolutionSuspensionKey)
@@ -70,6 +111,12 @@ final class HandheldCaptureModel {
         Self.experimentalLiveCoverageAvailable && liveGuidanceEnabled && !usesSurfaceViewMap
     }
     var scanInstruction: String {
+        if scanMode == .surface {
+            return "Keep the region in view. Move the phone slowly along and round it, about as far as when you selected it."
+        }
+        if isScene {
+            return "Walk slowly and keep the phone steady. Look at walls and things, not only the floor; end where you started."
+        }
         switch workflow {
         case .stationary: return "Keep the object still. Move the phone slowly to show each side."
         case .inHand: return "Turn the object slowly to show each side. Keep it in view when you change your grip."
@@ -89,6 +136,10 @@ final class HandheldCaptureModel {
     private var pendingRecording: (() throws -> RGBDRecordingWriter)?
     private var recordingStarted = false
     private var awaitingRecordedSeed = false
+    /// The recorded seed (and the taps of every added object) was handed to the source for this recording.
+    private var recordedSeedRequested = false
+    /// Objects being added (their box is still being found); recording waits for them.
+    private var pendingObjectAdditions = 0
     private var sequence: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var startedAt = 0.0
@@ -139,8 +190,20 @@ final class HandheldCaptureModel {
         state == .tapSeed || state == .countdown || state == .ready || state == .upright || state == .scanning
     }
 
+    /// Objects of this scan: the selected one and those added by further taps (docs/SCAN-MODES.md, multi-tap).
+    var objectCount: Int { 1 + (live.feedback?.companions.count ?? 0) }
+    /// Added objects need the box trackers; the experimental in-hand surface map follows one object only.
+    var canAddObjects: Bool {
+        scanMode.isObject && partRelative.isEmpty && !drawingPart && state == .ready && !isRecording && !(usesSurfaceViewMap && workflow == .inHand)
+    }
+    /// Number (2...) of the first added object whose tracker lost it, if any.
+    var lostObjectNumber: Int? {
+        live.feedback?.companions.firstIndex(where: { !$0.tracking }).map { $0 + 2 }
+    }
+
     var readyToRecord: Bool {
-        guard state == .ready, live.feedback?.tracking == true else { return false }
+        guard state == .ready, isScene || live.feedback?.tracking == true, lostObjectNumber == nil,
+              pendingObjectAdditions == 0 else { return false }
         if usesSurfaceViewMap && workflow == .inHand {
             return guidance.segmentation.state == .tracking && guidance.segmentation.mask != nil
         }
@@ -187,7 +250,7 @@ final class HandheldCaptureModel {
         let fallback = requested == .automatic ? AutomaticCameraSetup.resolutionFallback(
             previousFailure: fullResolutionSuspension, thermalEligible: thermal == .nominal || thermal == .fair,
             fullAvailable: fullFormat != nil, enoughStorage: fullFormat.map {
-                free >= HandheldConfig.sizeEstimate(for: $0, arkit: false).storageNeeded
+                free >= HandheldConfig.sizeEstimate(for: $0, arkit: false).storageNeeded(scene: isScene)
             } ?? false) : nil
         let selectedResolution = requested == .automatic ? (fallback == nil ? CaptureResolution.full : .standard) : requested
         // Eligibility failures must really fall back to a smaller pair. Preserve existing compatible-size
@@ -203,8 +266,8 @@ final class HandheldCaptureModel {
             return
         }
         let estimate = HandheldConfig.sizeEstimate(for: format, arkit: arkit)
-        guard free >= estimate.storageNeeded else {
-            error = "Not enough free storage. Recording and its upload archive need about \(ByteCountFormatter.string(fromByteCount: estimate.storageNeeded, countStyle: .file))."
+        guard free >= estimate.storageNeeded(scene: isScene) else {
+            error = "Not enough free storage. Recording and its upload archive need about \(ByteCountFormatter.string(fromByteCount: estimate.storageNeeded(scene: isScene), countStyle: .file))."
             return
         }
         guard thermal.rawValue < ProcessInfo.ThermalState.serious.rawValue else {
@@ -268,7 +331,7 @@ final class HandheldCaptureModel {
                 "resolution_reason": automaticResolution ? (fallback ?? "full_eligible") : "manual_choice",
                 "resolution_validation": "provisional_device_validation_pending",
                 "thermal_state_at_selection": thermal.rawValue, "storage_available_bytes": free,
-                "storage_required_bytes": estimate.storageNeeded,
+                "storage_required_bytes": estimate.storageNeeded(scene: isScene),
                 "global_tone_mapping": ["requested": globalToneMappingEnabled, "state": "awaiting_camera"],
                 "flicker": ["state": "not_evaluated", "decision": "shutter_unchanged", "reason": "requires_device_validation"]]
         }
@@ -425,7 +488,15 @@ final class HandheldCaptureModel {
     }
 
     func select(point: CGPoint, frame: LabSeedFrame) {
-        guard state == .tapSeed, let source, frame.recordingID == source.previewID, frame.id < 0 else { return }
+        if canAddObjects {
+            toggleObject(point: point, frame: frame)
+            return
+        }
+        if isScene {
+            selectScene(focus: point, frame: frame)
+            return
+        }
+        guard scanMode.isObject, state == .tapSeed, let source, frame.recordingID == source.previewID, frame.id < 0 else { return }
         state = .countdown
         selectedAt = HostClock.now()
         preparationStartedAt = selectedAt
@@ -437,6 +508,120 @@ final class HandheldCaptureModel {
             Task { @MainActor in
                 guard let self, let source, self.source === source else { return }
                 self.beginCountdown()
+            }
+        }
+    }
+
+    /// Surface mode: the user dragged over a region (four corners, native normalised) on the preview image `frame`.
+    /// Its bounding box seeds the box tracker; focus and exposure settle on its centre, as after a tap.
+    func selectRegion(corners: [CGPoint], frame: LabSeedFrame) {
+        guard scanMode == .surface, state == .tapSeed, let source, frame.recordingID == source.previewID, frame.id < 0,
+              let ordered = SurfaceSelection.ordered(corners) else {
+            if scanMode == .surface, state == .tapSeed { cue("Drag a larger rectangle over the region.", force: true) }
+            return
+        }
+        let box = SurfaceSelection.boundingBox(ordered)
+        guard let relative = SurfaceSelection.relative(ordered, to: box) else { return }
+        surfaceRelative = relative
+        let centre = SurfaceSelection.seedPoint(ordered)
+        state = .countdown
+        selectedAt = HostClock.now()
+        preparationStartedAt = selectedAt
+        selectedPoint = centre
+        preparationRetry = false
+        phase("settle")
+        source.focus(at: centre)
+        source.selectPreviewRegion(frame, box: box) { [weak self, weak source] in
+            Task { @MainActor in
+                guard let self, let source, self.source === source else { return }
+                self.beginCountdown()
+            }
+        }
+    }
+
+    /// Scene mode: a tap only says where to focus; nothing is followed. Focus, exposure and white balance settle and
+    /// lock as after any selection.
+    private func selectScene(focus point: CGPoint, frame: LabSeedFrame) {
+        guard state == .tapSeed, let source, frame.recordingID == source.previewID, frame.id < 0 else { return }
+        state = .countdown
+        selectedAt = HostClock.now()
+        preparationStartedAt = selectedAt
+        selectedPoint = point
+        preparationRetry = false
+        phase("settle")
+        source.focus(at: point)
+        source.selectPreviewScene(frame) { [weak self, weak source] in
+            Task { @MainActor in
+                guard let self, let source, self.source === source else { return }
+                self.beginCountdown()
+            }
+        }
+    }
+
+    /// A part of the object can be lassoed (one object only: not together with added objects).
+    var canSelectParts: Bool {
+        scanMode.isObject && state == .ready && !isRecording && (live.feedback?.companions.isEmpty ?? true)
+            && partRelative.count < PartSelection.maxParts
+    }
+
+    func togglePartDrawing() {
+        guard canSelectParts || drawingPart else { return }
+        drawingPart.toggle()
+        source?.setPreviewCompanionsOpen(canAddObjects)
+        if drawingPart { cue("Draw a loop round the part to keep.", force: true) }
+    }
+
+    /// A loop drawn round part of the object (native normalised points) on the preview.
+    func addPart(path: [CGPoint]) {
+        defer { drawingPart = false; source?.setPreviewCompanionsOpen(canAddObjects) }
+        guard canSelectParts, let roi = live.feedback?.roi, live.feedback?.tracking == true,
+              let loop = PartSelection.loop(path), let relative = SurfaceSelection.relative(loop, to: roi) else {
+            cue("That loop could not be used. Draw a larger loop that does not cross itself.", force: true)
+            return
+        }
+        partRelative.append(relative)
+        cue("Part \(partRelative.count) selected; only the selected parts are kept.", force: true)
+    }
+
+    func clearParts() {
+        partRelative.removeAll()
+        drawingPart = false
+        source?.setPreviewCompanionsOpen(canAddObjects)
+    }
+
+    /// The lassoed parts on the current tracked box, for drawing.
+    var partOutlines: [[CGPoint]] {
+        guard let roi = live.feedback?.roi else { return [] }
+        return partRelative.compactMap { SurfaceSelection.place($0, in: roi) }
+    }
+
+    /// Surface mode: the region's corners on the current tracked box, or nil.
+    var surfaceCorners: [CGPoint]? {
+        guard scanMode == .surface, let relative = surfaceRelative, let roi = live.feedback?.roi else { return nil }
+        return SurfaceSelection.place(relative, in: roi)
+    }
+
+    /// In Ready: a tap inside an added object's box removes it; elsewhere it adds the object under the tap.
+    private func toggleObject(point: CGPoint, frame: LabSeedFrame) {
+        guard let source, frame.recordingID == source.previewID, frame.id < 0 else { return }
+        let boxes = live.feedback?.companions.map(\.roi) ?? []
+        if let index = MultiTapSelection.hit(point, boxes: boxes) {
+            source.removePreviewCompanion(at: index)
+            return
+        }
+        if let roi = live.feedback?.roi, roi.contains(point) { return }      // the first object again
+        guard MultiTapSelection.canAdd(added: boxes.count) else {
+            cue("At most \(MultiTapSelection.maxObjects) objects can be scanned together.", force: true)
+            return
+        }
+        pendingObjectAdditions += 1
+        source.addPreviewCompanion(frame, point: point) { [weak self] added in
+            Task { @MainActor in
+                guard let self else { return }
+                self.pendingObjectAdditions = max(0, self.pendingObjectAdditions - 1)
+                guard !self.isRecording else { return }
+                self.cue(added ? "Object \(self.objectCount) added." : "That object could not be added. Tap it again.",
+                         force: true)
             }
         }
     }
@@ -487,6 +672,7 @@ final class HandheldCaptureModel {
                 self.lightAdvice = exposure["light_advice_text"] as? String
             }
             self.state = .ready
+            source.setPreviewCompanionsOpen(self.canAddObjects)
             self.cue("Camera ready. Press Start recording when you are ready.", force: true)
         }
     }
@@ -499,6 +685,9 @@ final class HandheldCaptureModel {
             recordingID = writer.recordingID
             recordingStarted = true
             awaitingRecordedSeed = true
+            recordedSeedRequested = false
+            pendingObjectAdditions = 0
+            source.setPreviewCompanionsOpen(false)
             startedAt = HostClock.now()
             state = .countdown
             lightAdvice = nil
@@ -524,7 +713,7 @@ final class HandheldCaptureModel {
                 "x": Double(selectedPoint?.x ?? 0), "y": Double(selectedPoint?.y ?? 0),
                 "recording_requested_at": startedAt, "preview_is_recorded": false])
             phase("settle")
-            source.setRecordingDeadline(startedAt + HandheldConfig.maxRecordingSeconds)
+            source.setRecordingDeadline(startedAt + HandheldConfig.maxRecordingSeconds(scene: isScene))
         } catch {
             self.error = "Couldn't start recording: \(error.localizedDescription)"
             stop(reason: "failed")
@@ -554,7 +743,7 @@ final class HandheldCaptureModel {
             self.coveragePipeline?.activate()
             self.scanStart = HostClock.now()
             self.phase("scan")
-            source.setRecordingDeadline((self.scanStart ?? HostClock.now()) + HandheldConfig.scanSeconds)
+            source.setRecordingDeadline((self.scanStart ?? HostClock.now()) + HandheldConfig.scanSeconds(scene: self.isScene))
             self.cue(self.scanInstruction, force: true)
         }
     }
@@ -588,7 +777,7 @@ final class HandheldCaptureModel {
     private func closePhase() {
         guard !phases.isEmpty else { return }
         let now = HostClock.now()
-        phases[phases.count - 1]["t1"] = scanStart.map { min(now, $0 + HandheldConfig.scanSeconds) } ?? now
+        phases[phases.count - 1]["t1"] = scanStart.map { min(now, $0 + HandheldConfig.scanSeconds(scene: isScene)) } ?? now
         source?.setManifestValue("phases", phases)
     }
 
@@ -599,14 +788,64 @@ final class HandheldCaptureModel {
             guidance = livePipeline.snapshot()
         }
         if live.frameTime != nil { lastFrameAt = HostClock.now() }
-        if awaitingRecordedSeed, !(usesSurfaceViewMap && workflow == .inHand),
+        if isScene, awaitingRecordedSeed, !recordedSeedRequested, let frame = live.seedFrame, frame.id >= 0,
+           frame.recordingID == recordingID, let source {
+            // The first recorded frame anchors the recording for the PC; it names no object.
+            recordedSeedRequested = true
+            source.selectSceneAnchor(frame) { [weak self, weak source] in
+                Task { @MainActor in
+                    guard let self, let source, self.source === source else { return }
+                    self.awaitingRecordedSeed = false
+                    self.startRecordedCountdown()
+                }
+            }
+            return
+        }
+        if awaitingRecordedSeed, !recordedSeedRequested, let number = lostObjectNumber {
+            // An added object's tracker never re-acquires it: its tap cannot be placed on a recorded frame.
+            error = "Object \(number) was lost before recording began. Choose the objects again."
+            stop(reason: "failed")
+            return
+        }
+        if awaitingRecordedSeed, !recordedSeedRequested, !(usesSurfaceViewMap && workflow == .inHand),
            let frame = live.seedFrame, frame.id >= 0,
            frame.recordingID == recordingID, let source, let roi = live.feedback?.roi,
            live.feedback?.tracking == true {
             // A fresh encoded frame anchors the PC bundle. The earlier preview
-            // tap is never assigned a recording frame ID or timestamp.
+            // tap is never assigned a recording frame ID or timestamp. Every added object's
+            // box centre on this same frame goes with it (multi-tap).
             let point = CGPoint(x: roi.midX, y: roi.midY)
-            source.selectSeed(frame, point: point, prompt: prompt) { [weak self, weak source] in
+            let companions = (live.feedback?.companions ?? []).map { CGPoint(x: $0.roi.midX, y: $0.roi.midY) }
+            recordedSeedRequested = true
+            if scanMode == .surface {
+                // The region on this recorded frame: the dragged corners placed in the tracked box.
+                guard let relative = surfaceRelative, let corners = SurfaceSelection.place(relative, in: roi) else {
+                    error = "The selected region left the view before recording began. Select it again."
+                    stop(reason: "failed")
+                    return
+                }
+                source.selectSurface(frame, corners: corners) { [weak self, weak source] accepted in
+                    Task { @MainActor in
+                        guard let self, let source, self.source === source else { return }
+                        guard accepted else {
+                            self.error = "The selected region could not be placed on the recording. Select it again."
+                            self.stop(reason: "failed")
+                            return
+                        }
+                        self.awaitingRecordedSeed = false
+                        self.startRecordedCountdown()
+                    }
+                }
+                return
+            }
+            let parts = partRelative.compactMap { SurfaceSelection.place($0, in: roi) }
+            guard parts.count == partRelative.count else {
+                error = "A selected part left the view before recording began. Select it again."
+                stop(reason: "failed")
+                return
+            }
+            source.selectSeed(frame, point: point, prompt: prompt, companions: companions,
+                              mode: scanMode.rawValue, parts: parts) { [weak self, weak source] in
                 Task { @MainActor in
                     guard let self, let source, self.source === source else { return }
                     self.awaitingRecordedSeed = false
@@ -615,6 +854,13 @@ final class HandheldCaptureModel {
             }
         }
         guard let feedback = live.feedback, selectedAt != nil else { return }
+        if isScene {
+            // Nothing is followed in a scene: only motion and light advice; no object loss, no automatic stop.
+            feedbackText = feedback.tooFast ? "Moving too fast. Slow down."
+                : live.exposureWarning ?? "Walk slowly and keep things in view. Feedback is approximate."
+            if state == .scanning { cue(feedbackText) }
+            return
+        }
         var tracking = feedback.tracking
         var lostSeconds = feedback.lostSeconds
         if usesLegacyLiveGuidance, livePipeline != nil,
@@ -626,8 +872,9 @@ final class HandheldCaptureModel {
         }
         let text: String
         let distance = feedback.freshDistance(at: HostClock.now())
-        if !tracking && lostSeconds > 0 { text = "Object lost. Keep it in view." }
-        else if !feedback.inFrame { text = "Keep the whole object in view." }
+        let noun = scanMode == .surface ? "region" : "object"
+        if !tracking && lostSeconds > 0 { text = "\(noun.capitalized) lost. Keep it in view." }
+        else if !feedback.inFrame { text = "Keep the whole \(noun) in view." }
         else if feedback.tooFast { text = "Moving too fast. Slow down." }
         else if feedback.tooCloseForFocus { text = "Too close for the focus. Move back a little." }
         else if feedback.tooClose {
@@ -638,7 +885,7 @@ final class HandheldCaptureModel {
             text = "Move a little closer."
         }
         else if let warning = live.exposureWarning { text = warning }
-        else { text = "Keep the object in view. Feedback is approximate." }
+        else { text = "Keep the \(noun) in view. Feedback is approximate." }
         feedbackText = text
         if lostSeconds > 0 && !lossCued {
             lossCued = true
@@ -666,11 +913,11 @@ final class HandheldCaptureModel {
         } else if !isRecording, state == .countdown, !preparationObserving, preparationAttempts.isEmpty, countdown == nil, let selectedAt, now - selectedAt > 15 {
             error = "Object selection or camera locking timed out. Retake to try again."
             stop(reason: "failed")
-        } else if isRecording && now - startedAt >= HandheldConfig.maxRecordingSeconds {
+        } else if isRecording && now - startedAt >= HandheldConfig.maxRecordingSeconds(scene: isScene) {
             stop(reason: "time_limit")
         } else if let scanStart {
             scanElapsed = now - scanStart
-            if scanElapsed >= HandheldConfig.scanSeconds { stop(reason: "time_limit") }
+            if scanElapsed >= HandheldConfig.scanSeconds(scene: isScene) { stop(reason: "time_limit") }
         }
         if isRecording, state == .upright || state == .scanning || (state == .countdown && countdown == nil) { closePhase() }
     }

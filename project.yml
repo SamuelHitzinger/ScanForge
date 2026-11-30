@@ -56,6 +56,9 @@ targets:
       - path: ScanForge/Lab/ObjectVisualTracker.swift
       - path: ScanForge/Lab/StationaryVisualTracker.swift
       - path: ScanForge/Lab/StationaryImageDepth.swift
+      - path: ScanForge/Lab/MultiTapSelection.swift
+      - path: ScanForge/Lab/SurfaceSelection.swift
+      - path: ScanForge/Lab/PartSelection.swift
       - path: Tests/CapturePolicyTests
     settings:
       base:

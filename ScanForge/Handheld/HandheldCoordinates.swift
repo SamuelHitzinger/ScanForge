@@ -69,6 +69,17 @@ enum HandheldCoordinates {
                       width: abs(a.x - b.x) * w, height: abs(a.y - b.y) * h)
     }
 
+    /// A native normalised point on the preview (the inverse of `previewTap`).
+    static func previewPoint(_ p: CGPoint, view: CGSize, native: CGSize,
+                             rotation: Rotation, mirrored: Bool, aspectFill: Bool) -> CGPoint {
+        let a = displayPoint(p, rotation: rotation, mirrored: mirrored)
+        let size = displaySize(native, rotation: rotation)
+        let scale = aspectFill ? max(view.width / size.width, view.height / size.height)
+                               : min(view.width / size.width, view.height / size.height)
+        let w = size.width * scale, h = size.height * scale
+        return CGPoint(x: (view.width - w) / 2 + a.x * w, y: (view.height - h) / 2 + a.y * h)
+    }
+
     static func roi(_ r: CGRect) -> [Double] {
         let b = r.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         return [Double(b.minX), Double(b.minY), Double(b.maxX), Double(b.maxY)]

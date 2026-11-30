@@ -25,6 +25,7 @@ class HullView:
     K: np.ndarray            # intrinsics of ``labels``
     T_CO: np.ndarray         # object -> camera
     labels: np.ndarray       # uint8 categorical map
+    free_space_limit: np.ndarray | None = None  # axial metres; infinity where depth cannot veto a background ray
 
 
 @dataclass
@@ -89,6 +90,8 @@ def carve(views: list[HullView], lo, hi, *, voxel: float, segment: int = 1, marg
         h, w = keep.shape
         keep_t = torch.as_tensor(keep, device=device)
         known_t = torch.as_tensor(known, device=device)
+        limit = (torch.as_tensor(view.free_space_limit, device=device)
+                 if view.free_space_limit is not None else None)
         P = torch.as_tensor(np.asarray(view.K, float) @ np.asarray(view.T_CO, float)[:3], device=device,
                             dtype=torch.float32)
         for s in range(0, len(grid), chunk):
@@ -100,6 +103,10 @@ def carve(views: list[HullView], lo, hi, *, voxel: float, segment: int = 1, marg
             inside_image = (z > 1e-6) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
             u, v = u.clamp(0, w - 1), v.clamp(0, h - 1)
             opinion = inside_image & known_t[v, u]
+            if limit is not None:
+                # A background label says nothing about free space behind a
+                # nearer measured surface (e.g. a finger crossing the box).
+                opinion &= keep_t[v, u] | (z <= limit[v, u])
             seen[s:s + chunk] += opinion.to(torch.int16)
             outside[s:s + chunk] += (opinion & ~keep_t[v, u]).to(torch.int16)
     shape = tuple(int(n) for n in dims)

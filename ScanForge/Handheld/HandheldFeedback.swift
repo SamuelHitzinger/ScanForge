@@ -31,12 +31,25 @@ final class HandheldFeedback {
         var distanceState = "unavailable"
         var distanceAge: Double?
         var distanceExpiresAt: Double?
+        /// Added objects of a multi-tap scan (docs/SCAN-MODES.md), in the order they were tapped.
+        var companions: [Companion] = []
         /// Consumers must also expire a published reading when callbacks stop.
         /// Legacy experimental sources have no new expiry policy.
         func freshDistance(at time: Double) -> Double? {
             if let distanceExpiresAt, !time.isFinite || time >= distanceExpiresAt { return nil }
             return distance
         }
+    }
+
+    /// An object that moves together with the selected one: its own box tracker, never re-acquired once lost.
+    struct Companion: Equatable {
+        var roi: CGRect
+        var tracking: Bool
+    }
+
+    private struct CompanionTracker {
+        let request: VNTrackObjectRequest
+        let handler: VNSequenceRequestHandler
     }
 
     /// Provisional thresholds, pending real data (tune on the E1 clips).
@@ -82,6 +95,9 @@ final class HandheldFeedback {
     private var distanceAssociation = CalibratedDistance()
     private var lastDistance: (value: Double, time: Double)?
     private var associationResetReason = "new_source"
+    /// Parallel to `state.companions`; nil once that object is lost.
+    private var companionTrackers: [CompanionTracker?] = []
+    private var companionGeneration = UUID()
 
     /// `queue` is the capture source's queue (every frame arrives there).
     init(queue: DispatchQueue, calibratedRear: Bool = false, fps: Double = 30) {
@@ -141,10 +157,98 @@ final class HandheldFeedback {
         }
     }
 
+    /// Surface mode: follow the region the user dragged over, its bounding `box` on the preview image `frame`, with
+    /// the same tracker (no instance segmentation: a region of a table is not an object).
+    func seed(box: CGRect, frame: LabSeedFrame, completion: @escaping () -> Void) {
+        queue.async { [self] in
+            seedGeneration = UUID()
+            request = nil
+            clearDistanceAssociation(reason: "seed_region")
+            startTracker(box, time: frame.time, keepLost: false)
+            if let request { try? handler.perform([request], on: frame.pixelBuffer, orientation: .up) }
+            completion()
+        }
+    }
+
+    // MARK: - Added objects (multi-tap)
+
+    /// Adds an object that moves with the selected one, tapped on the preview image `frame`. `completion(true)` once
+    /// its tracker runs (any thread). Never more than MultiTapSelection.maxObjects objects in all.
+    func addCompanion(at point: CGPoint, frame: LabSeedFrame, completion: @escaping (Bool) -> Void) {
+        queue.async { [self] in
+            guard MultiTapSelection.canAdd(added: state.companions.count) else { completion(false); return }
+            let generation = companionGeneration
+            let useSeedDepth = !calibratedRear
+            seedQueue.async { [weak self] in
+                let box = Self.instanceBox(frame.pixelBuffer, at: point)
+                    ?? Self.fallbackBox(at: point, frame: frame, useDepth: useSeedDepth)
+                self?.queue.async { [weak self] in
+                    guard let self, self.companionGeneration == generation,
+                          MultiTapSelection.canAdd(added: self.state.companions.count) else { completion(false); return }
+                    let request = VNTrackObjectRequest(detectedObjectObservation:
+                        VNDetectedObjectObservation(boundingBox: HandheldCoordinates.nativeBoxToVision(box)))
+                    request.trackingLevel = .accurate
+                    let handler = VNSequenceRequestHandler()
+                    // Initialise the sequence on the tapped image, as for the first object.
+                    try? handler.perform([request], on: frame.pixelBuffer, orientation: .up)
+                    self.companionTrackers.append(CompanionTracker(request: request, handler: handler))
+                    self.state.companions.append(Companion(roi: box, tracking: true))
+                    completion(true)
+                }
+            }
+        }
+    }
+
+    /// Removes the added object at `index` (any thread).
+    func removeCompanion(at index: Int) {
+        queue.async { [self] in
+            guard state.companions.indices.contains(index), companionTrackers.indices.contains(index) else { return }
+            companionTrackers.remove(at: index)
+            state.companions.remove(at: index)
+        }
+    }
+
+    /// Stops following the added objects (any thread): after their taps were committed, or for a new selection.
+    func clearCompanions() {
+        queue.async { [self] in
+            companionGeneration = UUID()
+            companionTrackers = []
+            state.companions = []
+        }
+    }
+
+    /// Capture queue: one tracking step of every added object on the same image as the first object.
+    private func trackCompanions(_ pb: CVPixelBuffer) {
+        for index in companionTrackers.indices {
+            guard let tracker = companionTrackers[index] else { continue }
+            var box: CGRect?
+            do {
+                try tracker.handler.perform([tracker.request], on: pb, orientation: .up)
+                if let observation = tracker.request.results?.first as? VNDetectedObjectObservation {
+                    tracker.request.inputObservation = observation
+                    if observation.confidence >= Limits.minConfidence {
+                        box = HandheldCoordinates.visionBoxToNative(observation.boundingBox)
+                    }
+                }
+            } catch {
+                // A failed track is a loss.
+            }
+            if let b = box, b.width > 0.01, b.height > 0.01, b.midX > 0, b.midX < 1, b.midY > 0, b.midY < 1 {
+                state.companions[index] = Companion(roi: b.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)),
+                                                    tracking: true)
+            } else {
+                companionTrackers[index] = nil
+                state.companions[index].tracking = false
+            }
+        }
+    }
+
     /// Stops tracking (any thread).
     func reset() {
         queue.async { [self] in
             seedGeneration = UUID()
+            companionGeneration = UUID()
+            companionTrackers = []
             lostAt = nil
             request = nil
             grid = nil
@@ -174,6 +278,7 @@ final class HandheldFeedback {
             if state.tracking, let roi = state.roi { frame.info["roi"] = HandheldCoordinates.roi(roi) }
             return
         }
+        if !companionTrackers.isEmpty { trackCompanions(pb) }
 
         var box: CGRect?
         do {

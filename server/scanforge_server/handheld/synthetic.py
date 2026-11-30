@@ -76,7 +76,8 @@ RAW_FORMAT = "scanforge-synthetic-raw"
 LABELS = {0: "background", 1: "target", 2: "hand", 3: "distractor", 4: "occluder", 5: "table"}
 SCENARIOS = ("turntable_hand", "camera_orbit", "both", "regrip", "setdown", "clutter",
              "release_recontact", "support_contact", "feature_covered", "underside",
-             "same_depth_distractor", "foreground_crossing", "exit_reentry", "locally_symmetric", "co_motion")
+             "same_depth_distractor", "foreground_crossing", "exit_reentry", "locally_symmetric", "co_motion",
+             "surface_sweep", "room_walk")
 AMBIGUOUS = ("feature_covered", "locally_symmetric", "co_motion")
 EVENTS = {"regrip": [("regrip", .4, .6)],
           "setdown": [("set_down", .2, .4), ("pick_up", .6, .8)],
@@ -533,6 +534,22 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
         "motion_format": {"quaternion": "xyzw", "direction": "device_to_reference",
                           "reference_frame": "z_up", "clock_domain": "host_uptime_s", "hz": 100},
     }
+    if meta.get("scene_request"):                           # Scene mode: no selection (SCAN-MODES.md)
+        manifest["scan_request"] = {
+            "schema": "scanforge-scan-request-v1", "mode": "scene",
+            "target": {"id": "scene-1", "kind": "static_world"}, "tracking": {"source": "static_world"},
+            "selections": [], "calibration_groups": [{"id": "g1", "frames": "all"}]}
+    if meta.get("surface_region"):                          # Surface mode: the phone's rectangle (SCAN-MODES.md)
+        first = manifest["seed"]
+        region = meta["surface_region"]
+        manifest["scan_request"] = {
+            "schema": "scanforge-scan-request-v1", "mode": "surface",
+            "target": {"id": "surface-1", "kind": "static_world"}, "tracking": {"source": "static_world"},
+            "selections": [{"id": "r1", "kind": "rectangle", "frame_id": first["frame_id"], "t": first["t"],
+                            "image_revision": "native-v1",
+                            "geometry": {"corners": region["corners"], "plane": region["plane"]},
+                            "operation": "include", "roles": ["tracking", "output"], "scope": "region"}],
+            "calibration_groups": [{"id": "g1", "frames": "all"}]}
     if meta.get("taps"):                                    # several taps: the phone's scan request (SCAN-MODES.md)
         first = manifest["seed"]
         manifest["scan_request"] = {
@@ -551,7 +568,8 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
     shutil.copytree(raw / "labels", gt / "labels")
     if (raw / "instances").is_dir():
         shutil.copytree(raw / "instances", gt / "instances")
-    for name in ("poses.json", "object.ply", "companion.ply", "hand.ply", "hand_poses.json"):
+    for name in ("poses.json", "object.ply", "companion.ply", "companion_poses.json", "hand.ply", "hand_poses.json",
+                 "scene.ply"):
         if (raw / name).exists():
             shutil.copy2(raw / name, gt / name)
     _json(gt / "meta.json", {
@@ -561,6 +579,7 @@ def pack(raw_dir: Path, out_dir: Path, noise: str | DepthNoise | None = "iphone_
         "connectable": meta.get("connectable"), "observability": meta.get("observability"),
         "split": meta.get("split"), "variant": meta.get("variant"), "variant_factors": meta.get("variant_factors"),
         "grips": meta.get("grips", []),
+        **({"surface_region": meta["surface_region"]} if meta.get("surface_region") else {}),
         "hand_poses": "hand_poses.json" if (gt / "hand_poses.json").exists() else None,
         "rgb_size": [W, H], "depth_size": [w, h], "K": K, "camera_position": position, "mirrored": mirrored,
         "seed": manifest["seed"], "phases": phases, "frames": n, "recording": "../recording",
@@ -719,6 +738,19 @@ def _albedo(tex: dict, p: np.ndarray, face: np.ndarray) -> np.ndarray:
         rings = np.sin(2 * np.pi * np.linalg.norm(uv - 0.01, axis=1) / 0.011) > 0.5
         dark = np.select([motif == 0, motif == 1, motif == 2, motif == 3], [stripes, dots, checker, rings])
         out = np.where(dark[:, None], out * 0.35 + 0.05 * fine[:, None], out * (0.85 + 0.3 * fine)[:, None])
+    elif kind == "continuous":   # one matte texture in 3-D: no face seams, no repeat at object scale
+        hue = np.stack([_fbm(p * 14.0, seed + 31 * c) for c in range(3)], axis=1)
+        v = _fbm(p * tex.get("freq", 60.0), seed)
+        fine = _vnoise(p * 220.0, seed + 5)
+        out = (0.12 + 0.88 * hue) * ((0.45 + 0.8 * v) * (0.85 + 0.3 * fine))[:, None]
+        blot = _fbm(p * 140.0, seed + 21, octaves=2)        # dense dark blotches, a few mm, on every face
+        out = np.where((blot > 0.6)[:, None], out * 0.3, out)
+        cell = np.floor(p / 0.012)                         # dark spots of random size and place (3-D cells)
+        r = _hash(cell[:, 0], cell[:, 1], cell[:, 2], seed + 9)
+        centre = (cell + 0.25 + 0.5 * np.stack([_hash(cell[:, 0], cell[:, 1], cell[:, 2], seed + 11 + c)
+                                               for c in range(3)], axis=1)) * 0.012
+        spots = (np.linalg.norm(p - centre, axis=1) < 0.0015 + 0.0025 * r) & (r > 0.3)
+        out = np.where(spots[:, None], out * 0.25, out)
     elif kind == "noise":
         v = _fbm(p * tex.get("freq", 30.0), seed)[:, None]
         fine = _vnoise(p * tex.get("freq", 30.0) * 6, seed + 3)[:, None]
@@ -968,9 +1000,40 @@ class SceneSpec:
     # a two-tap scan request and the truth an instance map (instances/: 1 target, 2 companion).
     companion: str | None = None
     companion_motion: float = 1.0      # scales the independent companion's turn and slide
+    # Milestone 2 redesign fixtures (SCAN-MODES.md section 7). The defaults render exactly the fixtures above.
+    # companion_path, independent only (u = 0..1 over the scan, k = companion_motion):
+    #   turn_slide: turns 120k deg about its own vertical axis and slides 4k cm along y and back (the first fixture);
+    #   turn: turns 120k deg in place;   slide: slides 4k cm along y and stays;   drift: 1.5k cm and 8k deg, linear;
+    #   return: turns 90k deg and slides 4k cm, then back to where it started;
+    #   knock: 3k cm and 30k deg within companion_window of the scan, then stays;
+    #   excursion: out to 3k cm and 30k deg and back again, all within companion_window.
+    companion_path: str = "turn_slide"
+    companion_window: tuple[float, float] = (0.45, 0.55)
+    # distinct: the smaller box with its own texture; similar: the target's size, shape and texture (a twin);
+    # symmetric: a plain, untextured cylinder (its turn about its axis is unobservable)
+    companion_style: str = "distinct"
+    companion_gap: float = 0.03        # free space between the two (0 = in contact; then only "slide" moves it)
+    companion_hidden: tuple[tuple[float, float], ...] = ()   # companion not rendered (seconds from the first frame)
+    # faces: each box face its own colour and motif; continuous: one matte, non-repeating texture across faces
+    texture: str = "faces"
+    orbit_flip: bool = False
+    target_scale: float = 1.0          # the target (body and tab) scaled about its centre (Small mode: 0.25 = 23 x 15 x 30 mm)           # camera_orbit only: the target lies upside down (a flip pass, SCAN-MODES.md M4)
 
 
 VISIBLE_FRACTION = 0.002            # target_visible / hand_visible: >= 0.2 % of the image
+# surface_sweep (Surface mode): the selected table region (world x, y; table top z = 0), relief blocks inside it
+# ((centre x, y), (half x, y, z)) and where the box stands, outside the region.
+SURFACE_REGION = ((-0.11, -0.07), (0.11, -0.07), (0.11, 0.07), (-0.11, 0.07))
+SURFACE_RELIEF = (((-0.05, 0.0), (0.035, 0.025, 0.005)), ((0.05, 0.015), (0.025, 0.02, 0.002)))
+SURFACE_BOX_AT = (0.2, 0.16)
+SURFACE_DISTANCE = 0.4
+# room_walk (Scene mode): a 3.2 x 2.8 m room, 2.2 m high, with shelves and a table; the target box stands on the table
+# as a static object to keep; a passer-by crosses during the middle of the walk; the phone walks a loop looking out.
+ROOM_HALF = (1.6, 1.4, 1.1)
+ROOM_TABLE = ((0.9, 0.6), (0.4, 0.3), 0.75)          # centre, half extents, top height
+ROOM_LOOP = (0.55, 1.35)                              # radius, eye height
+ROOM_PASSER = ((-1.0, -0.9), (1.0, -0.9), (0.55, 0.85))   # from, to, during these shares of the walk (in view)
+FLIP_LIFT = 0.0                     # orbit_flip: the tab sticks out of a side, so the box rests on its top
 SEED_MIN_GAIN = 0.75                # the seed tap needs a well exposed frame
 _CUT_RAMP_S = 0.15                  # border_cut eases in and out over this long (at most a quarter)
 
@@ -1048,7 +1111,9 @@ def _variant(spec: SceneSpec) -> int:
 
 def _half(spec: SceneSpec) -> tuple[float, float, float]:
     v = _variant(spec)
-    return (.045 + .001 * (v % 4), .03 + .001 * ((v // 2) % 5), .06 + .001 * (v % 7))
+    half = (.045 + .001 * (v % 4), .03 + .001 * ((v // 2) % 5), .06 + .001 * (v % 7))
+    k = spec.target_scale
+    return half if k == 1.0 else tuple(k * h for h in half)
 
 
 COMPANION_LABEL = 6                 # render-internal; written as target (1) in labels and as 2 in instances
@@ -1056,35 +1121,100 @@ COMPANION_HALF = (0.03, 0.025, 0.04)
 COMPANION_GAP = 0.03                # free space between the target's +x face and the companion's -x face
 
 
+COMPANION_PATHS = ("turn_slide", "turn", "slide", "drift", "return", "knock", "excursion")
+COMPANION_STYLES = ("distinct", "similar", "symmetric")
+TEXTURES = ("faces", "continuous")
+SYMMETRIC_SIZE = (0.03, 0.04)       # symmetric companion: cylinder radius, half height
+
+
+def _continuous_tex(seed: int, freq: float) -> dict:
+    return {"kind": "continuous", "colors": [], "seed": seed, "freq": freq}
+
+
+def _companion_half(spec: SceneSpec) -> tuple[float, float, float]:
+    if spec.companion_style == "similar":
+        return _half(spec)
+    if spec.companion_style == "symmetric":
+        return (SYMMETRIC_SIZE[0], SYMMETRIC_SIZE[0], SYMMETRIC_SIZE[1])
+    return COMPANION_HALF
+
+
 def _companion_prims(spec: SceneSpec) -> list[_Prim]:
-    """A smaller, differently textured box with its own tab, so that its pose is not ambiguous."""
+    """A smaller, differently textured box with its own tab, so that its pose is not ambiguous (distinct); the
+    target's twin (similar); or a plain cylinder without a tab (symmetric)."""
+    if spec.companion_style == "similar":
+        return [_Prim(p.kind, p.size, "companion", p.T_BP, COMPANION_LABEL, p.tex) for p in _target_prims(spec)]
+    if spec.companion_style == "symmetric":
+        return [_Prim("cylinder", SYMMETRIC_SIZE, "companion", _T(), COMPANION_LABEL,
+                      {"kind": "solid", "colors": [(0.62, 0.6, 0.58)]})]
     v = _variant(spec)
     colors = np.roll(np.asarray(_FACE_COLORS), (v + 3) % 6, axis=0).tolist()
-    tex = {"kind": "faces", "colors": colors, "seed": spec.seed + 13 + 37 * v, "freq": 55 + v % 11}
+    tex = ({"kind": "faces", "colors": colors, "seed": spec.seed + 13 + 37 * v, "freq": 55 + v % 11}
+           if spec.texture == "faces" else _continuous_tex(spec.seed + 13 + 37 * v, 55 + v % 11))
     body = _Prim("box", COMPANION_HALF, "companion", _T(), COMPANION_LABEL, tex)
     tab = _Prim("box", (.012, .01, .012), "companion", _T(t=[0, COMPANION_HALF[1] + .006, .015]), COMPANION_LABEL, tex)
     return [body, tab]
 
 
 def _companion_T(spec: SceneSpec, phase: str, u: float) -> np.ndarray:
-    """The companion in the target's object frame. Independent: during the scan it turns 120 deg about its own
-    vertical axis and slides 4 cm along y, which the target's frame cannot explain."""
-    T = _T(t=[_half(spec)[0] + COMPANION_GAP + COMPANION_HALF[0], 0.0, 0.0])
+    """The companion in the target's object frame. Independent: during the scan it moves on its own along
+    ``companion_path`` (SceneSpec), which the target's frame cannot explain."""
+    T = _T(t=[_half(spec)[0] + spec.companion_gap + _companion_half(spec)[0], 0.0, 0.0])
     if spec.companion == "independent" and phase == "scan":
-        k = spec.companion_motion
-        T = T @ _T(_rot([0, 0, 1], 120.0 * k * u), [0.0, 0.04 * k * math.sin(math.pi * u), 0.0])
+        k, path, z = spec.companion_motion, spec.companion_path, [0, 0, 1]
+        if path == "turn_slide":
+            T = T @ _T(_rot(z, 120.0 * k * u), [0.0, 0.04 * k * math.sin(math.pi * u), 0.0])
+        elif path == "turn":
+            T = T @ _T(_rot(z, 120.0 * k * u))
+        elif path == "slide":
+            T = T @ _T(t=[0.0, 0.04 * k * _smooth(u), 0.0])
+        elif path == "drift":
+            T = T @ _T(_rot(z, 8.0 * k * u), [0.0, 0.015 * k * u, 0.0])
+        elif path == "return":
+            s = math.sin(math.pi * u)
+            T = T @ _T(_rot(z, 90.0 * k * s), [0.0, 0.04 * k * s, 0.0])
+        elif path == "excursion":
+            a, b = spec.companion_window
+            s = math.sin(math.pi * min(max((u - a) / (b - a), 0.0), 1.0))
+            T = T @ _T(_rot(z, 30.0 * k * s), [0.0, 0.03 * k * s, 0.0])
+        else:                                                # knock
+            w = _ramp(u, *spec.companion_window)
+            T = T @ _T(_rot(z, 30.0 * k * w), [0.0, 0.03 * k * w, 0.0])
     return T
+
+
+def _validate_companion(spec: SceneSpec) -> None:
+    if spec.texture not in TEXTURES:
+        raise ValueError(f"texture must be one of {', '.join(TEXTURES)}")
+    if spec.companion_path not in COMPANION_PATHS:
+        raise ValueError(f"companion_path must be one of {', '.join(COMPANION_PATHS)}")
+    if spec.companion_style not in COMPANION_STYLES:
+        raise ValueError(f"companion_style must be one of {', '.join(COMPANION_STYLES)}")
+    a, b = spec.companion_window
+    if not 0 <= a < b <= 1:
+        raise ValueError("companion_window must be (a, b) with 0 <= a < b <= 1")
+    if not math.isfinite(spec.companion_gap) or spec.companion_gap < 0:
+        raise ValueError("companion_gap must be >= 0")
+    if spec.companion == "independent" and spec.companion_path != "slide" and spec.companion_gap < 0.015:
+        raise ValueError("a companion this close can only slide (a turn would push into the target)")
+    for iv in spec.companion_hidden:
+        if len(iv) != 2 or not all(isinstance(x, (int, float)) and math.isfinite(x) for x in iv) or not 0 <= iv[0] < iv[1]:
+            raise ValueError(f"companion_hidden intervals must be (t0, t1) with 0 <= t0 < t1, not {iv!r}")
 
 
 def _target_prims(spec: SceneSpec) -> list[_Prim]:
     v, half = _variant(spec), _half(spec)
     colors = np.roll(np.asarray(_FACE_COLORS), v % 6, axis=0).tolist()
-    tex = {"kind": "faces", "colors": colors, "seed": spec.seed + 7 + 31 * v, "freq": 70 + v % 13}
+    freq = 70 + v % 13 if spec.target_scale == 1.0 else (70 + v % 13) / spec.target_scale   # texture scales too
+    tex = ({"kind": "faces", "colors": colors, "seed": spec.seed + 7 + 31 * v, "freq": freq}
+           if spec.texture == "faces" else _continuous_tex(spec.seed + 7 + 31 * v, freq))
     keyed = spec.scenario in ("feature_covered", "locally_symmetric")
     body = _Prim("cylinder" if keyed else "box", (half[0], half[2]) if keyed else half,
                  "target", _T(), 1, {"kind": "solid", "colors": [colors[0]]} if keyed else tex)
     # A raised, textured tab breaks shape symmetry; covering it makes the cylinder ambiguous.
-    tab = _Prim("box", (.016, .012, .014), "target", _T(t=[0, -(half[0] if keyed else half[1]) - .006, .025]), 1, tex)
+    k = spec.target_scale
+    tab = _Prim("box", (.016 * k, .012 * k, .014 * k), "target",
+                _T(t=[0, -(half[0] if keyed else half[1]) - .006 * k, .025 * k]), 1, tex)
     return [body, tab]
 
 
@@ -1131,7 +1261,43 @@ def _hand_prims(body: str, grip: str, half=BOX_HALF, color=None) -> list[_Prim]:
     return out
 
 
+def _room_prims(spec: SceneSpec) -> list[_Prim]:
+    """room_walk: floor, walls, a sky dome over the open top, shelves along two walls, a table; the target stands on it
+    (the target prims follow T_WO). A passer-by (label 4, body "occluder") is added when it is in view."""
+    s = spec.seed + 31 * _variant(spec)
+    hx, hy, hz = ROOM_HALF
+    noise = lambda k, a, b, f: {"kind": "noise", "colors": [a, b], "seed": s + k, "freq": f}  # noqa: E731
+    prims = [_Prim("dome", (4.0,), "world", _T(), 0, noise(200, (0.7, 0.72, 0.75), (0.85, 0.85, 0.82), 3.0)),
+             _Prim("rect", (hx, hy), "world", _T(), 5, {"kind": "wood", "colors": [(0.4, 0.3, 0.2), (0.65, 0.5, 0.35)],
+                                                        "seed": s + 201})]
+    walls = [((hx, 0, hz), (0.01, hy, hz)), ((-hx, 0, hz), (0.01, hy, hz)), ((0, hy, hz), (hx, 0.01, hz)),
+             ((0, -hy, hz), (hx, 0.01, hz))]
+    palette = [((0.8, 0.75, 0.6), (0.35, 0.4, 0.5)), ((0.7, 0.8, 0.7), (0.3, 0.35, 0.3)),
+               ((0.85, 0.7, 0.7), (0.45, 0.3, 0.3)), ((0.75, 0.75, 0.85), (0.3, 0.3, 0.45))]
+    for k, ((x, y, z), half) in enumerate(walls):
+        prims.append(_Prim("box", half, "world", _T(t=[x, y, z]), 0, noise(210 + k, *palette[k], 18.0)))
+    # shelves: boxes along the +x and -y walls, repeated (repetition is one of Scene's hard cases)
+    for k in range(4):
+        prims.append(_Prim("box", (0.15, 0.3, 0.45), "world", _T(t=[hx - 0.16, -0.9 + 0.62 * k, 0.45]), 0,
+                           {"kind": "faces", "colors": _FACE_COLORS, "seed": s + 230 + k, "freq": 25.0}))
+        prims.append(_Prim("box", (0.3, 0.12, 0.35), "world", _T(t=[-1.0 + 0.7 * k, -hy + 0.13, 0.35]), 0,
+                           {"kind": "faces", "colors": _FACE_COLORS[::-1], "seed": s + 240 + k, "freq": 25.0}))
+    (tx, ty), (thx, thy), top = ROOM_TABLE
+    prims.append(_Prim("box", (thx, thy, 0.02), "world", _T(t=[tx, ty, top - 0.02]), 5,
+                       {"kind": "wood", "colors": [(0.45, 0.28, 0.14), (0.7, 0.5, 0.3)], "seed": s + 102}))
+    prims.append(_Prim("box", (0.03, 0.03, (top - 0.04) / 2), "world", _T(t=[tx, ty, (top - 0.04) / 2]), 5,
+                       {"kind": "solid", "colors": [(0.3, 0.2, 0.1)]}))
+    prims.extend(_target_prims(spec))
+    prims.append(_Prim("cylinder", (0.2, 0.8), "occluder", _T(t=[0, 0, 0.8]), 4,
+                       noise(250, (0.2, 0.25, 0.5), (0.6, 0.55, 0.5), 12.0)))
+    prims.append(_Prim("ellipsoid", (0.11, 0.11, 0.13), "occluder", _T(t=[0, 0, 1.73]), 4,
+                       noise(251, (0.85, 0.65, 0.55), (0.6, 0.45, 0.4), 20.0)))
+    return prims
+
+
 def _static_prims(spec: SceneSpec) -> list[_Prim]:
+    if spec.scenario == "room_walk":
+        return _room_prims(spec)
     s = spec.seed + 31 * _variant(spec)
     prims = [_Prim("dome", (1.6,), "world", _T(), 0, {"kind": "noise", "colors": [(0.55, 0.6, 0.65), (0.8, 0.75, 0.65)],
                                                        "seed": s + 101, "freq": 4.0}),
@@ -1160,6 +1326,11 @@ def _static_prims(spec: SceneSpec) -> list[_Prim]:
                            {"kind": "noise", "colors": [(0.1, .55, .2), (.6, .9, .5)], "seed": s + 15}))
     if spec.scenario == "feature_covered":
         prims.extend(_hand_prims("feature_hand", "feature", _half(spec), spec.hand_color))
+    if spec.scenario == "surface_sweep":                  # relief on the table inside the selected region
+        for k, (centre, half) in enumerate(SURFACE_RELIEF):
+            prims.append(_Prim("box", half, "world", _T(t=[centre[0], centre[1], half[2]]), 5,
+                               {"kind": "noise", "colors": [(0.85, 0.8, 0.7), (0.25, 0.3, 0.45)], "seed": s + 40 + k,
+                                "freq": 45.0}))
     return prims
 
 
@@ -1189,7 +1360,7 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
     cam = {"az": -90.0, "el": 15.0, "dist": spec.distance_m, "tremor_m": 0.0006, "roll_deg": 0.8}
     occluder = None
 
-    def hand(name, grip, T_WO, d=0.0):
+    def hand(name, grip, T_WO, d=0.0):  # noqa: E306
         """Hand on the object, or ``d`` metres back from its contact pose (and raised)."""
         hands[name] = (_T(t=[0, 0, 0.6 * d]) @ T_WO @ _grip_T(grip, half) @ _T(t=[0, 0, -d]), grip)
         if d == 0.0:
@@ -1208,6 +1379,8 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
             cam.update(az=-90.0 + 20.0 * math.sin(2 * math.pi * u), el=15.0 + 8.0 * u)
     elif sc == "camera_orbit":
         T_WO = _T(_rot([0, 0, 1], 20.0), [0, 0, half[2]])
+        if spec.orbit_flip:                               # turned over where it stood: it rests on its top
+            T_WO = _T(_rot([0, 0, 1], 20.0) @ _rot([1, 0, 0], 180.0), [0, 0, half[2] + FLIP_LIFT])
         cam.update(az=-90.0 + 360.0 * u, el=20.0 + 15.0 * math.sin(math.pi * u),
                    dist=spec.distance_m * (1 + 0.08 * math.sin(2 * math.pi * u)))
     elif sc == "regrip":
@@ -1244,6 +1417,18 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
         T_WO = _held(180 * _ramp(u, .3, .8) if sc == "locally_symmetric" else 30 * u)
         hand("hand0", "below", T_WO)
         cam.update(tremor_m=0.0, roll_deg=0.0)
+    elif sc == "room_walk":
+        (tx, ty), _, top = ROOM_TABLE
+        T_WO = _T(_rot([0, 0, 1], 20.0), [tx, ty, top + half[2]])
+        cam.update(roll_deg=0.5)
+        a, b, (u0, u1) = ROOM_PASSER
+        if phase == "scan" and u0 <= u <= u1:
+            w = (u - u0) / (u1 - u0)
+            occluder = _T(_rot([0, 0, 1], 0.0), [a[0] + w * (b[0] - a[0]), a[1] + w * (b[1] - a[1]), 0.0])
+    elif sc == "surface_sweep":
+        # Surface mode: the box stands beside the selected region; the phone sweeps over the region looking down.
+        T_WO = _T(_rot([0, 0, 1], 20.0), [SURFACE_BOX_AT[0], SURFACE_BOX_AT[1], half[2]])
+        cam.update(az=-90.0 + 50.0 * (u - 0.5), el=62.0, dist=SURFACE_DISTANCE)
     elif sc in ("same_depth_distractor", "foreground_crossing", "exit_reentry", "co_motion"):
         T_WO = _held(65 * u if sc != "co_motion" else 0)
         hand("hand0", "below", T_WO)
@@ -1252,6 +1437,8 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
         raise ValueError(f"unknown scenario {sc!r} (have {', '.join(SCENARIOS)})")
 
     P = T_WO[:3, 3].copy()                                  # the phone follows the nominal position
+    if sc == "surface_sweep":                             # ... except over a surface: it looks along the region
+        P = np.array([-0.05 + 0.1 * u, 0.01 * math.sin(2 * math.pi * u), 0.0]) if phase == "scan" else np.zeros(3)
     amp = {"settle": 1.0, "upright": 0.3, "scan": 1.0}[phase]
     if attached and sc != "co_motion":                    # held: hand tremor moves object + hands
         dt, dR = _tremor(t, spec.seed + 1, 0.0005 * amp, 0.3 * amp)
@@ -1263,6 +1450,11 @@ def _state(spec: SceneSpec, phase: str, u: float, t: float) -> dict:
         cam["az"] += (_variant(spec) % 11) * math.sin(2 * math.pi * u)
     el, az = math.radians(cam["el"]), math.radians(cam["az"])
     C = P + cam["dist"] * np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])
+    if sc == "room_walk":                                 # a loop in the middle of the room, looking out
+        r, eye = ROOM_LOOP
+        ang = 2 * math.pi * (u if phase == "scan" else 0.0)
+        C = np.array([r * math.cos(ang), r * math.sin(ang), eye])
+        P = C + np.array([math.cos(ang + 0.5), math.sin(ang + 0.5), -0.35])
     dC, _ = _tremor(t, spec.seed + 2, cam["tremor_m"] * amp, 0.0)
     C = C + dC
     roll = cam["roll_deg"] * amp * math.sin(2 * math.pi * 1.3 * t + spec.seed)
@@ -1301,7 +1493,12 @@ def _target_mesh(spec: SceneSpec) -> tuple[np.ndarray, np.ndarray]:
 
 def _companion_mesh(spec: SceneSpec) -> tuple[np.ndarray, np.ndarray]:
     """The companion's exterior in the target's object frame (where it rests before any independent motion)."""
-    v, f = _body_tab_mesh(*_companion_prims(spec))
+    if spec.companion_style == "symmetric":
+        import trimesh
+        m = trimesh.creation.cylinder(radius=SYMMETRIC_SIZE[0], height=2 * SYMMETRIC_SIZE[1], sections=128)
+        v, f = np.asarray(m.vertices), np.asarray(m.faces)
+    else:
+        v, f = _body_tab_mesh(*_companion_prims(spec))
     T = _companion_T(spec, "settle", 0.0)
     return v @ T[:3, :3].T + T[:3, 3], f
 
@@ -1445,6 +1642,7 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
     _validate_edges(spec)
     if spec.companion not in (None, "rigid", "independent"):
         raise ValueError("companion must be None, 'rigid' or 'independent'")
+    _validate_companion(spec)
     raw = Path(raw_dir)
     shutil.rmtree(raw, ignore_errors=True)
     for sub in ("rgb", "depth", "labels") + (("instances",) if spec.companion else ()):
@@ -1461,7 +1659,7 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
     n = len(timeline)
     if n == 0:
         raise ValueError("the scene has no frames")
-    frames, poses_out, grip_frames, hand_poses = [], [], {}, []
+    frames, poses_out, grip_frames, hand_poses, companion_poses = [], [], {}, [], []
     prims_by_hand: dict[str, list[_Prim]] = {}   # each hand body keeps one grip shape
     verts_O = _target_mesh(spec)[0] if spec.border_cut is not None else None
     cut_right = None            # one side for the whole cut, chosen at its first frame
@@ -1493,11 +1691,16 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         body = {"world": np.eye(4), "target": st["T_WO"], "occluder": st["occluder"],
                 **{name: T for name, (T, _) in st["hands"].items()}, **st["extra"]}
         if spec.companion:
-            body["companion"] = st["T_WO"] @ _companion_T(spec, phase, u)
+            T_OC2 = _companion_T(spec, phase, u)
+            body["companion"] = st["T_WO"] @ T_OC2
+            companion_poses.append({"id": i, "T_O_companion": [float(x) for x in T_OC2.ravel()]})
         scene = prims + [p for ps in prims_by_hand.values() for p in ps]
         target_hidden, hand_hidden = _inside(spec.target_hidden, t_rel), _inside(spec.hand_hidden, t_rel)
         if target_hidden or hand_hidden:
             scene = [p for p in scene if not (target_hidden and p.label == 1 or hand_hidden and p.label == 2)]
+        companion_hidden = bool(spec.companion) and _inside(spec.companion_hidden, t_rel)
+        if companion_hidden:
+            scene = [p for p in scene if p.label != COMPANION_LABEL]
         for pr in scene:
             if body.get(pr.body) is not None:
                 local = _inv(body[pr.body] @ pr.T_BP) @ np.append(st["C"], 1.0)
@@ -1528,7 +1731,8 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
                        "target_visible": target_px >= VISIBLE_FRACTION * W * H,
                        "hand_visible": hand_px >= VISIBLE_FRACTION * W * H,
                        "border_cut": touches, "exposure_gain": round(gain, 6),
-                       "target_hidden": target_hidden, "hand_hidden": hand_hidden})
+                       "target_hidden": target_hidden, "hand_hidden": hand_hidden,
+                       **({"companion_hidden": companion_hidden} if spec.companion_hidden else {})})
         poses_out.append({"id": i, "T_CO": [float(x) for x in (_inv(T_WC) @ st["T_WO"]).ravel()],
                           "T_WC": [float(x) for x in T_WC.ravel()], "T_WO": [float(x) for x in st["T_WO"].ravel()]})
 
@@ -1539,7 +1743,7 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
     order = [settle[len(settle) // 2]] + frames[first_scan:] + frames[:first_scan]
     seed_f = next((f for f in order if f["target_visible"] and not f["border_cut"]
                    and f["exposure_gain"] >= SEED_MIN_GAIN), None)
-    if seed_f is None:
+    if seed_f is None and spec.scenario not in ("surface_sweep", "room_walk"):
         raise ValueError("no frame shows the target visible, well exposed and inside the image for the seed tap")
     def interior(mask):
         dist = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3)
@@ -1547,7 +1751,34 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
         return round((sx + 0.5) / W, 6), round((sy + 0.5) / H, 6), float(dist.max())
 
     taps = None
-    if spec.companion:                                      # the seed on the target, a second tap on the companion
+    surface_region = None
+    if spec.scenario == "room_walk":                        # Scene: no tap; the seed is the anchor frame's centre
+        seed_f = settle[len(settle) // 2]
+        x, y = 0.5, 0.5
+        meta_scene = True
+    else:
+        meta_scene = False
+    if spec.scenario == "room_walk":
+        pass
+    elif spec.scenario == "surface_sweep":                  # the rectangle on the settle frame; the seed at its centre
+        if spec.mirrored or spec.camera_position != "back":
+            raise ValueError("surface_sweep is rendered for the back camera, unmirrored")
+        seed_f = settle[len(settle) // 2]
+        T_CW = _inv(np.asarray(poses_out[seed_f["id"]]["T_WC"]).reshape(4, 4))
+        world = np.array([[x, y, 0.0] for x, y in SURFACE_REGION])
+        cam_pts = world @ T_CW[:3, :3].T + T_CW[:3, 3]
+        uv = cam_pts @ K.T
+        uv = uv[:, :2] / uv[:, 2:]
+        corners = [[round((u_ + 0.5) / W, 6), round((v_ + 0.5) / H, 6)] for u_, v_ in uv]
+        if not all(0 <= c <= 1 for xy in corners for c in xy):
+            raise ValueError("the surface region does not fit the seed frame")
+        normal = T_CW[:3, :3] @ np.array([0.0, 0.0, 1.0])
+        offset = float(normal @ T_CW[:3, 3])               # n . x = d for camera points x on the table plane
+        surface_region = {"corners": corners, "corners_world": world.tolist(), "relief": [list(c) + list(h) for c, h in SURFACE_RELIEF],
+                          "plane": {"frame": "camera", "normal": [float(v_) for v_ in normal], "offset_m": offset,
+                                    "rms_m": 0.0, "inlier_fraction": 1.0, "points": 3}}
+        x, y = (round(float(np.mean([c[0] for c in corners])), 6), round(float(np.mean([c[1] for c in corners])), 6))
+    elif spec.companion:                                    # the seed on the target, a second tap on the companion
         inst = cv2.imread(str(raw / "instances" / f"f_{seed_f['id']:06d}.png"), cv2.IMREAD_UNCHANGED)
         x, y, _ = interior(inst == 1)
         cx, cy, depth_px = interior(inst == 2)
@@ -1602,10 +1833,27 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
                          "exposure": [list(x) for x in spec.exposure]},
         "frames": [{k: v for k, v in f.items() if k != "phase"} for f in frames],
     }
+    if surface_region is not None:
+        meta["surface_region"] = surface_region
+    if meta_scene:
+        meta["scene_request"] = True
     if taps is not None:
         meta["taps"] = taps
-        meta["companion"] = {"motion": spec.companion, "half_extents_m": list(COMPANION_HALF),
+        meta["companion"] = {"motion": spec.companion, "half_extents_m": list(_companion_half(spec)),
                              "T_O_companion": [float(x) for x in _companion_T(spec, "settle", 0.0).ravel()]}
+        defaults = SceneSpec()
+        extra = {name: getattr(spec, name) for name in ("companion_motion", "companion_path", "companion_window",
+                                                         "companion_style", "companion_gap", "companion_hidden")
+                 if getattr(spec, name) != getattr(defaults, name)}
+        if extra:                                           # the redesign's fixtures; earlier ones stay unchanged
+            meta["companion"].update({k: ([list(x) for x in v] if k == "companion_hidden" else
+                                          list(v) if isinstance(v, tuple) else v) for k, v in extra.items()})
+    if spec.texture != "faces":
+        meta["texture"] = spec.texture
+    if spec.orbit_flip:
+        meta["orbit_flip"] = True
+    if spec.target_scale != 1.0:
+        meta["target_scale"] = spec.target_scale
     (raw / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     (raw / "poses.json").write_text(json.dumps({"frames": poses_out}), encoding="utf-8")
     grip_ids = {(g["hand"], g["name"]): g["grip"] for g in grips}
@@ -1614,8 +1862,27 @@ def render_raw(raw_dir: Path, spec: SceneSpec) -> Path:
             hnd["grip"] = grip_ids[(hnd["hand"], hnd.pop("name"))]
     _json(raw / "hand_poses.json", {"frames": hand_poses})
     write_ply(raw / "object.ply", *_target_mesh(spec))
+    if spec.scenario == "room_walk":                        # every static surface of the room, world frame
+        T_WO0 = np.asarray(poses_out[0]["T_WO"]).reshape(4, 4)
+        verts, faces, offset = [], [], 0
+        for pr in _room_prims(spec):
+            if pr.body == "occluder" or pr.kind == "dome":
+                continue
+            if pr.kind == "rect":                           # the floor: a flat rectangle at its frame's z = 0
+                hx, hy = pr.size
+                v = np.array([[-hx, -hy, 0], [hx, -hy, 0], [hx, hy, 0], [-hx, hy, 0]], float)
+                v = v @ pr.T_BP[:3, :3].T + pr.T_BP[:3, 3]
+                f = np.array([[0, 1, 2], [0, 2, 3]])
+            else:
+                v, f = _prim_mesh(pr)                       # in the body frame (T_BP applied)
+            T = T_WO0 if pr.body == "target" else np.eye(4)
+            verts.append(v @ T[:3, :3].T + T[:3, 3])
+            faces.append(f + offset)
+            offset += len(v)
+        write_ply(raw / "scene.ply", np.concatenate(verts), np.concatenate(faces))
     if spec.companion:
         write_ply(raw / "companion.ply", *_companion_mesh(spec))
+        _json(raw / "companion_poses.json", {"frame": "target object frame O", "frames": companion_poses})
     if grips:
         verts, faces, tags, offset = [], [], [], 0
         for g in grips:

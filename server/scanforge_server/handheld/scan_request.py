@@ -449,12 +449,118 @@ def multi_tap_enabled() -> bool:
     return bool(getattr(settings, "hh_multi_tap", False))
 
 
+def modes_enabled() -> set[str]:
+    """The new modes this server runs (SCANFORGE_HH_MODES, experiment only): names from EXPERIMENTS."""
+    from ..config import settings
+
+    raw = getattr(settings, "hh_modes", "") or ""
+    return {name.strip().lower() for name in str(raw).split(",") if name.strip()}
+
+
+EXPERIMENTS = ("surface", "part_lasso", "flip_join", "small_object", "large_object", "scene")
+
+
+def _check_surface(request: dict) -> None:
+    """Surface (milestone 3): one included rectangle that serves tracking and output, posed from the static world,
+    from one calibration group (one pass). The rectangle is drawn on the recorded frame the phone also states as its
+    seed (the seed tap at the rectangle's centre keeps ingest's frame choice unchanged)."""
+    selections = request["selections"]
+    if (len(selections) != 1 or selections[0]["kind"] != "rectangle" or selections[0]["operation"] != "include"
+            or selections[0]["roles"] != sorted(ROLES) or selections[0]["scope"] != "region"):
+        raise _unsupported("selection_unsupported",
+                           "Surface mode takes one rectangle that serves tracking and output; exclusions and separate "
+                           "tracking or output regions are not supported yet.")
+    groups = request["calibration_groups"]
+    if len(groups) != 1 or groups[0]["frames"] != "all":
+        raise _unsupported("calibration_groups_unsupported",
+                           "Joint reconstruction across passes or calibration groups is not supported for surfaces yet; "
+                           "each recording is processed on its own.")
+
+
+def _check_lassos(request: dict) -> None:
+    """Lassos in an object mode (milestone 3), one rigid target from one image:
+
+    - a whole-object lasso that serves tracking and output is a tap (the seed lies inside it);
+    - a tap that tracks, with lassos round parts that are output (the seed is the tap);
+    - lassos round parts alone, tracked by the automatically found whole object under the seed (which lies inside
+      the first lasso; user answer 2).
+
+    A part is the whole physical part, back and thickness included (user answer 1). Exclusions are not supported."""
+    selections = request["selections"]
+    if any(s["operation"] != "include" for s in selections):
+        raise _unsupported("selection_unsupported", "Exclusions are not supported yet.")
+    taps = [s for s in selections if s["kind"] == "tap"]
+    lassos = [s for s in selections if s["kind"] == "lasso"]
+    whole = [s for s in lassos if s["scope"] == "whole_object"]
+    parts = [s for s in lassos if s["scope"] != "whole_object"]
+    if len({s["frame_id"] for s in selections}) != 1:
+        raise _unsupported("selection_unsupported", "All selections must be drawn on the same image.")
+    both = sorted(ROLES)
+    if whole and (parts or taps or len(whole) > 1 or whole[0]["roles"] != both):
+        raise _unsupported("selection_unsupported",
+                           "A lasso round a whole object stands for a tap: use one, serving tracking and output.")
+    if parts:
+        if any(s["roles"] != ["output"] for s in parts):
+            raise _unsupported("selection_unsupported",
+                               "A lasso round part of an object is output only; the whole object is tracked.")
+        source = request["tracking"]["source"]
+        if taps:
+            if (len(taps) != 1 or source != "selections" or "tracking" not in taps[0]["roles"]
+                    or taps[0]["scope"] != "whole_object"):
+                raise _unsupported("selection_unsupported",
+                                   "With a lassoed part, tap the one object it belongs to (the tap tracks it).")
+        elif source != "automatic_whole_object":
+            raise _unsupported("selection_unsupported",
+                               "A lassoed part without a tap is tracked by its whole object: state tracking source "
+                               "automatic_whole_object.")
+    groups = request["calibration_groups"]
+    if len(groups) != 1 or groups[0]["frames"] != "all":
+        raise _unsupported("calibration_groups_unsupported",
+                           "Joint reconstruction across passes or calibration groups is not supported with lassos yet.")
+
+
+def _check_scene(request: dict) -> None:
+    """Scene (milestone 7): no selection at all; everything static is kept, posed from the static world, from one
+    recording. The phone states a seed only as the recording's anchor frame (the first recorded frame's centre), so
+    that ingest prepares its frames as for any recording; it names no object."""
+    if request["selections"]:
+        raise _unsupported("selection_unsupported", "Scene mode keeps everything static; it takes no selection.")
+    groups = request["calibration_groups"]
+    if len(groups) != 1 or groups[0]["frames"] != "all":
+        raise _unsupported("calibration_groups_unsupported",
+                           "Joining several recordings of a scene is not supported yet; each is processed on its own.")
+
+
 def check_intent(request: dict) -> None:
     """Refuse (422) what no recording can make runnable on this server; needs no recording."""
     mode = request["mode"]
+    if mode == "scene" and "scene" in modes_enabled():
+        _check_scene(request)
+        return
+    if mode == "surface" and "surface" in modes_enabled():
+        _check_surface(request)
+        return
+    if mode in ("small_object", "large_object") and mode in modes_enabled():
+        # The object path with its own settings (recon/pipeline.PROFILES); the same selections as Normal.
+        if any(s["kind"] == "lasso" for s in request["selections"]):
+            if "part_lasso" not in modes_enabled():
+                raise _unsupported("selection_unsupported", "Lassos need the part_lasso experiment as well.")
+            _check_lassos(request)
+            return
+        _check_taps(request)
+        return
+    if (mode == "normal_object" and "part_lasso" in modes_enabled()
+            and any(s["kind"] == "lasso" for s in request["selections"])):
+        _check_lassos(request)
+        return
     if mode != "normal_object":
         raise _unsupported("mode_unsupported",
                            f"{MODE_NAMES[mode]} mode is not supported yet; this server builds normal-object models only.")
+    _check_taps(request)
+
+
+def _check_taps(request: dict) -> None:
+    """One to MAX_TAPS whole-object taps on one image, one rigid target, one calibration group (milestones 1, 2)."""
     selections = request["selections"]
     if (not 1 <= len(selections) <= MAX_TAPS
             or any(s["kind"] != "tap" or s["operation"] != "include" or s["roles"] != sorted(ROLES)
@@ -535,11 +641,21 @@ def check_recording(request: dict, *, seed: dict | None, pass_id: str | None, fr
                 raise _malformed(path, "names a file the recording does not have")
             if hashlib.sha256(file.read_bytes()).hexdigest() != item["sha256"]:
                 raise _malformed(path, "does not match the file's SHA-256")
-    if not request["selections"] or request["selections"][0]["kind"] != "tap":
+    if request["selections"] and request["selections"][0]["kind"] == "rectangle":
+        _bind_rectangle(request["selections"][0], seed, f"{where}.selections[0]")
         return
-    tap = request["selections"][0]                        # the first tap is the recording's seed
-    path = f"{where}.selections[0]"
-    for i, other in enumerate(request["selections"][1:], 1):
+    no_tap = not any(s["kind"] == "tap" for s in request["selections"])
+    if request["selections"] and no_tap and request["selections"][0]["kind"] == "lasso":
+        _bind_lasso(request["selections"][0], seed, f"{where}.selections[0]")
+        return
+    first = next((i for i, s in enumerate(request["selections"]) if s["kind"] == "tap"), None)
+    if first is None:
+        return
+    tap = request["selections"][first]                    # the first tap is the recording's seed
+    path = f"{where}.selections[{first}]"
+    for i, other in enumerate(request["selections"]):
+        if i == first:
+            continue
         if other["kind"] == "tap" and other["image_revision"] != tap["image_revision"]:
             raise _conflict(f"{where}.selections[{i}].image_revision", "image revision")
     point = tap["geometry"]["point"]
@@ -556,6 +672,57 @@ def check_recording(request: dict, *, seed: dict | None, pass_id: str | None, fr
         raise _conflict(f"{path}.roi", "region of interest")
     if tap["t"] is not None and seed.get("t") is not None and abs(tap["t"] - seed["t"]) > 1e-3:
         raise _conflict(f"{path}.t", "tap time")
+
+
+def inside_polygon(point, polygon) -> bool:
+    """Whether ``point`` lies inside (or on) the simple polygon (even-odd rule, normalised units)."""
+    x, y = point
+    inside = False
+    n = len(polygon)
+    for i in range(n):
+        (x0, y0), (x1, y1) = polygon[i], polygon[(i + 1) % n]
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+    return inside
+
+
+def _bind_rectangle(rectangle: dict, seed: dict | None, path: str) -> None:
+    """A surface rectangle is drawn on the recording's seed frame, and the seed (which the phone puts at the
+    rectangle's centre) lies inside it: ingest picks its frames round the seed, so a seed elsewhere would prepare
+    other frames than the ones the rectangle was drawn on."""
+    if seed is None or seed.get("frame_id") != rectangle["frame_id"]:
+        raise RequestError(RequestError.CONFLICT, "seed_disagrees",
+                           "The surface rectangle is not drawn on the recording's seed frame; the phone states the "
+                           "frame of the rectangle as its seed.", f"{path}.frame_id")
+    if not inside_polygon((seed["x"], seed["y"]), rectangle["geometry"]["corners"]):
+        raise RequestError(RequestError.CONFLICT, "seed_disagrees",
+                           "The recording's seed lies outside the surface rectangle.", f"{path}.geometry.corners")
+    if rectangle["image_revision"] != (seed.get("image_revision") or "native-v1"):
+        raise _conflict(f"{path}.image_revision", "image revision")
+    if rectangle["t"] is not None and seed.get("t") is not None and abs(rectangle["t"] - seed["t"]) > 1e-3:
+        raise _conflict(f"{path}.t", "drawing time")
+
+
+def _bind_lasso(lasso: dict, seed: dict | None, path: str) -> None:
+    """Without a tap, the recording's seed is the tracking prompt of the lassoed object: it lies inside the first
+    lasso, on its frame (the phone puts it at the lasso's most interior point)."""
+    if seed is None or seed.get("frame_id") != lasso["frame_id"]:
+        raise RequestError(RequestError.CONFLICT, "seed_disagrees",
+                           "The lasso is not drawn on the recording's seed frame.", f"{path}.frame_id")
+    if not inside_polygon((seed["x"], seed["y"]), lasso["geometry"]["polygon"]):
+        raise RequestError(RequestError.CONFLICT, "seed_disagrees",
+                           "The recording's seed lies outside the lasso.", f"{path}.geometry.polygon")
+    if lasso["image_revision"] != (seed.get("image_revision") or "native-v1"):
+        raise _conflict(f"{path}.image_revision", "image revision")
+
+
+def static_world(job: dict) -> dict | None:
+    """The accepted request of a static-world mode (surface, scene) as plain data for the stages, else None."""
+    stored = job.get(JOB_KEY)
+    if not isinstance(stored, dict) or stored.get("status") != "accepted":
+        return None
+    request = stored.get("request") or {}
+    return request if request.get("mode") in ("surface", "scene") else None
 
 
 def effective_segment(job: dict, segment: str | None = None) -> str:
@@ -670,7 +837,9 @@ def admit(store, job_id: str) -> bool:
         return False
 
     def accept(job):
-        job[JOB_KEY] = {"status": "accepted", "source": source, "route": "v2 (unchanged)", "request": request}
+        route = "v2 (unchanged)" if request is None or request["mode"] == "normal_object" else \
+            f"v2 {request['mode']} (experiment)"
+        job[JOB_KEY] = {"status": "accepted", "source": source, "route": route, "request": request}
         if source != "legacy" and isinstance(job.get("reconstruction"), dict):
             job["reconstruction"]["segment"] = "focus"
 

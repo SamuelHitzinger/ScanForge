@@ -31,7 +31,16 @@ def main():
     r = sub.add_parser("benchmark-capture")
     r.add_argument("source", type=Path)
     r.add_argument("--out", type=Path, required=True)
+    r = sub.add_parser("join", help="join the models of two passes of one object (a flip pass); SCAN-MODES.md M4")
+    r.add_argument("first", type=Path, help="job folder of the first pass")
+    r.add_argument("second", type=Path, help="job folder of the second pass")
+    r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--any-group", action="store_true", help="join jobs that are not passes of one capture group")
     a = p.parse_args()
+    if a.command == "join":
+        from .handheld.join_passes import join_passes_cli
+
+        raise SystemExit(join_passes_cli(a.first, a.second, a.out, a.any_group))
     if a.command == "benchmark-capture":
         from .handheld.capture_benchmark import benchmark_capture
 

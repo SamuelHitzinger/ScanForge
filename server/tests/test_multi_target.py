@@ -410,7 +410,7 @@ def test_segment_runs_one_tracker_per_tap_and_publishes_fused_maps(tmp_path, los
     taps = [{"id": "s1", "frame_id": 0, "point": [0.25, 0.5]}, {"id": "s2", "frame_id": 0, "point": [0.75, 0.5]}]
     request = {"seed": {"frame_id": 0, "x": 0.25, "y": 0.5, "prompt": "left"}, "staging": "hh/mask_work"}
     ctx = FakeCtx(root, lose)
-    report = MTG.segment(ctx, root, request, taps, staging)
+    report = MTG.segment_per_tap(ctx, root, request, taps, staging)
     assert ctx.calls == [0.25, 0.75]                       # one run per tap, the seed first
     assert sorted(p.name for p in staging.iterdir()) == ["events.jsonl", "instances", "instances_track", "labels",
                                                         "labels_track", "report.json", "review", "thumbs"]
@@ -445,3 +445,27 @@ def test_two_trackers_on_one_object_reject_both_tracklets_everywhere():
     assert [rows[1][f]["identity_status"] for f in range(4)] == ["tracking", "uncertain", "uncertain", "uncertain"]
     assert all(rows[0][f]["identity_status"] == "uncertain" for f in range(4))
     assert MTG.identity_conflicts(masks, rows, [1, 1]) == {}          # taps on one object never conflict
+
+
+def test_segment_runs_the_joint_tracker_once_with_every_tap(tmp_path):
+    root = _job_dir(tmp_path / "job")
+    staging = root / "hh/mask_work"
+    staging.mkdir(parents=True)
+    taps = [{"id": "s1", "frame_id": 0, "point": [0.25, 0.5]}, {"id": "s2", "frame_id": 0, "point": [0.75, 0.5]}]
+    request = {"seed": {"frame_id": 0, "x": 0.25, "y": 0.5}, "staging": "hh/mask_work"}
+    calls = []
+    from scanforge_server.handheld.provenance import atomic_json
+
+    class Ctx:
+        def progress(self, *a):
+            pass
+
+        def python_stage(self, name, module, *args):
+            calls.append((name, module, args))
+            sent = json.loads((root / "hh/mask_request.json").read_text())
+            assert sent["taps"] == taps and sent["staging"] == "hh/mask_work"
+            atomic_json(staging / "report.json", {"version": 1, "segmenter": "tracker", "status": "ok",
+                                                  "identity_config": {}, "frames": [], "counts": {}})
+
+    MTG.segment(Ctx(), root, request, taps, staging)
+    assert calls == [("masks", "scanforge_server.handheld.joint_track", ("masks", str(root)))]

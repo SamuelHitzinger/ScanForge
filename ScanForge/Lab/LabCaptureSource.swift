@@ -106,6 +106,8 @@ class LabCaptureSource: NSObject {
     private var rgbSizeMismatch = false
     private var storedRGBWithDepth = 0
     private var seedSelected = false
+    /// Ready, before recording: preview images stay tappable so that further objects can be added (multi-tap).
+    private var previewCompanionsOpen = false
     let previewID = UUID()
     private var pendingManifest: [String: Any] = [:]
     private var seedFrameIDs: [Double: Int] = [:]
@@ -176,6 +178,7 @@ class LabCaptureSource: NSObject {
             rgbSizeMismatch = false
             storedRGBWithDepth = 0
             seedSelected = false
+            previewCompanionsOpen = false
             seedFrameIDs.removeAll()
             trackedSeedRequest = nil
             recordingDeadline = nil
@@ -254,6 +257,98 @@ class LabCaptureSource: NSObject {
         }
     }
 
+    /// Native-image intrinsics (row-major K and its reference size) of the recording, for the phone's plane fit under
+    /// a surface rectangle; set when the recording's calibration is written (capture queue).
+    var surfaceIntrinsics: (k: [Double], reference: (Double, Double))?
+
+    /// Scene mode: nothing to follow on the preview; the selection only starts camera preparation.
+    func selectPreviewScene(_ frame: LabSeedFrame, completion: @escaping () -> Void) {
+        queue.async { [self] in
+            guard writer == nil, frame.recordingID == previewID, frame.id < 0 else { return }
+            seedSelected = true
+            DispatchQueue.main.async { completion() }
+        }
+    }
+
+    /// Scene mode: the recording's anchor on the recorded frame `frame` (its centre; no prompt, no object) and the
+    /// `scan_request` of a scene, with no selection.
+    func selectSceneAnchor(_ frame: LabSeedFrame, completion: @escaping () -> Void) {
+        queue.async { [self] in
+            guard let writer, writer.recordingID == frame.recordingID, frame.id >= 0, !seedSelected else { return }
+            seedSelected = true
+            writer.setManifestValue("scan_request", [
+                "schema": SurfaceSelection.schema, "mode": "scene",
+                "target": ["id": "scene-1", "kind": "static_world"], "tracking": ["source": "static_world"],
+                "selections": [] as [[String: Any]], "calibration_groups": [["id": "g1", "frames": "all"]],
+            ] as [String: Any])
+            let seed = HandheldCoordinates.seed(frameID: frame.id, time: frame.time, point: CGPoint(x: 0.5, y: 0.5),
+                                                prompt: nil)
+            writer.setManifestValueAndCheckpoint("seed", seed)
+            DispatchQueue.main.async { completion() }
+        }
+    }
+
+    /// Surface mode: the dragged region's bounding box starts the box tracker on the preview image.
+    func selectPreviewRegion(_ frame: LabSeedFrame, box: CGRect, completion: @escaping () -> Void) {
+        queue.async { [self] in
+            guard writer == nil, frame.recordingID == previewID, frame.id < 0, let feedback else { return }
+            seedSelected = true
+            feedback.seed(box: box, frame: frame) { [weak self] in
+                guard let self, self.writer == nil else { return }
+                DispatchQueue.main.async { completion() }
+            }
+        }
+    }
+
+    /// Surface mode: commit the rectangle on the recorded frame `frame`. The seed is its centre (no prompt), the
+    /// `scan_request` its corners and, when the frame has depth and the recording intrinsics, the plane under it.
+    /// `completion(false)` when the corners are not a usable rectangle on this frame.
+    func selectSurface(_ frame: LabSeedFrame, corners: [CGPoint], completion: @escaping (Bool) -> Void) {
+        queue.async { [self] in
+            guard let writer, writer.recordingID == frame.recordingID, frame.id >= 0, !seedSelected,
+                  let ordered = SurfaceSelection.ordered(corners) else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            var plane: SurfaceSelection.Plane?
+            if let depth = Self.floats(frame.depth), let size = frame.depthSize, let intrinsics = surfaceIntrinsics {
+                plane = SurfaceSelection.planeFit(depth: depth, width: size.0, height: size.1, corners: ordered,
+                                                  K: intrinsics.k, reference: intrinsics.reference)
+            }
+            guard let request = SurfaceSelection.scanRequest(frameID: frame.id, time: frame.time, corners: ordered,
+                                                             plane: plane) else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            seedSelected = true
+            writer.setManifestValue("scan_request", request)
+            let seed = HandheldCoordinates.seed(frameID: frame.id, time: frame.time,
+                                                point: SurfaceSelection.seedPoint(ordered), prompt: nil)
+            writer.setManifestValueAndCheckpoint("seed", seed)
+            DispatchQueue.main.async { completion(true) }
+        }
+    }
+
+    /// Adds another object of a multi-tap scan on the preview (before a writer exists).
+    func addPreviewCompanion(_ frame: LabSeedFrame, point: CGPoint, completion: @escaping (Bool) -> Void) {
+        queue.async { [self] in
+            guard writer == nil, frame.recordingID == previewID, frame.id < 0, let feedback else {
+                completion(false)
+                return
+            }
+            feedback.addCompanion(at: point, frame: frame, completion: completion)
+        }
+    }
+
+    func removePreviewCompanion(at index: Int) {
+        queue.async { [self] in feedback?.removeCompanion(at: index) }
+    }
+
+    /// Whether preview images are published for taps after the first object was selected (any thread).
+    func setPreviewCompanionsOpen(_ open: Bool) {
+        queue.async { [self] in previewCompanionsOpen = open && writer == nil }
+    }
+
     /// Keep the preview's object identity. Commit its first successful mask on
     /// an exact writer-admitted RGB timestamp, without reseeding from a later UI.
     func awaitTrackedRecordingSeed(prompt: String?, completion: @escaping (Bool) -> Void) {
@@ -296,11 +391,30 @@ class LabCaptureSource: NSObject {
         queue.async { [self] in recordingDeadline = time }
     }
 
-    func selectSeed(_ frame: LabSeedFrame, point: CGPoint, prompt: String?, completion: @escaping () -> Void) {
+    /// `companions`: box centres of the added objects of a multi-tap scan on this same frame; they are committed
+    /// with the seed as the recording's `scan_request` (docs/SCAN-MODES.md), and their trackers stop.
+    /// `parts`: loops round parts of the object on this frame (milestone 3): the tap then tracks only and the parts
+    /// are the output.
+    func selectSeed(_ frame: LabSeedFrame, point: CGPoint, prompt: String?, companions: [CGPoint] = [],
+                    mode: String = "normal_object", parts: [[CGPoint]] = [], completion: @escaping () -> Void) {
         queue.async { [self] in
             guard let writer, writer.recordingID == frame.recordingID, frame.id >= 0, !seedSelected else { return }
             seedSelected = true
             var seed = HandheldCoordinates.seed(frameID: frame.id, time: frame.time, point: point, prompt: prompt)
+            if !parts.isEmpty {
+                if let request = PartSelection.scanRequest(frameID: frame.id, time: frame.time, tap: point,
+                                                           prompt: prompt, parts: parts, mode: mode) {
+                    writer.setManifestValue("scan_request", request)
+                } else {
+                    // Never a silent whole object instead of the parts: the PC sees why there is no part request.
+                    writer.setManifestValue("part_selection_failed", parts.map { $0.map { [Double($0.x), Double($0.y)] } })
+                }
+            } else if let request = MultiTapSelection.scanRequest(frameID: frame.id, time: frame.time,
+                                                                  points: [point] + companions, prompt: prompt, mode: mode) {
+                writer.setManifestValue("scan_request", request)
+            }
+            // Always: an addition still being segmented must not land after the taps were committed.
+            feedback?.clearCompanions()
             writer.setManifestValueAndCheckpoint("seed", seed)
             guard let feedback else { DispatchQueue.main.async { completion() }; return }
             feedback.seed(at: point, frame: frame) { [weak self, weak writer] box, roiSource, livePrompt in
@@ -453,7 +567,7 @@ class LabCaptureSource: NSObject {
                     live.seedFrame = LabSeedFrame(recordingID: writer.recordingID, id: written.id, time: time, pixelBuffer: copy,
                                                  depth: frame.depth, depthSize: frame.depthSize, info: frame.info)
                 }
-            } else if writer == nil, !seedSelected, profile == .handheld,
+            } else if writer == nil, !seedSelected || previewCompanionsOpen, profile == .handheld,
                       let time = frame.rgbTime, let copy = Self.deepCopy(pb) {
                 live.seedFrame = LabSeedFrame(recordingID: previewID, id: -1, time: time,
                     pixelBuffer: copy, depth: frame.depth, depthSize: frame.depthSize, info: frame.info)
@@ -1305,7 +1419,12 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             writer.setManifestValue("depth_format", Self.depthFormat(accuracy: accuracy, filtered: source.isDepthDataFiltered,
                                                                      confidence: false, width: w, height: h, fps: fps))
             if !cameraSetup.isEmpty { writer.setManifestValue("camera_setup", cameraSetup) }
-            if let cal = source.cameraCalibrationData { writer.setCalibration(Self.calibration(cal)) }
+            if let cal = source.cameraCalibrationData {
+                writer.setCalibration(Self.calibration(cal))
+                surfaceIntrinsics = (Self.rowMajor(cal.intrinsicMatrix).map(Double.init),
+                                     (Double(cal.intrinsicMatrixReferenceDimensions.width),
+                                      Double(cal.intrinsicMatrixReferenceDimensions.height)))
+            }
         }
     }
 

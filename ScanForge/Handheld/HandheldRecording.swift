@@ -42,10 +42,16 @@ enum HandheldConfig {
     static let countdown = 3
     static let uprightSeconds = 2.0
     static let scanSeconds = 60.0
+    /// Scene mode walks a room, a building or a street: a longer scan (docs/SCAN-MODES.md milestone 7; the storage
+    /// check below scales with it; thermal and storage behaviour at this length is not yet verified on the phone).
+    static let sceneScanSeconds = 300.0
     static let lostStopSeconds = 5.0
+    static func scanSeconds(scene: Bool) -> Double { scene ? sceneScanSeconds : scanSeconds }
     /// Upper bound of one recording, for the storage check.
-    static var maxRecordingSeconds: Double {
-        tapTimeout + CapturePolicy.preparationBudgetSeconds + Double(countdown) + uprightSeconds + scanSeconds + 5
+    static var maxRecordingSeconds: Double { maxRecordingSeconds(scene: false) }
+    static func maxRecordingSeconds(scene: Bool) -> Double {
+        tapTimeout + CapturePolicy.preparationBudgetSeconds + Double(countdown) + uprightSeconds
+            + scanSeconds(scene: scene) + 5
     }
     /// Stop (and keep the data) when free space falls below this while recording.
     static let minFreeWhileRecording: Int64 = 300_000_000
@@ -139,7 +145,10 @@ enum HandheldConfig {
 
         var bytesPerSecond: Int { depthRaw + confidenceRaw + video }
         /// Recording plus its upload zip (about the same size again) plus a margin.
-        var storageNeeded: Int64 { Int64(Double(bytesPerSecond) * HandheldConfig.maxRecordingSeconds) * 2 + 300_000_000 }
+        var storageNeeded: Int64 { storageNeeded(scene: false) }
+        func storageNeeded(scene: Bool) -> Int64 {
+            Int64(Double(bytesPerSecond) * HandheldConfig.maxRecordingSeconds(scene: scene)) * 2 + 300_000_000
+        }
 
         var manifest: [String: Any] {
             ["bytes_per_s_raw_depth": depthRaw, "bytes_per_s_video": video, "bytes_per_s_raw_confidence": confidenceRaw,

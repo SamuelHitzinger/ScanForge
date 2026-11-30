@@ -9,6 +9,9 @@ tracker; the runs are then fused frame by frame:
 - uncertain where two components claim it (double ownership) or another component's run is uncertain there;
 - occluder where a run says occluder and no component claims the pixel; background otherwise.
 
+Since 2026-11-22 ``segment`` runs the joint tracker (joint_track.py); the per-tap fusion below is the first design,
+kept as ``segment_per_tap`` for comparison.
+
 A frame is usable for the fused target only when every component is either tracked or confidently absent there
 (lost, not excluded, with no unexplained object-like blob). Otherwise one component may be present but unlabelled,
 and its pixels, labelled background, would carve it away: such a frame keeps its pixels as uncertain, as every
@@ -185,8 +188,21 @@ def components_of(stages: list[Path], seed_frame: int) -> tuple[list[int], list[
 
 
 def segment(ctx, root: Path, request: dict, taps: list[dict], staging: Path) -> dict:
-    """Run the tracker once per tap and publish the fused result into ``staging`` (the layout run_tracker writes:
-    labels_track/, labels/, review/, thumbs/, report.json, events.jsonl, plus instances_track/ and instances/)."""
+    """Track every tapped object in ONE joint session (``joint_track``, the milestone 2 redesign) and publish into
+    ``staging``: the run_tracker layout plus instances_track/, instances/ and objects/ (per-object raw masks)."""
+    root = Path(root)
+    atomic_json(root / "hh/mask_request.json", {**request, "taps": taps})
+    ctx.progress(0.0, f"Segmenting {len(taps)} selected objects together")
+    ctx.python_stage("masks", "scanforge_server.handheld.joint_track", "masks", str(root))
+    report = json.loads((staging / "report.json").read_text(encoding="utf-8"))
+    validate_report(report)
+    return report
+
+
+def segment_per_tap(ctx, root: Path, request: dict, taps: list[dict], staging: Path) -> dict:
+    """The first design (failed validation 2026-11-19, kept as a measured baseline): run the tracker once per tap
+    and publish the fused result into ``staging`` (the layout run_tracker writes: labels_track/, labels/, review/,
+    thumbs/, report.json, events.jsonl, plus instances_track/ and instances/)."""
     root = Path(root)
     runs, reports, stages = [], [], []
     seed_list = seeds(taps, request["seed"])

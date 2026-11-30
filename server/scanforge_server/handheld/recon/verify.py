@@ -83,12 +83,20 @@ def view_coverage(poses: dict, *, cone_deg: float = 30.0, samples: int = 4000) -
             "largest_gap_deg": float(nearest.max())}
 
 
+def _visible_outline(renderer, view, segment):
+    if view.free_space_limit is None:
+        outline = renderer.silhouette(view.K, view.T_CO, view.labels.shape[::-1])
+        return H.silhouette_agreement(outline, view.labels, segment)
+    z = renderer.depth(view.K, view.T_CO, view.labels.shape[::-1])
+    visible = (z > 0) & ((view.labels != 0) | (z <= view.free_space_limit))
+    return H.silhouette_agreement(visible, view.labels, segment)
+
+
 def outline_scores(vertices, faces, views: list[H.HullView], segment: int = 1, *, max_views: int = 40) -> dict[int, dict]:
     """Per-view outline agreement, sampled deterministically across the supplied view order."""
     sample = [views[i] for i in np.unique(np.linspace(0, len(views) - 1, min(max_views, len(views))).round().astype(int))]
     renderer = MeshRenderer(vertices, faces)
-    return {v.id: H.silhouette_agreement(renderer.silhouette(v.K, v.T_CO, v.labels.shape[::-1]), v.labels, segment)
-            for v in sample}
+    return {v.id: _visible_outline(renderer, v, segment) for v in sample}
 
 
 def outline_iou(vertices, faces, views: list[H.HullView], segment: int = 1, *, max_views: int = 40) -> float:
@@ -139,8 +147,7 @@ def sensor_agreement(obs, vertices, faces, poses: dict, segment: int = 1, *, max
 def score_views(hull: H.Hull, views: list[H.HullView], tolerance: float, segment: int = 1) -> dict[int, dict]:
     vertices, faces = hull.mesh(tolerance)
     renderer = MeshRenderer(vertices, faces)
-    return {v.id: H.silhouette_agreement(renderer.silhouette(v.K, v.T_CO, v.labels.shape[::-1]), v.labels, segment)
-            for v in views}
+    return {v.id: _visible_outline(renderer, v, segment) for v in views}
 
 
 def consensus(views: list[H.HullView], lo, hi, *, voxel: float, segment: int = 1, tolerance: float = 0.1,
