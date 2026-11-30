@@ -19,31 +19,32 @@ struct HandheldCaptureView: View {
                 case .tapSeed, .countdown, .ready, .upright, .scanning:
                     capture
                 case .finishing:
-                    ProgressView("Saving recording…")
+                    ProgressView("Saving…")
                 case .done:
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            Text("Recording saved").font(.title2)
+                        VStack(alignment: .leading, spacing: 16) {
                             if let error = model.error { Text(error).foregroundStyle(.orange) }
                             if model.usesSurfaceViewMap {
                                 SurfaceCoverageSummary(snapshot: model.surfaceCoverage)
                             }
                             HandheldProjectActions(projectID: model.projectID)
-                            Button("Keep for later", action: onFinish).buttonStyle(.borderedProminent)
-                            Button("Record flip pass (turn the object over)") { model.recordFlipPass() }
-                            Text("Turn the object upside down where it stands and record it again. Both passes stay in this scan; each is sent and processed on its own.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Button("Retake this pass") { model.retake() }
+                            HStack {
+                                Button("Done", action: onFinish).buttonStyle(.borderedProminent)
+                                Button("Flip pass") { model.recordFlipPass() }.buttonStyle(.bordered)
+                                Button("Retake") { model.retake() }.buttonStyle(.bordered)
+                            }
                         }.padding()
                     }
                 case .failed:
-                    Text(model.error ?? "Couldn't record this scan.").foregroundStyle(.red).padding()
-                    Button("Retake") { model.retake() }
-                    Button("Keep for later", action: onFinish)
+                    Text(model.error ?? "Recording failed").foregroundStyle(.red).padding()
+                    HStack {
+                        Button("Retake") { model.retake() }.buttonStyle(.borderedProminent)
+                        Button("Done", action: onFinish).buttonStyle(.bordered)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle("Handheld scan")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -58,72 +59,56 @@ struct HandheldCaptureView: View {
         .onDisappear { model.shutdown() }
     }
 
+    private var title: String {
+        if model.state == .done { return "Saved" }
+        switch model.passRole {
+        case .first: return "Scan"
+        case .flip: return "Flip pass"
+        case .retake: return "Retake"
+        }
+    }
+
     private var intro: some View {
         Form {
-            if model.passRole != .first {
-                Section(model.passRole == .flip ? "Flip pass" : "Retake") {
-                    Text(model.passRole == .flip
-                         ? "Turn the object over (upside down) so the side it stood on faces up, put it back in the same place, then record it like the first pass."
-                         : "This recording replaces the latest pass. The earlier recording stays on this iPhone.")
+            Section {
+                Picker("Mode", selection: $model.scanMode) {
+                    ForEach(CaptureScanMode.allCases) { Text($0.title).tag($0) }
+                }
+                if let pcSwitch = model.scanMode.pcSwitch {
+                    Text(pcSwitch).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                if model.scanMode.isObject {
+                    Picker("Workflow", selection: $model.workflow) {
+                        ForEach(CaptureWorkflow.allCases) { Text($0.title).tag($0) }
+                    }
                 }
             }
             Section {
-                Text(HandheldCaptureModel.introCopy).font(.headline)
-                Text("Use daylight from a window or a bright room. Avoid direct sun and spotlights. Keep the flashlight off.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Text("For rigid, matte, textured objects, 5–30 cm across. Glossy, transparent, symmetric or deformable objects may not reconstruct reliably. Show an asymmetric feature, add removable texture, or use static Object Capture.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            Section("Optional extra evidence") {
-                TextField("Object name (optional)", text: $model.prompt)
-            }
-            Section("Capture") {
-                Picker("Scan", selection: $model.scanMode) {
-                    ForEach(CaptureScanMode.allCases) { Text($0.title).tag($0) }
-                }
-                if let advice = model.scanMode.advice {
-                    Text(advice).font(.footnote).foregroundStyle(.secondary)
-                }
-                Picker("Workflow", selection: $model.workflow) {
-                    ForEach(CaptureWorkflow.allCases) { Text($0.title).tag($0) }
-                }
-                .disabled(model.scanMode == .surface || model.scanMode == .scene)
-                Text("If you flip or reposition a stationary object, stop and start a new pass. Passes are linked for organization; alignment is separate.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            if model.sensor == .avfLiDAR {
                 DisclosureGroup("Advanced") {
-                    Picker("Resolution", selection: $model.resolution) {
-                        ForEach(CaptureResolution.allCases) { Text($0.title).tag($0) }
+                    TextField("Object name", text: $model.prompt)
+                    Picker("Sensor", selection: $model.sensor) {
+                        ForEach(HandheldSensor.allCases) { Text($0.title).tag($0) }
                     }
-                    Picker("Exposure", selection: $model.exposurePolicy) {
-                        ForEach(CaptureExposurePolicy.allCases) { Text($0.title).tag($0) }
-                    }
-                    Toggle("Global tone mapping (test)", isOn: $model.globalToneMappingEnabled)
-                    if model.fullResolutionSuspension != nil {
-                        Text("Automatic resolution is using 1920 × 1440 after a full-resolution recording had delivery or heat issues.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        Button("Retry full resolution automatically") { model.resetAutomaticResolution() }
+                    if model.sensor == .avfLiDAR {
+                        Picker("Resolution", selection: $model.resolution) {
+                            ForEach(CaptureResolution.allCases) { Text($0.title).tag($0) }
+                        }
+                        Picker("Exposure", selection: $model.exposurePolicy) {
+                            ForEach(CaptureExposurePolicy.allCases) { Text($0.title).tag($0) }
+                        }
+                        Toggle("Global tone mapping", isOn: $model.globalToneMappingEnabled)
+                        if model.fullResolutionSuspension != nil {
+                            // Automatic resolution fell back to 1920 × 1440 after a full-resolution delivery or heat issue.
+                            Button("Auto: retry 4032 × 3024") { model.resetAutomaticResolution() }
+                        }
                     }
                 }
-            }
-            Section("Depth source") {
-                Picker("Sensor", selection: $model.sensor) {
-                    ForEach(HandheldSensor.allCases.filter {
-                        ($0 != .arkitSceneDepth || model.experimentalARKit) && ($0 != .frontTrueDepth || model.experimentalSelfie)
-                    }) { Text($0.title).tag($0) }
-                }
-                Toggle("Experimental — stabilisation can't be turned off with ARKit; pending sensor test (E0)", isOn: $model.experimentalARKit)
-                Toggle("Experimental — pending sensor test (E0)", isOn: $model.experimentalSelfie)
-                Text("Enables front TrueDepth with a mirrored preview. Sensor pixels remain unmirrored.").font(.caption)
-                Text("Cross-sensor validation is incomplete. ARKit controls its own stabilization; rear AVFoundation LiDAR is the default.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             if HandheldCaptureModel.experimentalLiveCoverageAvailable {
                 experimentalLiveCoverageControls
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
-            Button(model.starting ? "Starting…" : "Continue") { model.start() }
+            Button(model.starting ? "Starting…" : "Start") { model.start() }
                 .disabled(model.starting || model.installingModels)
         }
     }
@@ -132,18 +117,12 @@ struct HandheldCaptureView: View {
     private var experimentalLiveCoverageControls: some View {
         Section("Experimental live coverage") {
             if model.sensor == .avfLiDAR {
-                Toggle("Experimental surface view map", isOn: $model.surfaceCoverageEnabled)
-                Text("Shows view diversity on measured depth samples in both workflows. In-hand tracking requires EdgeTAM.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Surface view map", isOn: $model.surfaceCoverageEnabled)
             }
-            Toggle("Heuristic depth preview and directions", isOn: $model.liveGuidanceEnabled)
+            Toggle("Depth preview and directions", isOn: $model.liveGuidanceEnabled)
                 .disabled(model.usesSurfaceViewMap)
-            if model.usesSurfaceViewMap {
-                Text("Heuristic directions are available when the surface view map is off.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             Text(model.modelStatus).font(.caption)
-            Button(model.installingModels ? "Installing…" : "Install EdgeTAM from paired PC") { model.installLiveModels() }
+            Button(model.installingModels ? "Installing…" : "Install EdgeTAM") { model.installLiveModels() }
                 .disabled(model.installingModels)
         }
     }
@@ -162,13 +141,16 @@ struct HandheldCaptureView: View {
                         Text("\(number)").font(.system(size: 96, weight: .bold)).foregroundStyle(.white).shadow(radius: 8)
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    if model.isRecording {
+                        Circle().fill(.red).frame(width: 14, height: 14).padding(12).accessibilityLabel("Recording")
+                    }
+                }
                 .accessibilityLabel(model.state == .tapSeed ? model.selectionCopy : "Camera preview")
             VStack(spacing: 10) {
                 Text(instruction).font(.headline).multilineTextAlignment(.center)
-                if !model.isRecording {
-                    Text("Preview only — nothing is recording.").font(.caption).foregroundStyle(.secondary)
-                }
-                Text(model.lightAdvice ?? model.feedbackText).font(.footnote).multilineTextAlignment(.center)
+                let warning = [model.feedbackText, model.lightAdvice ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !warning.isEmpty { Text(warning).font(.footnote).multilineTextAlignment(.center) }
                 if model.usesLegacyLiveGuidance { LiveGuidanceView(snapshot: model.guidance) }
                 if model.usesSurfaceViewMap && model.isRecording {
                     SurfaceCoverageSummary(snapshot: model.surfaceCoverage)
@@ -176,71 +158,62 @@ struct HandheldCaptureView: View {
                     Text(model.guidance.segmentation.status).font(.caption)
                 }
                 TimelineView(.periodic(from: .now, by: 0.05)) { _ in
-                    let now = HostClock.now()
-                    if let feedback = model.live.feedback, let distance = feedback.freshDistance(at: now) {
-                        let age = feedback.distanceExpiresAt.map { now - ($0 - CalibratedDistance.displaySeconds) } ?? 0
-                        Text(String(format: "Object distance: %.0f cm (%@)", distance * 100,
-                                    age > 0.05 ? "recent estimate" : "approximate")).font(.caption)
-                    } else {
-                        Text("Object distance: unavailable").font(.caption)
-                    }
-                }
-                if model.state == .scanning {
-                    Text(String(format: "%.0f / 60 s", model.scanElapsed)).monospacedDigit()
-                }
-                Text(model.captureLabel).font(.caption2).foregroundStyle(.secondary)
-                if model.usesSurfaceViewMap {
-                    Text("Surface detail comes from LiDAR. Recording stays at the selected camera resolution.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if model.usesLegacyLiveGuidance {
-                    Text("Approximate depth and viewing directions.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(statusLine(now: HostClock.now())).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
                 if model.state == .ready {
-                    Button("Start recording") { model.startRecording() }
+                    Button("Record") { model.startRecording() }
                         .buttonStyle(.borderedProminent).disabled(!model.readyToRecord)
                     if let number = model.lostObjectNumber {
-                        Text("Object \(number) was lost. Tap its red box to remove it, or choose the objects again.")
-                            .font(.caption).foregroundStyle(.orange)
-                    } else if !model.readyToRecord {
-                        Text("Keep the selected object in view while tracking becomes ready.").font(.caption)
-                    }
-                    if model.canSelectParts || model.drawingPart || !model.partRelative.isEmpty {
-                        HStack {
-                            Button(model.drawingPart ? "Cancel part" : "Select a part") { model.togglePartDrawing() }
-                                .disabled(!model.canSelectParts && !model.drawingPart)
-                            if !model.partRelative.isEmpty {
-                                Button("Whole object again") { model.clearParts() }
-                            }
-                        }.buttonStyle(.bordered)
-                        if !model.partRelative.isEmpty {
-                            Text("\(model.partRelative.count) part(s) selected: the whole object is followed, only the parts (with their backs) are kept. Experimental: the PC must have part lassos switched on.")
-                                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        }
+                        Text("Object \(number) lost: tap its red box or Reselect").font(.caption).foregroundStyle(.orange)
                     }
                     if model.canAddObjects {
-                        Text(model.objectCount > 1
-                             ? "\(model.objectCount) objects, scanned as one rigid object. Tap another object to add it, or a numbered box to remove it."
-                             : "Other objects that move with it? Tap each one to add it.")
-                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Text(model.objectCount > 1 ? "\(model.objectCount) objects · tap to add, box to remove" : "Tap to add objects")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    Button("Choose object again") { model.chooseObjectAgain() }
+                    HStack {
+                        Button("Reselect") { model.chooseObjectAgain() }
+                        if model.canSelectParts || model.drawingPart || !model.partRelative.isEmpty {
+                            Button(model.drawingPart ? "Cancel part" : "Part") { model.togglePartDrawing() }
+                                .disabled(!model.canSelectParts && !model.drawingPart)
+                            if !model.partRelative.isEmpty {
+                                Button("Whole") { model.clearParts() }
+                            }
+                        }
+                    }.buttonStyle(.bordered)
+                    if !model.partRelative.isEmpty {
+                        Text("\(model.partRelative.count) part(s) · PC: SCANFORGE_HH_MODES=part_lasso")
+                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
                 }
-                Button(model.isRecording ? "Stop and keep recording" : "Cancel preview") { model.stop() }
+                Button(model.isRecording ? "Stop" : "Cancel") { model.stop() }
                     .buttonStyle(.bordered)
                 if model.preparationRetry {
-                    Text(model.error ?? "Camera preparation timed out.").foregroundStyle(.orange)
-                    Button("Retry camera preparation") { model.retryPreparation() }.buttonStyle(.bordered)
+                    Text(model.error ?? "Camera preparation timed out").foregroundStyle(.orange)
+                    Button("Retry") { model.retryPreparation() }.buttonStyle(.bordered)
                 }
             }.padding(.horizontal).padding(.bottom)
         }
     }
 
+    /// "Flip · 4032 × 3024 · 32 cm · 12 s": pass and recorded size, live object distance ("held" when the last
+    /// estimate is being kept), elapsed scan time.
+    private func statusLine(now: Double) -> String {
+        var parts = [model.captureLabel]
+        if let feedback = model.live.feedback, let distance = feedback.freshDistance(at: now) {
+            let age = feedback.distanceExpiresAt.map { now - ($0 - CalibratedDistance.displaySeconds) } ?? 0
+            parts.append(String(format: "%.0f cm%@", distance * 100, age > 0.05 ? " (held)" : ""))
+        } else {
+            parts.append("– cm")
+        }
+        if model.state == .scanning { parts.append(String(format: "%.0f s", model.scanElapsed)) }
+        return parts.joined(separator: " · ")
+    }
+
     private var instruction: String {
         switch model.state {
         case .tapSeed: return model.selectionCopy
-        case .countdown: return model.countdown == nil && model.lightAdvice == nil ? "Hold still while the camera settles." : "Get ready"
-        case .ready: return "Ready when you are"
+        case .countdown: return model.countdown == nil && model.lightAdvice == nil ? "Settling…" : "Get ready"
+        case .ready: return model.readyToRecord ? "Ready" : "Waiting for tracking"
         case .upright: return HandheldCaptureModel.uprightCopy
         case .scanning: return model.scanInstruction
         default: return ""

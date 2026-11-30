@@ -27,7 +27,7 @@ final class HandheldUploadModel {
         let jobName = project.allPasses.count > 1 || info.passRole == "flip" ? "\(project.name) · \(info.passTitle)" : project.name
         busy = true
         error = nil
-        message = "Packing recording…"
+        message = "Packing…"
         let paths = store.paths(for: projectID)
         let recording = paths.handheldBundle(info.bundleFolder)
         let archive = paths.handheldArchive(info.bundleFolder)
@@ -49,7 +49,7 @@ final class HandheldUploadModel {
                     pass.upload = state
                     current.setPass(pass)
                     try store.save(current)
-                    self.message = "Sending to PC… \(Int(state.fraction * 100))%"
+                    self.message = "Sending… \(Int(state.fraction * 100))%"
                 }
                 guard var current = store.project(id: projectID), var pass = current.pass(info.bundleFolder) else { return }
                 pass.pcJobID = jobID
@@ -57,12 +57,12 @@ final class HandheldUploadModel {
                 pass.sentAt = Date()
                 current.setPass(pass)
                 try store.save(current)
-                self.message = "Sent to PC. Segmented scan data will publish automatically; open the result to inspect it."
+                self.message = "Sent"
             } catch is CancellationError {
-                self.message = "Upload paused. Send to PC resumes it."
+                self.message = "Paused"
             } catch {
                 self.error = error.localizedDescription
-                self.message = "Upload paused. Send to PC retries it."
+                self.message = "Failed; Send retries"
             }
         }
     }

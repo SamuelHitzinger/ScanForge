@@ -12,30 +12,26 @@ struct PCServerSetupView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://your-pc…ts.net:48765/#pair=…", text: $link, axis: .vertical)
+                    TextField("Pairing link", text: $link, axis: .vertical)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                     Button("Paste") {
                         if let text = UIPasteboard.general.string { link = text }
                     }
-                } header: {
-                    Text("Pairing link")
-                } footer: {
-                    Text("Start the ScanForge server on your PC. It shows a pairing link. Your iPhone and PC must both be on your Tailscale network.")
                 }
                 if let status {
-                    Text(status).font(.footnote).foregroundStyle(status.hasPrefix("✓") ? .green : .red)
+                    Text(status).font(.footnote).foregroundStyle(.red)
                 }
                 if config != nil {
-                    Button("Disconnect this PC", role: .destructive) {
+                    Button("Disconnect", role: .destructive) {
                         PCServerConfig.clear()
                         config = nil
                         dismiss()
                     }
                 }
             }
-            .navigationTitle("Connect your PC")
+            .navigationTitle(config == nil ? "PC" : "PC · connected")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -49,7 +45,7 @@ struct PCServerSetupView: View {
 
     private func connect() {
         guard let parsed = PCServerConfig.parse(link: link) else {
-            status = "That isn't a ScanForge pairing link (it should end with #pair=…)."
+            status = "Not a pairing link (#pair=…)"
             return
         }
         testing = true
@@ -59,11 +55,10 @@ struct PCServerSetupView: View {
                 try await PCServerClient(config: parsed).checkConnection()
                 parsed.save()
                 config = parsed
-                status = "✓ Connected"
                 testing = false
                 dismiss()
             } catch {
-                status = "Couldn't reach the PC: \(error.localizedDescription)"
+                status = "Can't reach PC: \(error.localizedDescription)"
                 testing = false
             }
         }

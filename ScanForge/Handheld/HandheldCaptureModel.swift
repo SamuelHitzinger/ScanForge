@@ -10,39 +10,31 @@ enum CaptureScanMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .normalObject: return "Object"
-        case .smallObject: return "Small object (under about 4 cm)"
-        case .largeObject: return "Large object (bike, chair)"
-        case .surface: return "Surface (flat region)"
-        case .scene: return "Scene (room, building, street)"
+        case .smallObject: return "Small (<4 cm)"
+        case .largeObject: return "Large"
+        case .surface: return "Surface"
+        case .scene: return "Scene"
         }
     }
     /// Tapped objects: every mode but Surface and Scene.
     var isObject: Bool { self != .surface && self != .scene }
-    /// Advice shown before selecting (docs/SCAN-MODES.md section 3, initial capture plans; not validated).
-    var advice: String? {
-        switch self {
-        case .normalObject: return nil
-        case .smallObject: return "Hold the phone about 15–20 cm away, as close as it still focuses. Record the object standing, then turn it over and record a flip pass. Experimental: the PC must have Small object mode switched on."
-        case .largeObject: return "Step back so the object fits in view, or scan it in parts; walk all the way round. Experimental: the PC must have Large object mode switched on."
-        case .surface: return "Drag a rectangle over a flat region (a table top, a wall); only that region is scanned. Experimental: the PC must have Surface mode switched on."
-        case .scene: return "Everything that stands still is kept; people, including you, are left out where they are found. Walk slowly through or round the place, up to 5 minutes, and end where you started. Experimental: the PC must have Scene mode switched on."
-        }
-    }
+    /// The PC experiment switch this mode needs (SCANFORGE_HH_MODES; docs/SCAN-MODES.md), shown on the setup form.
+    var pcSwitch: String? { self == .normalObject ? nil : "PC: SCANFORGE_HH_MODES=\(rawValue)" }
 }
 
 @MainActor
 @Observable
 final class HandheldCaptureModel {
     enum State { case intro, tapSeed, countdown, ready, upright, scanning, finishing, done, failed }
-    static let introCopy = "Use soft, even light. Hold the phone, or put it on a stand, about 30 cm from the object."
-    static let tapCopy = "Tap the object from the distance you will scan from."
-    static let dragCopy = "Press and drag over the flat region to scan, from the distance you will scan from."
-    static let uprightCopy = "Hold it upright and still"
+    static let tapCopy = "Tap the object"
+    static let dragCopy = "Drag over the region"
+    static let uprightCopy = "Hold upright and still"
 
     private(set) var state: State = .intro
     private(set) var live = LabLive()
     private(set) var countdown: Int?
-    private(set) var feedbackText = "Feedback is approximate: framing, blur, motion and distance only."
+    /// Current capture warning; empty when there is none.
+    private(set) var feedbackText = ""
     private(set) var error: String?
     private(set) var scanElapsed = 0.0
     var prompt = ""
@@ -60,7 +52,7 @@ final class HandheldCaptureModel {
     private(set) var partRelative: [[CGPoint]] = []
     /// The next drag on the preview draws a part's loop instead of doing nothing.
     private(set) var drawingPart = false
-    static let sceneCopy = "Tap something far away to focus on it; nothing is selected. Then record."
+    static let sceneCopy = "Tap far away to focus"
     var selectionCopy: String { scanMode == .surface ? Self.dragCopy : scanMode == .scene ? Self.sceneCopy : Self.tapCopy }
     var resolution: CaptureResolution = .automatic
     var globalToneMappingEnabled = true
@@ -76,18 +68,6 @@ final class HandheldCaptureModel {
     private var preparationStartedAt: Double?
     private var preparationAttempts: [[String: Any]] = []
     private var preparationObserving = false
-    var experimentalARKit = UserDefaults.standard.bool(forKey: "handheldExperimentalARKit") {
-        didSet {
-            UserDefaults.standard.set(experimentalARKit, forKey: "handheldExperimentalARKit")
-            if !experimentalARKit && sensor == .arkitSceneDepth { sensor = .avfLiDAR }
-        }
-    }
-    var experimentalSelfie = UserDefaults.standard.bool(forKey: "handheldExperimentalSelfie") {
-        didSet {
-            UserDefaults.standard.set(experimentalSelfie, forKey: "handheldExperimentalSelfie")
-            if !experimentalSelfie && sensor == .frontTrueDepth { sensor = .avfLiDAR }
-        }
-    }
     // Parked pending reliable on-device validation. Normal builds must ignore old
     // enabled preferences, including the legacy overlay's model-installed default.
     // Opt-in development builds can retain the controls and existing implementation.
@@ -112,14 +92,14 @@ final class HandheldCaptureModel {
     }
     var scanInstruction: String {
         if scanMode == .surface {
-            return "Keep the region in view. Move the phone slowly along and round it, about as far as when you selected it."
+            return "Move slowly along the region"
         }
         if isScene {
-            return "Walk slowly and keep the phone steady. Look at walls and things, not only the floor; end where you started."
+            return "Walk slowly; end where you started"
         }
         switch workflow {
-        case .stationary: return "Keep the object still. Move the phone slowly to show each side."
-        case .inHand: return "Turn the object slowly to show each side. Keep it in view when you change your grip."
+        case .stationary: return "Move round the object slowly"
+        case .inHand: return "Turn the object slowly"
         }
     }
     private(set) var surfaceCoverage = SurfaceCoverageSnapshot()
@@ -168,16 +148,14 @@ final class HandheldCaptureModel {
                 workflow = previous
             }
         }
-        if !experimentalARKit && sensor == .arkitSceneDepth { sensor = .avfLiDAR }
-        if !experimentalSelfie && sensor == .frontTrueDepth { sensor = .avfLiDAR }
     }
 
-    /// "Flip pass · 4032 × 3024", shown while recording so the A/B arm is never in doubt.
+    /// "Flip · 4032 × 3024", shown while recording so the A/B arm is never in doubt.
     var captureLabel: String {
         let size = selectedDimensions.map { "\($0.width) × \($0.height)" } ?? resolution.title
         switch passRole {
-        case .first: return "First pass · \(size)"
-        case .flip: return "Flip pass · \(size)"
+        case .first: return size
+        case .flip: return "Flip · \(size)"
         case .retake: return "Retake · \(size)"
         }
     }
@@ -237,8 +215,6 @@ final class HandheldCaptureModel {
 
     private func begin() {
         guard let project = store.project(id: projectID) else { return }
-        guard sensor != .arkitSceneDepth || experimentalARKit else { error = "Enable experimental ARKit mode first."; return }
-        guard sensor != .frontTrueDepth || experimentalSelfie else { error = "Enable experimental selfie mode first."; return }
         let arkit = sensor == .arkitSceneDepth
         let isRearLiDAR = sensor == .avfLiDAR
         var formats = arkit ? LabFormat.arFormats() : (sensor.labMode.captureDevice().map(LabFormat.avFormats(for:)) ?? [])
@@ -472,7 +448,7 @@ final class HandheldCaptureModel {
             startedAt = HostClock.now()
             lastFrameAt = startedAt
             UIApplication.shared.isIdleTimerDisabled = true
-            cue(Self.tapCopy, force: true)
+            cue(selectionCopy, force: true)
             watchdog = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 500_000_000)
@@ -517,7 +493,7 @@ final class HandheldCaptureModel {
     func selectRegion(corners: [CGPoint], frame: LabSeedFrame) {
         guard scanMode == .surface, state == .tapSeed, let source, frame.recordingID == source.previewID, frame.id < 0,
               let ordered = SurfaceSelection.ordered(corners) else {
-            if scanMode == .surface, state == .tapSeed { cue("Drag a larger rectangle over the region.", force: true) }
+            if scanMode == .surface, state == .tapSeed { cue("Drag a larger rectangle", force: true) }
             return
         }
         let box = SurfaceSelection.boundingBox(ordered)
@@ -568,7 +544,7 @@ final class HandheldCaptureModel {
         guard canSelectParts || drawingPart else { return }
         drawingPart.toggle()
         source?.setPreviewCompanionsOpen(canAddObjects)
-        if drawingPart { cue("Draw a loop round the part to keep.", force: true) }
+        if drawingPart { cue("Draw round the part", force: true) }
     }
 
     /// A loop drawn round part of the object (native normalised points) on the preview.
@@ -576,11 +552,11 @@ final class HandheldCaptureModel {
         defer { drawingPart = false; source?.setPreviewCompanionsOpen(canAddObjects) }
         guard canSelectParts, let roi = live.feedback?.roi, live.feedback?.tracking == true,
               let loop = PartSelection.loop(path), let relative = SurfaceSelection.relative(loop, to: roi) else {
-            cue("That loop could not be used. Draw a larger loop that does not cross itself.", force: true)
+            cue("Loop not usable; draw a larger one", force: true)
             return
         }
         partRelative.append(relative)
-        cue("Part \(partRelative.count) selected; only the selected parts are kept.", force: true)
+        cue("Part \(partRelative.count) selected", force: true)
     }
 
     func clearParts() {
@@ -611,7 +587,7 @@ final class HandheldCaptureModel {
         }
         if let roi = live.feedback?.roi, roi.contains(point) { return }      // the first object again
         guard MultiTapSelection.canAdd(added: boxes.count) else {
-            cue("At most \(MultiTapSelection.maxObjects) objects can be scanned together.", force: true)
+            cue("At most \(MultiTapSelection.maxObjects) objects", force: true)
             return
         }
         pendingObjectAdditions += 1
@@ -620,7 +596,7 @@ final class HandheldCaptureModel {
                 guard let self else { return }
                 self.pendingObjectAdditions = max(0, self.pendingObjectAdditions - 1)
                 guard !self.isRecording else { return }
-                self.cue(added ? "Object \(self.objectCount) added." : "That object could not be added. Tap it again.",
+                self.cue(added ? "Object \(self.objectCount) added" : "Not added; tap again",
                          force: true)
             }
         }
@@ -673,7 +649,7 @@ final class HandheldCaptureModel {
             }
             self.state = .ready
             source.setPreviewCompanionsOpen(self.canAddObjects)
-            self.cue("Camera ready. Press Start recording when you are ready.", force: true)
+            self.cue("Camera ready", force: true)
         }
     }
 
@@ -856,8 +832,7 @@ final class HandheldCaptureModel {
         guard let feedback = live.feedback, selectedAt != nil else { return }
         if isScene {
             // Nothing is followed in a scene: only motion and light advice; no object loss, no automatic stop.
-            feedbackText = feedback.tooFast ? "Moving too fast. Slow down."
-                : live.exposureWarning ?? "Walk slowly and keep things in view. Feedback is approximate."
+            feedbackText = feedback.tooFast ? "Too fast" : live.exposureWarning ?? ""
             if state == .scanning { cue(feedbackText) }
             return
         }
@@ -873,19 +848,19 @@ final class HandheldCaptureModel {
         let text: String
         let distance = feedback.freshDistance(at: HostClock.now())
         let noun = scanMode == .surface ? "region" : "object"
-        if !tracking && lostSeconds > 0 { text = "\(noun.capitalized) lost. Keep it in view." }
-        else if !feedback.inFrame { text = "Keep the whole \(noun) in view." }
-        else if feedback.tooFast { text = "Moving too fast. Slow down." }
-        else if feedback.tooCloseForFocus { text = "Too close for the focus. Move back a little." }
+        if !tracking && lostSeconds > 0 { text = "\(noun.capitalized) lost" }
+        else if !feedback.inFrame { text = "Keep the whole \(noun) in view" }
+        else if feedback.tooFast { text = "Too fast" }
+        else if feedback.tooCloseForFocus { text = "Too close for focus" }
         else if feedback.tooClose {
-            text = String(format: "Too close. Move back to at least %.0f cm.", 100 * (live.nearFocusMetres ?? CaptureWarnings.fallbackNearMetres))
+            text = String(format: "Too close (min %.0f cm)", 100 * (live.nearFocusMetres ?? CaptureWarnings.fallbackNearMetres))
         }
-        else if feedback.tooFarForFocus { text = "Too far for the focus. Move a little closer." }
+        else if feedback.tooFarForFocus { text = "Too far for focus" }
         else if sensor != .avfLiDAR, let distance, distance > HandheldConfig.experimentalFarAdviceMetres {
-            text = "Move a little closer."
+            text = "Move closer"
         }
         else if let warning = live.exposureWarning { text = warning }
-        else { text = "Keep the \(noun) in view. Feedback is approximate." }
+        else { text = "" }
         feedbackText = text
         if lostSeconds > 0 && !lossCued {
             lossCued = true
@@ -1077,6 +1052,8 @@ final class HandheldCaptureModel {
 
     private func cue(_ text: String, force: Bool = false) {
         let now = HostClock.now()
+        // No warning: forget the last one so it is spoken again when it comes back (the 5 s spacing still holds).
+        guard !text.isEmpty else { lastCue = ""; return }
         guard force || (text != lastCue && now - lastCueAt >= 5 && !speech.isSpeaking) else { return }
         lastCue = text; lastCueAt = now
         if force { speech.stopSpeaking(at: .immediate) }

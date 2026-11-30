@@ -85,7 +85,7 @@ const job={id:'b',capture:{pass_index:2,pass_role:'flip',rgb_size:[4032,3024]},
  passes:[{job_id:'a',name:'Cup',pass_role:'first',rgb_size:[1920,1440],status:'done'},
          {job_id:'b',name:'Cup',pass_role:'flip',rgb_size:[4032,3024],status:'running'}]};
 const html=passesNote(job);
-assert.ok(html.includes('Passes of this object')&&html.includes('flip pass')&&html.includes('4032 × 3024'));
+assert.ok(html.includes('<h2>Passes</h2>')&&html.includes(' · flip')&&html.includes('4032 × 3024'));
 assert.ok(html.includes('#/job/a')&&!html.includes('#/job/b'));
 assert.ok(passesNote({id:'x',capture:{pass_index:1,pass_role:'first'},passes:[{job_id:'x'}]}).includes('Pass 1'));
 assert.equal(passesNote({id:'x'}),'');

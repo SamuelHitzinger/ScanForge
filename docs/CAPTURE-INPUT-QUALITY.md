@@ -38,10 +38,10 @@ yet measured: anything on the phone** (encoder throughput, drops, depth sync, he
 
 ### Flip pass (R7, phone side)
 
-- After a pass, **Record flip pass (turn the object over)** records the object again in the
+- After a pass, **Flip pass** records the object again in the
   same project. Before 2026-11-18 a new recording replaced the project's single `handheld`
   record (the old folder stayed on disk, but the project lost its upload and PC job). Now the
-  pass before is kept in `earlierPasses`, each with its own Send to PC, upload state and PC job.
+  pass before is kept in `earlierPasses`, each with its own Send, upload state and PC job.
   The project screen lists every pass.
 - Manifest, additive: `pass_index` (1-based), `pass_role` (`first` or `flip`),
   `previous_pass_id`. A **retake** replaces the latest pass, keeps its index and role, and adds
@@ -131,11 +131,11 @@ incomplete video segment, and missing per-frame warning fields.
 3. **Moving too fast.** One 1920 take of 40 s: 10 s slow, 10 s fast swings, 10 s slow, 10 s fast shaking. The
    banner "Moving too fast. Slow down." should appear during the fast parts only and stay at least half a second.
    The check script reports how often and how long it was shown.
-4. **Too close.** One 1920 take: start at about 30 cm, move in to about 12 cm for 5 s, back out. "Too close. Move
-   back to at least 21 cm." should appear only near the object (the script prints the limit the phone used:
+4. **Too close.** One 1920 take: start at about 30 cm, move in to about 12 cm for 5 s, back out. "Too close (min
+   21 cm)" should appear only near the object (the script prints the limit the phone used:
    minimum focus 200 mm + 10 mm).
-5. **Flip pass and retake.** In a project, record pass 1. On the done screen tap "Record flip pass (turn the
-   object over)", turn the object over and record pass 2. Then "Retake this pass" once and record again. Send all
+5. **Flip pass and retake.** In a project, record pass 1. On the done screen tap "Flip pass", turn the
+   object over and record pass 2. Then "Retake" once and record again. Send all
    three. On the PC, `GET /api/groups/<capture group id>` must list three passes: first (1), flip (2) and a retake
    that replaces pass 2, with pass 2 marked as replaced. The project screen on the phone must list the earlier
    passes.

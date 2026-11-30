@@ -44,7 +44,7 @@ async function start() {
   const available = fillRuns();
   const preferred = available.find(r => r.source === "scan") || available.find(r => r.name.includes("turntable_hand")) || available[0];
   if (!state.run || !available.some(r => r.id === state.run)) state.run = preferred?.id;
-  if (!state.run) { $("notice").textContent = "No ingested handheld scans yet. Record a handheld scan on the phone, or upload a recording ZIP from New scan."; $("connection").textContent = "Connected"; return; }
+  if (!state.run) { $("notice").textContent = "No scans yet."; $("connection").textContent = "Connected"; return; }
   $("runSelect").value = state.run; await loadRun();
 }
 async function loadRun(keepIndex = false) {
@@ -60,7 +60,7 @@ async function loadRun(keepIndex = false) {
   state.data = data; state.index = keepIndex ? Math.min(state.index, Math.max(0, data.frames.length - 1)) : 0;
   history.replaceState(null, "", `${location.pathname}?run=${encodeURIComponent(state.run)}`);
   $("connection").textContent = data.source === "scan" ? `${state.inspectorOnly ? "Read-only viewer" : "Connected"} · ${data.status}` : `Saved replay · ${String(data.status || "").replaceAll("_"," ")}`;
-  $("notice").textContent = `${data.reference ? "PERFECT-MASK CONTROL: this run uses synthetic reference masks, not automatic segmentation. " : ""}${data.note}${state.inspectorOnly ? " This server is read only; start the normal ScanForge server to upload, review or process a new scan." : ""}`;
+  $("notice").textContent = `${data.reference ? "PERFECT-MASK CONTROL (synthetic reference masks). " : ""}${data.note}${state.inspectorOnly ? " Read-only server." : ""}`;
   $("reviewLink").hidden = data.source !== "scan"; $("reviewLink").href = `/#/job/${encodeURIComponent(data.job_id)}`;
   $("stages").innerHTML = data.stages.map((s,i) => `<button class="stage ${s.state === "complete" ? "complete" : s.state === "pending" ? "" : "active"}" data-report="stage-${s.name}" title="${escapeHTML(s.state)}"><span>${String(i+1).padStart(2,"0")} · ${escapeHTML(s.state)}</span><b>${escapeHTML(s.title)}</b></button>`).join("");
   $("stages").querySelectorAll("button").forEach(button => button.onclick = () => {

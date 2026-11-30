@@ -438,7 +438,7 @@ const window={addEventListener(){}};
 """ + source + """
 assert.equal(modelQuality({extent_mm:[80.4,50.2,30.1],frames_registered:12,frames_trusted:10,
  scale:{relative_mad:0.02},support:{stereo:0.6}}),
- '80 × 50 × 30 mm · 10 of 12 registered views used · scale spread ±2.0 % · 60 % of the surface stereo-supported');
+ '80 × 50 × 30 mm · 10/12 views · scale ±2.0 % · 60 % stereo');
 assert.equal(modelQuality({}),'');
 """
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)

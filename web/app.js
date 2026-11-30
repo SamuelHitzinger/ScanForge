@@ -28,9 +28,8 @@ function showPairing(message) {
   stopPolling();
   $conn.textContent = "not paired";
   $view.innerHTML = `
-    <h1>Connect to your PC</h1>
+    <h1>Connect</h1>
     <div class="card stack">
-      <p>Open the <b>pairing link</b> shown by the ScanForge server on your PC once on this phone, or enter the pairing code:</p>
       <input id="code" type="password" placeholder="Pairing code" autocomplete="off">
       <button class="primary full" id="pairBtn">Connect</button>
       <p class="err small" id="pairErr">${esc(message || "")}</p>
@@ -127,55 +126,57 @@ async function route(){
 }
 async function renderHome(){
  const jobs=await api('/api/jobs');
- $view.innerHTML=`<h1>Handheld scans</h1><p>Ingest → segmentation → 3D model. Calibrated camera-frame observations and a metric model of the tapped object.</p>
- <form id="upload"><label>Upload a handheld recording archive <input id="recording" type="file" accept=".zip" required></label><button>Upload recording</button><p id="uploadStatus"></p></form>
- ${jobs.map(j=>`<div class="card"><a href="#/job/${encodeURIComponent(j.id)}">${esc(j.name)}</a><p>${esc(j.status)} · ${j.pipeline_version===3?'v2':'saved legacy scan'}</p></div>`).join('')}`;
+ $view.innerHTML=`<h1>Scans</h1>
+ <form id="upload"><label>Recording ZIP <input id="recording" type="file" accept=".zip" required></label><button>Upload</button><p id="uploadStatus"></p></form>
+ ${jobs.map(j=>`<div class="card"><a href="#/job/${encodeURIComponent(j.id)}">${esc(j.name)}</a><p>${esc(j.status)}${j.pipeline_version===3?'':' · legacy'}</p></div>`).join('')}`;
  document.getElementById('upload').onsubmit=async e=>{e.preventDefault();const f=document.getElementById('recording').files[0];if(!f)return;
  const button=e.currentTarget.querySelector('button');button.disabled=true;const text=document.getElementById('uploadStatus');
  try{const fp=await fingerprint(f);let pending;try{pending=JSON.parse(localStorage.getItem('sf_v2_upload'));}catch{}
  if(!pending||pending.fp!==fp){const job=await api('/api/jobs',{method:'POST',body:JSON.stringify({name:f.name,input_type:'handheld'})});pending={fp,id:job.id};localStorage.setItem('sf_v2_upload',JSON.stringify(pending));}
- await uploadFile(pending.id,f,n=>{text.textContent=`Sent ${fmtBytes(n)} of ${fmtBytes(f.size)}`;});await api(`/api/jobs/${pending.id}/start`,{method:'POST'});localStorage.removeItem('sf_v2_upload');location.hash=`#/job/${pending.id}`;
+ await uploadFile(pending.id,f,n=>{text.textContent=`${fmtBytes(n)} / ${fmtBytes(f.size)}`;});await api(`/api/jobs/${pending.id}/start`,{method:'POST'});localStorage.removeItem('sf_v2_upload');location.hash=`#/job/${pending.id}`;
  }catch(err){text.textContent=err.message;button.disabled=false;}};
 }
 async function edit(job,body){
  try{await api(`/api/jobs/${job.id}/segmentation/corrections`,{method:'POST',body:JSON.stringify({...body,expected_revision:job.handheld.mask_revision})});await renderJob(job.id);}
  catch(e){document.getElementById('reviewError').textContent=e.message;}
 }
-const ROLES={first:'first pass',flip:'flip pass (object turned over)',retake:'retake'};
+const ROLES={first:'first',flip:'flip',retake:'retake'};
 function passesNote(job){
  // Recordings of the same object (the app's project). Each is processed on its own; nothing joins them yet.
  const list=job.passes||[], c=job.capture||{};
- const res=Array.isArray(c.rgb_size)?` · recorded at ${c.rgb_size.join(' × ')}`:'';
- if(list.length<2)return c.pass_index?`<p class="small">Pass ${c.pass_index}${c.pass_role?` (${esc(ROLES[c.pass_role]||c.pass_role)})`:''}${res}</p>`:(res?`<p class="small">${res.slice(3)}</p>`:'');
- return `<h2>Passes of this object</h2><ol class="small">${list.map(p=>`<li>${p.job_id===job.id?'<b>this scan</b>':`<a href="#/job/${encodeURIComponent(p.job_id)}">${esc(p.name||p.job_id)}</a>`} — ${esc(ROLES[p.pass_role]||'pass')}${p.superseded?' (replaced by a retake)':''}${Array.isArray(p.rgb_size)?` · ${p.rgb_size.join(' × ')}`:''} · ${esc(p.status||'')}</li>`).join('')}</ol><p class="small muted">Each pass is reconstructed on its own; joining the passes into one model is not available yet.</p>`;
+ const res=Array.isArray(c.rgb_size)?` · ${c.rgb_size.join(' × ')}`:'';
+ if(list.length<2)return c.pass_index?`<p class="small">Pass ${c.pass_index}${c.pass_role?` · ${esc(ROLES[c.pass_role]||c.pass_role)}`:''}${res}</p>`:(res?`<p class="small">${res.slice(3)}</p>`:'');
+ return `<h2>Passes</h2><ol class="small">${list.map(p=>`<li>${p.job_id===job.id?'<b>this</b>':`<a href="#/job/${encodeURIComponent(p.job_id)}">${esc(p.name||p.job_id)}</a>`} · ${esc(ROLES[p.pass_role]||'pass')}${p.superseded?' (replaced)':''}${Array.isArray(p.rgb_size)?` · ${p.rgb_size.join(' × ')}`:''} · ${esc(p.status||'')}</li>`).join('')}</ol>`;
 }
 async function renderJob(id){
  const job=await api(`/api/jobs/${encodeURIComponent(id)}`);
- $view.innerHTML=`<a href="#/">All scans</a><h1>${esc(job.name)}</h1><p>${esc(job.stage_text||job.status)}</p>${job.error?`<p class="err">${esc(job.error)}</p>`:''}
- <p>${job.stages.map(s=>esc(s.label)).join(' → ')}</p><p>Data publishes automatically; segmentation flags remain attached.</p><p><a href="/pipeline.html">Inspect RGB, depth and point clouds</a></p><section id="model"></section><section id="segmentation"></section>
- ${job.read_only?'<p>Saved legacy scan — read-only in v2. No stages will be rerun.</p>':`<p>Object poses: unresolved. Each frame has its own camera coordinate system.</p>`}
- ${job.saved_outputs.map(n=>`<p><a href="/api/jobs/${encodeURIComponent(id)}/output/${encodeURIComponent(n)}">Saved ${esc(n)}</a></p>`).join('')}
- ${job.status==='done'&&job.result?.kind?.startsWith('scanforge-segmented-observations-')?`<p><a href="/api/jobs/${encodeURIComponent(id)}/dataset">Segmented scan data manifest</a></p>`:''}
- <p><a href="/api/jobs/${encodeURIComponent(id)}/datasets">Saved observation dataset revisions</a></p>
- <p>${(job.warnings||[]).map(esc).join('<br>')}</p>${passesNote(job)}`;
+ // Polling re-renders the page every 2 s: keep the Files disclosure open on the same job.
+ const filesOpen=$view.dataset.job===id&&!!$view.querySelector('#files')?.open;$view.dataset.job=id;
+ $view.innerHTML=`<a href="#/">Scans</a><h1>${esc(job.name)}</h1><p>${esc(job.stage_text||job.status)}${job.read_only?' · legacy, read-only':''}</p>${job.error?`<p class="err">${esc(job.error)}</p>`:''}
+ ${job.warnings?.length?`<p class="warn">${job.warnings.map(esc).join('<br>')}</p>`:''}
+ <p><a href="/pipeline.html">Pipeline inspector</a></p><section id="model"></section><section id="segmentation"></section>
+ ${passesNote(job)}
+ <details id="files"${filesOpen?' open':''}><summary>Files</summary>${job.saved_outputs.map(n=>`<p><a href="/api/jobs/${encodeURIComponent(id)}/output/${encodeURIComponent(n)}">${esc(n)}</a></p>`).join('')}
+ ${job.status==='done'&&job.result?.kind?.startsWith('scanforge-segmented-observations-')?`<p><a href="/api/jobs/${encodeURIComponent(id)}/dataset">Dataset manifest</a></p>`:''}
+ <p><a href="/api/jobs/${encodeURIComponent(id)}/datasets">Dataset revisions</a></p></details>`;
  if(!job.read_only&&job.status==='done')renderModel(document.getElementById('model'),job);
  if(!job.read_only&&job.status==='done'&&job.handheld.mask_revision)renderSegmentation(document.getElementById('segmentation'),job);
  if(!job.read_only&&['queued','running','uploading'].includes(job.status))pollTimer=setTimeout(()=>renderJob(id).catch(e=>{$conn.textContent=e.message;}),2000);
 }
-const SEGMENTS={focus:'Tapped object',background:'Background',occluder:'Occluder'};
+const SEGMENTS={focus:'Object',background:'Background',occluder:'Occluder'};
 function modelQuality(s){
  const parts=[];
  if(Array.isArray(s.extent_mm))parts.push(s.extent_mm.map(v=>Math.round(v)).join(' × ')+' mm');
- if(s.frames_trusted!=null)parts.push(`${s.frames_trusted} of ${s.frames_registered??'?'} registered views used`);
- if(s.scale?.relative_mad!=null)parts.push(`scale spread ±${(s.scale.relative_mad*100).toFixed(1)} %`);
- if(s.support?.stereo!=null)parts.push(`${Math.round(s.support.stereo*100)} % of the surface stereo-supported`);
+ if(s.frames_trusted!=null)parts.push(`${s.frames_trusted}/${s.frames_registered??'?'} views`);
+ if(s.scale?.relative_mad!=null)parts.push(`scale ±${(s.scale.relative_mad*100).toFixed(1)} %`);
+ if(s.support?.stereo!=null)parts.push(`${Math.round(s.support.stereo*100)} % stereo`);
  return parts.join(' · ');
 }
 function stereoNote(s){
  // R11: depth that shapes the model without the check against the pose solve's own points.
- if(s.stereo_status==='not_checked')return `<p class="warn"><b>Stereo not checked.</b> ${esc(s.stereo_check?.reason||'The stereo depth was not compared with the pose solve.')}; only the outline guard judged it.</p>`;
- if(s.stereo_status==='refused')return '<p class="small">Stereo depth measured and refused: the model is the outline shape.</p>';
- if(s.stereo_status==='used'&&s.stereo_check?.checked)return `<p class="small">Stereo checked against the pose solve: ${Number(s.stereo_check.abs_median_mm).toFixed(2)} mm (limit ${Number(s.stereo_check.limit_mm).toFixed(2)} mm, ${s.stereo_check.points} points).</p>`;
+ if(s.stereo_status==='not_checked')return `<p class="warn">Stereo not checked: ${esc(s.stereo_check?.reason||'no pose-solve comparison')}</p>`;
+ if(s.stereo_status==='refused')return '<p class="small">Stereo refused: outline shape</p>';
+ if(s.stereo_status==='used'&&s.stereo_check?.checked)return `<p class="small">Stereo check ${Number(s.stereo_check.abs_median_mm).toFixed(2)} mm (limit ${Number(s.stereo_check.limit_mm).toFixed(2)} mm, ${s.stereo_check.points} points)</p>`;
  return '';
 }
 function renderModel(main,job){
@@ -186,11 +187,11 @@ function renderModel(main,job){
   <p class="small">${esc(SEGMENTS[m.segment]||m.segment)} · ${esc(modelQuality(m.summary||{}))}</p>
   ${stereoNote(m.summary||{})}
   <div class="downloads">${['model.glb','model.ply','model.stl'].filter(n=>f[n]).map(n=>`<a class="btn" href="${base}${n}?download=1">${n.split('.').pop().toUpperCase()}</a>`).join('')}</div>
-  <ul class="hint-list" id="modelLimits"></ul>`;}
- else if(m?.status==='unavailable')body=`<p class="warn">No model could be built: ${esc(m.reason)}</p>`;
- else body='<p class="muted">No model has been built for this scan.</p>';
- main.innerHTML=`<h2>3D model</h2>${body}
- <div class="row hh-wrap"><label>Segment <select id="modelSegment">${Object.entries(SEGMENTS).map(([k,v])=>`<option value="${k}"${k===chosen?' selected':''}>${v}</option>`).join('')}</select></label><button id="rebuild">Rebuild model</button></div><p id="modelError" class="err small" role="alert"></p>`;
+  <details><summary>Limits</summary><ul class="hint-list" id="modelLimits"></ul></details>`;}
+ else if(m?.status==='unavailable')body=`<p class="warn">No model: ${esc(m.reason)}</p>`;
+ else body='<p class="muted">No model</p>';
+ main.innerHTML=`<h2>Model</h2>${body}
+ <div class="row hh-wrap"><select id="modelSegment" aria-label="Segment">${Object.entries(SEGMENTS).map(([k,v])=>`<option value="${k}"${k===chosen?' selected':''}>${v}</option>`).join('')}</select><button id="rebuild">Rebuild</button></div><p id="modelError" class="err small" role="alert"></p>`;
  if(m?.status==='ready')api(`/api/jobs/${id}/model`).then(d=>{document.getElementById('modelLimits').innerHTML=(d.report.limits||[]).map(l=>`<li>${esc(l)}</li>`).join('');}).catch(()=>{});
  document.getElementById('rebuild').onclick=async e=>{const button=e.currentTarget;button.disabled=true;
   try{await api(`/api/jobs/${id}/reconstruct`,{method:'POST',body:JSON.stringify({segment:document.getElementById('modelSegment').value})});await renderJob(job.id);}
@@ -198,15 +199,15 @@ function renderModel(main,job){
 }
 function renderSegmentation(main,job){
  const hh=job.handheld, frames=hh.previews||[];let mode='object',points={};
- main.innerHTML=`<h2>Optional segmentation corrections</h2><p>The data is already available. Corrections rerun segmentation; they are not required. Occluders may be any object blocking the target.</p>
- <label>Tap label <select id="label"><option value="object">Object</option><option value="occluder">Occluder (any object)</option><option value="background">Background</option></select></label>
- <div class="kfgrid">${frames.map((f,i)=>`<div><img data-frame="${i}" alt="Frame ${esc(f.id)}" style="max-width:100%" src="/api/jobs/${job.id}/segmentation/preview/${encodeURIComponent(f.name)}?r=${hh.mask_revision}"><p>Frame ${esc(f.id)} · ${esc(f.kind||'')}</p></div>`).join('')}</div>
- <p id="tapCount">No new taps.</p><button id="apply" disabled>Apply corrections</button><p id="reviewError" role="alert"></p>`;
+ main.innerHTML=`<details${Object.keys(hh.clicks||{}).length?' open':''}><summary>Corrections</summary>
+ <label>Tap <select id="label"><option value="object">Object</option><option value="occluder">Occluder</option><option value="background">Background</option></select></label>
+ <div class="kfgrid">${frames.map((f,i)=>`<div><img data-frame="${i}" alt="Frame ${esc(f.id)}" style="max-width:100%" src="/api/jobs/${job.id}/segmentation/preview/${encodeURIComponent(f.name)}?r=${hh.mask_revision}"><p class="small">${esc(f.id)} · ${esc(f.kind||'')}</p></div>`).join('')}</div>
+ <p id="tapCount">0 taps</p><button id="apply" disabled>Apply</button><p id="reviewError" role="alert"></p></details>`;
 
  document.getElementById('label').onchange=e=>mode=e.target.value;
  main.querySelectorAll('img[data-frame]').forEach(img=>{const f=frames[Number(img.dataset.frame)];
  img.onclick=e=>{const r=img.getBoundingClientRect();const q=reviewPointerToNativeNorm(e.clientX,e.clientY,r,img.naturalWidth,img.naturalHeight,0);if(!q)return;const [x,y]=q;
- (points[f.id]??=JSON.parse(JSON.stringify(hh.clicks[f.id]||[]))).push([x,y,mode]);document.getElementById('tapCount').textContent=`${Object.values(points).reduce((n,p)=>n+p.length,0)} taps pending`;document.getElementById('apply').disabled=false;};});
+ (points[f.id]??=JSON.parse(JSON.stringify(hh.clicks[f.id]||[]))).push([x,y,mode]);document.getElementById('tapCount').textContent=`${Object.values(points).reduce((n,p)=>n+p.length,0)} taps`;document.getElementById('apply').disabled=false;};});
  document.getElementById('apply').onclick=()=>edit(job,{action:'points',space:'native_norm',points});
 }
 window.addEventListener('hashchange',route);

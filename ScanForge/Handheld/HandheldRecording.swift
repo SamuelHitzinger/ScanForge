@@ -12,9 +12,9 @@ enum HandheldSensor: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .avfLiDAR: return "Rear LiDAR (AVFoundation)"
-        case .arkitSceneDepth: return "Rear LiDAR (ARKit sceneDepth)"
-        case .frontTrueDepth: return "Front TrueDepth (experimental)"
+        case .avfLiDAR: return "LiDAR"
+        case .arkitSceneDepth: return "LiDAR (ARKit)"
+        case .frontTrueDepth: return "Front TrueDepth"
         }
     }
 

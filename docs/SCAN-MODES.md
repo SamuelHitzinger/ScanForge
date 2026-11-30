@@ -546,7 +546,7 @@ is refused unless the server runs with `SCANFORGE_HH_MODES` naming it (`surface`
 `large_object`, `scene`); flip joining is a CLI command. Device protocols: CAPTURE-PHONE-PROTOCOL.md sections 10, 11.
 
 **Surface (milestone 3).**
-- Phone: Scan = Surface; press and drag a rectangle on the preview. Its bounding box seeds the box tracker; on the
+- Phone: Mode = Surface; press and drag a rectangle on the preview. Its bounding box seeds the box tracker; on the
   first recorded frame the corners are placed in the tracked box and committed with the LiDAR plane under them
   (`SurfaceSelection.swift`; the seed is the rectangle's centre, so ingest is unchanged).
 - Server: admission binds the rectangle to the seed frame (`scan_request.py`); segmentation labels every pixel static
@@ -563,7 +563,7 @@ half-space clipping, ear clipping for concave loops, a union for several loops, 
 whole-object lasso (= a tap), a tracking tap with output-only part lassos, or part lassos alone with
 `automatic_whole_object` tracking (the seed inside the first lasso). The lasso is committed on the pre-scan seed
 frame, which the object path does not pose; it is moved to the nearest posed frame by the object's tracked masks and
-refused when they overlap by less than 75 % after the move. Phone: **Select a part** draws a loop
+refused when they overlap by less than 75 % after the move. Phone: **Part** draws a loop
 (`PartSelection.swift`), kept relative to the tracked box.
 
 **Verified flip-pass joining (milestone 4).** `recon/join.py`, `handheld/join_passes.py`, `cli join`. Each pass stays

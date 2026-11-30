@@ -145,13 +145,12 @@ default; full size (`--set full_resolution=true`) needed 49.8 GB RAM for 100 syn
    track; Exposure "Legacy" (the default; do not change it during the series); Resolution 1920 × 1440 or 4032 ×
    3024 (the A/B arm; see 5); Live guidance as you had it (do not change during the series).
 4. **Pass 1:** tap the object, wait for the countdown, record a full turn (walk round it standing; turn it in the
-   hand). If "Moving too fast" shows, slow down until it goes; if "Too close", step back.
+   hand). If "Too fast" shows, slow down until it goes; if "Too close", step back.
 5. **A/B:** record each print at both resolutions in the same sitting, in a random order written down beforehand
    (for example a coin flip per print), same light, same distance and the same motion.
-6. **Flip pass (standing track):** on the "Recording saved" screen tap **Record flip pass (turn the object
-   over)**, turn the print upside down in the same place and record it again. It keeps the workflow and
-   resolution of pass 1. Use **Retake this pass** only to replace a failed pass.
-7. **Send to PC** every pass (each is its own job; the project screen lists all passes). Keep the recordings on
+6. **Flip pass (standing track):** on the "Saved" screen tap **Flip pass**, turn the print upside down in the same place and record it again. It keeps the workflow and
+   resolution of pass 1. Use **Retake** only to replace a failed pass.
+7. **Send** every pass (each is its own job; the project screen lists all passes). Keep the recordings on
    the phone until the PC has them.
 8. Three recordings per object, look and arm; plain look first, speckled second.
 

@@ -53,10 +53,10 @@ The viewer never discovers or evaluates held-out data.
 
 ## Try a new recording
 
-In the iPhone app, choose **New scan → Handheld — processed on your PC**,
+In the iPhone app, tap **+**, then **Start**,
 tap the target, hold upright for the initial settle interval and record a
 short scan of a rigid, matte, textured object. Upload to the PC. Alternatively,
-use **New scan → Handheld recording** in the web app to upload an existing
+use **Recording ZIP → Upload** in the web app to upload an existing
 ScanForge RGB-D recording ZIP. Ordinary phone videos use the separate static
 video route and do not contain the depth/metadata needed by this inspector.
 

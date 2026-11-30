@@ -1379,7 +1379,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             frame.info["near_focus_guidance_m"] = CaptureWarnings.nearLimit(minimumFocusMetres: minimumMetres)
             frame.info["near_focus_guidance_source"] = minimum > 0 ? "runtime_minimum_plus_10mm_capture_warnings_v1" : "fallback_210mm_unknown_minimum"
             if device.iso >= device.activeFormat.maxISO * 0.95 || device.exposureTargetOffset < -1 {
-                frame.info["exposure_warning"] = "Light may be insufficient: high ISO or underexposure. Add light or pause."
+                frame.info["exposure_warning"] = "Low light"
             }
         }
         // Empty callbacks are diagnostic events, not silently relabelled as late drops.

@@ -16,50 +16,60 @@ struct HandheldProjectActions: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let project = store.project(id: projectID), let info = project.pass(folder) {
-                Text(project.allPasses.count > 1 || info.passIndex != nil ? "\(info.passTitle) — processed on your PC" : "Handheld — processed on your PC").font(.subheadline)
-                if let reason = HandheldInfo.stopText(info.stopReason) { Text(reason).font(.footnote) }
-                if let seconds = info.durationS { Text(String(format: "%.1f s · %d frames", seconds, info.frames ?? 0)).font(.caption) }
-                if let progress = info.upload, progress.size > 0 {
+                Text(summary(info)).font(.subheadline).monospacedDigit()
+                if let reason = HandheldInfo.stopText(info.stopReason) { Text(reason).font(.footnote).foregroundStyle(.orange) }
+                if let progress = info.upload, progress.size > 0, info.pcJobID == nil {
                     ProgressView(value: min(1, max(0, progress.fraction)))
-                    Text("\(ByteCountFormatter.string(fromByteCount: progress.bytesSent, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: progress.size, countStyle: .file)) sent")
-                        .font(.caption).monospacedDigit()
                 }
-                Button("Send to PC") {
-                    if let config { uploader.send(projectID: projectID, folder: info.bundleFolder, store: store, config: config) }
-                    else { showSetup = true }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(uploader.busy || !info.hasRecording || info.pcJobID != nil)
-                if info.pcJobID != nil || info.upload?.jobID != nil {
-                    Button("Prepare as a new v2 job") {
-                        if let config { uploader.sendAsNewV2Job(projectID: projectID, folder: info.bundleFolder, store: store, config: config) }
+                HStack {
+                    Button("Send") {
+                        if let config = paired() { uploader.send(projectID: projectID, folder: info.bundleFolder, store: store, config: config) }
                         else { showSetup = true }
                     }
-                    .disabled(uploader.busy || !info.hasRecording)
-                }
-                if uploader.busy { Button("Pause upload") { uploader.pause() } }
-                if let result = info.resultURL {
-                    Button("Open PC result") {
-                        openURL(config.map { PCServerClient(config: $0).pairedResultURL(result) } ?? result)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(uploader.busy || !info.hasRecording || info.pcJobID != nil)
+                    if uploader.busy { Button("Pause") { uploader.pause() }.buttonStyle(.bordered) }
+                    if let result = info.resultURL {
+                        Button("Result") { open(result) }.buttonStyle(.bordered)
+                    }
+                    if info.pcJobID != nil || info.upload?.jobID != nil {
+                        Button("New job") {
+                            if let config = paired() { uploader.sendAsNewV2Job(projectID: projectID, folder: info.bundleFolder, store: store, config: config) }
+                            else { showSetup = true }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(uploader.busy || !info.hasRecording)
                     }
                 }
                 ForEach(info.previousPCJobs.indices, id: \.self) { index in
                     if let previous = info.previousPCJobs[index].resultURL {
-                        Button("Open previous PC result \(index + 1)") {
-                            openURL(config.map { PCServerClient(config: $0).pairedResultURL(previous) } ?? previous)
-                        }
+                        Button("Result \(index + 1)") { open(previous) }.font(.footnote)
                     }
                 }
-                Button(config == nil ? "Connect PC" : "Change PC connection") { showSetup = true }
-                    .font(.footnote).disabled(uploader.busy)
             }
             if !uploader.message.isEmpty { Text(uploader.message).font(.footnote) }
             if let error = uploader.error { Text(error).font(.footnote).foregroundStyle(.red) }
-            Text("Keep this screen open while sending. The recording and archive stay on this iPhone until you delete the scan.")
-                .font(.caption).foregroundStyle(.secondary)
+            if uploader.busy { Text("Keep open while sending").font(.caption).foregroundStyle(.secondary) }
         }
         .sheet(isPresented: $showSetup) { PCServerSetupView(config: $config) }
         .onChange(of: scenePhase) { _, phase in if phase != .active { uploader.pause() } }
         .onDisappear { uploader.pause() }
+    }
+
+    /// "Pass 2 · flip · 4032×3024 · 41.2 s · 1236 frames"
+    private func summary(_ info: HandheldInfo) -> String {
+        var parts = [info.passTitle]
+        if let seconds = info.durationS { parts.append(String(format: "%.1f s · %d frames", seconds, info.frames ?? 0)) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func open(_ result: URL) {
+        openURL(paired().map { PCServerClient(config: $0).pairedResultURL(result) } ?? result)
+    }
+
+    /// The saved pairing, reread when this view has none (it may have been paired elsewhere since it appeared).
+    private func paired() -> PCServerConfig? {
+        if config == nil { config = PCServerConfig.load() }
+        return config
     }
 }

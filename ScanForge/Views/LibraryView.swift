@@ -2,42 +2,25 @@ import SwiftUI
 
 struct LibraryView: View {
     @Environment(ProjectStore.self) private var store
-    @State private var showNewScan = false
     @State private var activeScan: ScanFlowRequest?
     @State private var path: [UUID] = []
+    @State private var config = PCServerConfig.load()
+    @State private var showSetup = false
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                if store.projects.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("No scans yet").font(.headline)
-                            Text("Tap + to record a handheld RGB-D scan. Tap the target and complete preparation before recording.")
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 8)
+                ForEach(store.projects) { project in
+                    NavigationLink(value: project.id) {
+                        ProjectRow(project: project, thumbnail: store.paths(for: project).thumbnail)
                     }
                 }
-                Section {
-                    ForEach(store.projects) { project in
-                        NavigationLink(value: project.id) {
-                            ProjectRow(project: project, thumbnail: store.paths(for: project).thumbnail)
-                        }
-                    }
-                    .onDelete { offsets in
-                        let doomed = offsets.map { store.projects[$0] }.filter { $0.captureMode == .handheld && $0.reference == nil }
-                        for project in doomed { store.delete(project) }
-                    }
-                }
-                Section {
-                    NavigationLink {
-                        TipsView()
-                    } label: {
-                        Label("How to get the most accurate scans", systemImage: "lightbulb")
-                    }
+                .onDelete { offsets in
+                    let doomed = offsets.map { store.projects[$0] }.filter { $0.captureMode == .handheld && $0.reference == nil }
+                    for project in doomed { store.delete(project) }
                 }
             }
+            .overlay { if store.projects.isEmpty { ContentUnavailableView("No scans", systemImage: "cube") } }
             .navigationTitle("ScanForge")
             .navigationDestination(for: UUID.self) { id in
                 ProjectDetailView(projectID: id) { project in
@@ -46,20 +29,23 @@ struct LibraryView: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { config = PCServerConfig.load(); showSetup = true } label: {
+                        Image(systemName: config == nil ? "desktopcomputer.trianglebadge.exclamationmark" : "desktopcomputer")
+                    }
+                    .accessibilityLabel("PC")
+                }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showNewScan = true } label: { Image(systemName: "plus") }
+                    Button(action: newScan) { Image(systemName: "plus") }
                         .accessibilityLabel("New scan")
                 }
             }
             .refreshable { store.reload() }
+            // Pairing can also change from a pass's Send button; reread it whenever the library shows again.
+            .onAppear { config = PCServerConfig.load() }
         }
-        .sheet(isPresented: $showNewScan) {
-            NewScanSheet { project in
-                showNewScan = false
-                activeScan = ScanFlowRequest(projectID: project.id, isNewProject: true)
-            }
-        }
-        .fullScreenCover(item: $activeScan) { request in
+        .sheet(isPresented: $showSetup) { PCServerSetupView(config: $config) }
+        .fullScreenCover(item: $activeScan, onDismiss: { config = PCServerConfig.load() }) { request in
             ScanFlowView(request: request) { finishedID in
                 activeScan = nil
                 if let finishedID { path = [finishedID] }
@@ -70,6 +56,18 @@ struct LibraryView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(store.lastError ?? "")
+        }
+    }
+
+    /// A new handheld scan named by date; abandoning it before recording deletes it (ScanFlowView).
+    private func newScan() {
+        let project = ScanProject(name: "Scan \(Date().formatted(date: .abbreviated, time: .shortened))", prompt: nil,
+                                  lowTexture: false, captureForPC: false, captureMode: .handheld)
+        do {
+            try store.create(project)
+            activeScan = ScanFlowRequest(projectID: project.id, isNewProject: true)
+        } catch {
+            store.lastError = "Couldn't create scan: \(error.localizedDescription)"
         }
     }
 }
@@ -99,20 +97,22 @@ private struct ProjectRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(project.name).font(.headline)
-                Text(statusText).font(.caption).foregroundStyle(.secondary)
+                if let status = statusText { Text(status).font(.caption).foregroundStyle(.secondary) }
             }
         }
     }
 
-    private var statusText: String {
-        if project.captureMode == .handheld { return "Handheld — processed on your PC" }
-        let date = project.createdAt.formatted(date: .abbreviated, time: .shortened)
+    /// Handheld: number of passes when there are several. Legacy scans keep their saved status.
+    private var statusText: String? {
+        if project.captureMode == .handheld {
+            return project.allPasses.count > 1 ? "\(project.allPasses.count) passes" : nil
+        }
         switch project.status {
-        case .new: return "Not captured · \(date)"
-        case .captured: return "\(project.imageCount) images, model not built · \(date)"
-        case .reconstructing: return "Building… · \(date)"
-        case .ready: return "Model ready · \(date)"
-        case .failed: return "Failed · \(date)"
+        case .new: return "Legacy · not captured"
+        case .captured: return "Legacy · \(project.imageCount) images"
+        case .reconstructing: return "Legacy · building"
+        case .ready: return "Legacy · model"
+        case .failed: return "Legacy · failed"
         }
     }
 }

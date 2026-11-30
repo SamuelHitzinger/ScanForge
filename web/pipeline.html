@@ -7,30 +7,29 @@
   <script type="module" src="vendor/model-viewer.min.js"></script>
 </head>
 <body>
-  <header><a class="brand" href="/">ScanForge<span> / Pipeline inspector</span></a><a href="/#/new">New scan ↗</a></header>
+  <header><a class="brand" href="/">ScanForge<span> / Pipeline inspector</span></a></header>
   <main>
-    <section id="pairing" hidden><h1>Connect to ScanForge</h1><p>Use the pairing link on your PC, or enter its pairing code.</p><form id="pairForm"><input id="pairCode" type="password" aria-label="Pairing code" required><button>Connect</button></form></section>
+    <section id="pairing" hidden><h1>Connect</h1><form id="pairForm"><input id="pairCode" type="password" aria-label="Pairing code" required><button>Connect</button></form></section>
     <div id="workspace" hidden>
-      <div class="intro"><div><p class="eyebrow">OBSERVATIONS → ESTIMATES → SURFACE</p><h1>Watch a scan take shape.</h1><p class="muted">Inspect the evidence behind every step, one frame at a time.</p></div><span class="badge" id="connection">Connecting</span></div>
+      <div class="intro"><span class="badge" id="connection">Connecting</span></div>
       <section class="toolbar"><label class="grow">Scan<select id="runSelect" aria-label="Scan"></select></label><label class="inline"><input id="references" type="checkbox"> Show perfect-mask controls</label><button id="refresh">Refresh</button><a id="reviewLink" hidden>Open scan / review ↗</a></section>
       <p id="notice" class="notice"></p><p id="error" role="alert" hidden></p>
       <nav id="stages" aria-label="Scanning stages"></nav>
       <div class="workgrid">
-        <section class="panel observations"><div class="panelhead"><div><span class="eyebrow">01 / FRAME EVIDENCE</span><h2 id="frameTitle">Frame —</h2></div><span class="badge" id="identity">Pending</span></div>
+        <section class="panel observations"><div class="panelhead"><div><h2 id="frameTitle">Frame —</h2></div><span class="badge" id="identity">Pending</span></div>
           <div class="images"><figure><div class="imagebox"><img id="rgb" alt="Recorded RGB frame"><span>RGB</span><p hidden></p></div></figure><figure><div class="imagebox"><img id="seg" alt="Categorical segmentation overlay"><span id="segTitle">Segmentation</span><p hidden></p></div></figure></div>
           <div class="framecontrols"><label>Mask view<select id="maskMode"><option value="overlay">Colour overlay</option><option value="labels">Labels only</option><option value="object">Object pixels only</option><option value="depth">Sensor depth · 0–1 m</option></select></label><div class="legend"><span class="object">Object</span><span class="occluder">Occluder</span><span class="uncertain">Uncertain</span></div></div>
           <div class="frameinfo" id="frameInfo"></div><details><summary>Frame diagnostics</summary><pre id="frameJson"></pre></details>
         </section>
-        <section class="panel geometry"><div class="panelhead"><div><span class="eyebrow">02 / ACCUMULATED OBSERVATIONS</span><h2>Object-space reconstruction</h2></div><span class="badge" id="pointCount">0 points</span></div>
+        <section class="panel geometry"><div class="panelhead"><div><h2>Geometry</h2></div><span class="badge" id="pointCount">0 points</span></div>
           <div class="canvasbox"><canvas id="cloud" aria-label="Interactive accumulated object point cloud"></canvas><model-viewer id="model" hidden camera-controls auto-rotate shadow-intensity="0.4" aria-label="Exported model"></model-viewer><div id="cloudMessage" class="canvasmessage">Select a scan to inspect its observations.</div><span class="canvashint" id="orbitHint">Drag to orbit · scroll to zoom</span></div>
           <div class="framecontrols"><label>View<select id="geometryMode"><option value="cloud">Accumulated RGB-D</option></select></label><label>Component<select id="component" aria-label="Pose component"></select></label><button id="resetView">Reset view</button></div>
           <div class="checks"><label><input id="accumulate" type="checkbox" checked> Accumulate frames</label><label><input id="cameraPath" type="checkbox" checked> Camera path</label></div>
           <p class="small muted" id="geometryNote">Diagnostic playback uses saved object poses. Surface fusion and hidden-surface completion are separate steps.</p>
         </section>
       </div>
-      <section class="panel timeline"><div class="playcontrols"><button id="prev" aria-label="Previous frame">←</button><button id="play" class="primary">Play</button><button id="next" aria-label="Next frame">→</button><b id="time">0.00 s</b><label>Speed<select id="speed"><option value="2">2 fps</option><option value="5" selected>5 fps</option><option value="10">10 fps</option><option value="15">15 fps</option></select></label><button id="last">Full scan →</button><span class="muted small" id="framePosition"></span></div><canvas id="statusStrip" height="18" aria-label="Identity status across the recording"></canvas><input id="scrub" type="range" min="0" max="0" value="0" aria-label="Frame timeline"><div class="timelinelabel"><span>Start</span><span>Green: tracking · yellow: uncertain / review · grey: no estimate</span><span>End</span></div></section>
-      <section class="panel"><div class="panelhead"><div><span class="eyebrow">03 / PIPELINE OUTPUTS</span><h2>Reports & artifacts</h2></div><select id="reportSelect" aria-label="Pipeline report"></select><a id="download" target="_blank" rel="noopener">Open artifact ↗</a></div><p id="reportHint" class="small muted"></p><div id="reportSummary" class="frameinfo"></div><details><summary>Raw report preview</summary><pre id="report">Select an available report.</pre></details></section>
-      <p class="small muted footer">New scans refresh every 5 seconds. Saved runs are replayed from disk. This inspector never starts reconstruction or alters benchmark data.</p>
+      <section class="panel timeline"><div class="playcontrols"><button id="prev" aria-label="Previous frame">←</button><button id="play" class="primary">Play</button><button id="next" aria-label="Next frame">→</button><b id="time">0.00 s</b><label>Speed<select id="speed"><option value="2">2 fps</option><option value="5" selected>5 fps</option><option value="10">10 fps</option><option value="15">15 fps</option></select></label><button id="last">Full scan →</button><span class="muted small" id="framePosition"></span></div><canvas id="statusStrip" height="18" aria-label="Identity status across the recording"></canvas><input id="scrub" type="range" min="0" max="0" value="0" aria-label="Frame timeline"><div class="timelinelabel"><span>Green: tracking · yellow: uncertain · grey: none</span></div></section>
+      <section class="panel"><div class="panelhead"><div><h2>Reports</h2></div><select id="reportSelect" aria-label="Pipeline report"></select><a id="download" target="_blank" rel="noopener">Open artifact ↗</a></div><p id="reportHint" class="small muted"></p><div id="reportSummary" class="frameinfo"></div><details><summary>Raw report preview</summary><pre id="report">Select an available report.</pre></details></section>
     </div>
   </main><script src="pipeline.js"></script>
 </body></html>

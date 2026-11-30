@@ -42,7 +42,7 @@ case only after diagnosing it; the next automatic take should record the downgra
 ## 2. Choose the shutter using reconstruction
 
 For each workflow, use the same print, scan path/duration, working distance and lighting.
-Compare **8 ms ceiling**, **4 ms ceiling** and **Automatic** in randomized order, three
+Compare Advanced → Exposure **≤ 8 ms**, **≤ 4 ms** and **Automatic** in randomized order, three
 repetitions per setting. These are ceilings; compare the *actual* exposure and ISO logged
 in the frames. Keep resolution, tone mapping and PC reconstruction options fixed.
 
@@ -64,7 +64,7 @@ failure test covers that metadata path; do not fill phone storage to manufacture
 - **Focus:** lock on a textured target at 25 cm. Slowly vary distance from 15 to 45 cm.
   Use uploaded frame edge sharpness versus calibrated distance to compare the warnings
   with actual softness. The thin-lens range is an estimate, not measured depth of field.
-- **Tone mapping:** use the Advanced global-tone-mapping switch. With fixed lighting,
+- **Tone mapping:** use Advanced → Global tone mapping. With fixed lighting,
   record the same static textured target while a bright panel enters/leaves the edge of
   the image, once on and once off. Verify support and actual readback. Compare target
   luma and feature/stereo consistency, with matching logged exposure and focus. Repeat
@@ -181,16 +181,16 @@ while the local server was stopped, explaining HTTP 502. The server was restarte
 and the existing login-startup entry enabled; both authenticated `/api/me` and
 `/api/models` succeeded using the phone's saved pairing configuration.
 
-For the corrected build, press Continue with in-hand mesh enabled. Missing models
+For the corrected build, press Start with in-hand mesh enabled. Missing models
 must download and compile before the camera opens; installation failure must remain
 on the setup screen with an error. This one-time setup needs the paired PC. Once
 installed, live tracking and meshing run on the phone.
 
 Leave the preview open for at least 30 seconds, tap the object, and wait at Ready.
 There must be no recording timer, file-writing frames, automatic countdown, or new
-pass until Start recording is pressed. Cancel preview must retain the previous pass.
-If the tracked object is wrong or lost, Choose object again must permit reselection.
-Press Start recording: its fresh encoded seed must belong to this recording; the
+pass until Record is pressed. Cancel must retain the previous pass.
+If the tracked object is wrong or lost, Reselect must permit reselection.
+Press Record: its fresh encoded seed must belong to this recording; the
 preview image must not be assigned a recorded frame ID. Check the countdown, upright
 phase and scan phase, then stop and inspect the actual mesh/status. Retry the saved
 build-28 upload too; do not delete it to recover from an upload error.
@@ -208,16 +208,16 @@ to one card a few centimetres apart.
 
 1. **Add and remove.** Rear camera, In hand. Tap the first object and wait for Ready. Tap the second object: a cyan
    box numbered 2 appears and follows it. Tap a third object, then tap inside box 3: it disappears. The hint under
-   the buttons names the number of objects. Start recording must stay disabled while a box is still being found.
-2. **Two objects, held together.** With objects 1 and 2 selected, Start recording. Turn the card a full turn for
+   the buttons names the number of objects. Record must stay disabled while a box is still being found.
+2. **Two objects, held together.** With objects 1 and 2 selected, press Record. Turn the card a full turn for
    about 60 s, then stop and send. On the PC the job must show `scan_request` accepted with two selections on the
    seed frame, and the model must contain both objects (`report.selections`, rigidity "rigid").
 3. **Moved apart.** Repeat with the two objects in separate hands, turning one of them on its own during the
    recording. The PC must refuse the model with "moved relative to each other" (or "could not be verified"); it
    must never deliver one object alone.
-4. **Lost before recording.** Select two objects, then cover object 2 with a hand until its box turns red. Start
-   recording must stay disabled and the screen must say "Object 2 was lost". Tap the red box to remove it; Start
-   recording works again with one object.
+4. **Lost before recording.** Select two objects, then cover object 2 with a hand until its box turns red. Record
+   must stay disabled and the screen must say "Object 2 lost". Tap the red box to remove it; Record
+   works again with one object.
 5. **Single tap unchanged.** One object only, as before. The PC job must show `scan_request` source "legacy" and
    process exactly as earlier builds did.
 
@@ -230,11 +230,11 @@ supported yet"). Nothing here has run on the phone. Read results on the PC (the 
 sheet or newspaper) with something flat but raised on it, for example a book 2–3 cm thick and a coin, and a cup
 standing beside the region.
 
-1. **Select.** Rear camera. Intro: Scan = Surface (the Workflow picker greys out on Stationary). Hold the phone
+1. **Select.** Rear camera. Setup: Mode = Surface (the Workflow picker is hidden; Surface is stationary). Hold the phone
    about 35–40 cm above the table, tilted 20–40°. Press and drag over the region (book and coin inside, cup
    outside). A dashed green rectangle follows the finger; on release the camera settles and the region's outline
    (solid green) follows the table. A drag smaller than about 4 % of the screen must say "Drag a larger rectangle".
-2. **Record.** Hold still until Ready, press Start recording, keep still for the countdown, then sweep slowly along
+2. **Record.** Hold still until Ready, press Record, keep still for the countdown, then sweep slowly along
    the region and round it for about 30 s, keeping it in view. Stop and send.
 3. **PC checks.** `scan_request.status` accepted with route "v2 surface (experiment)", one rectangle on the seed
    frame, the seed inside it. With depth and calibration, the rectangle carries `plane`; the report's
@@ -255,15 +255,15 @@ All need the first app build with these modes and the PC server started with the
 example `SCANFORGE_HH_MODES=surface,part_lasso,small_object,large_object,scene` (each mode is refused without its
 name). Nothing here has run on the phone. Read results on the PC (job `scan_request`, model `report.json`).
 
-**Part lasso** (`part_lasso`). Object mode, a mug. Tap the mug, wait for Ready, press **Select a part** and draw a
-loop round the handle only. A mint outline follows the mug; **Whole object again** removes it. Record as usual. PC:
+**Part lasso** (`part_lasso`). Object mode, a mug. Tap the mug, wait for Ready, press **Part** and draw a
+loop round the handle only. A mint outline follows the mug; **Whole** removes it. Record as usual. PC:
 `scan_request` has a tap with role tracking and a lasso with role output, scope part, both on the seed frame; the
 model is the handle **with its back** (the side away from the phone at drawing time) and is open where it was cut;
-`report.part.whole_object` gives the whole mug's size. Then draw a loop that crosses itself: the app must say "That
-loop could not be used".
+`report.part.whole_object` gives the whole mug's size. Then draw a loop that crosses itself: the app must say "Loop not
+usable".
 
 **Flip join** (no switch; a PC command). Record a textured, clearly asymmetric object standing (first pass), then
-**Record flip pass**, turned over in place. When both jobs have models, on the PC:
+**Flip pass**, turned over in place. When both jobs have models, on the PC:
 `python -m scanforge_server.cli join <first job dir> <second job dir> --out <folder>`. Expect `overlap` above 0.25,
 `contradiction` at most 0.03, `rival` null or clearly worse, and `surface_object.ply` with both the top and the
 underside. Repeat with a plain box or a cylinder: the join must be **refused** ("unambiguously"), never guessed.
@@ -272,7 +272,7 @@ underside. Repeat with a plain box or a cylinder: the join must be **refused** (
 figure: (1) in the app's Lab, record 10 s of the main camera at the highest resolution it offers at 15–20 cm and read
 on the PC the delivered size (`check_capture.py`), the focus distance and lens position against the near-focus limit,
 and whether every RGB frame has a paired depth frame; (2) a 25 mm printed object (composite_v2 smallest part):
-Small object mode, about 15 cm, standing on a speckled card, one pass and one flip pass. PC: `report.config` shows the
+Small mode, about 15 cm, standing on a speckled card, one pass and one flip pass. PC: `report.config` shows the
 Small settings (`min_voxel` 0.0001, `hull_width` 1920, `full_resolution` true). Measure two lengths with calipers
 that were not used for anything else and compare. Record the results; until then Small promises no finer detail than
 Normal.
@@ -282,7 +282,7 @@ height and once higher. PC: `report.config.shape_prior` false and `min_voxel` 0.
 by the image edge are expected (the outline abstains there). Measure the seat height and the diagonal of the seat
 with a tape and compare.
 
-**Scene** (`scene`). Intro: Scan = Scene. Tap something far away (only focus; nothing is selected). After Ready,
+**Scene** (`scene`). Setup: Mode = Scene. Tap something far away (only focus; nothing is selected). After Ready,
 record a slow loop round a room, ending where you started (the limit is 5 minutes; watch the phone's temperature and
 free storage, and note both). Have one person walk through once and one person stand still in view for a while. PC:
 `scan_request` mode scene with no selection; `report.range` (qualified depth, bands), `report.drift`

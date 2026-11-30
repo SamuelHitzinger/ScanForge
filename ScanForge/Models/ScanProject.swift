@@ -177,7 +177,7 @@ struct HandheldInfo: Codable, Hashable {
     /// "Pass 2 · flip · 4032x3024", for lists and PC job names.
     var passTitle: String {
         var parts = ["Pass \(passIndex ?? 1)"]
-        if let passRole, passRole != "first" { parts.append(passRole == "flip" ? "flip (turned over)" : passRole) }
+        if let passRole, passRole != "first" { parts.append(passRole) }
         if let resolution { parts.append(resolution.replacingOccurrences(of: "x", with: "×")) }
         return parts.joined(separator: " · ")
     }
@@ -230,12 +230,12 @@ struct HandheldInfo: Codable, Hashable {
     /// One sentence on why the recording stopped (nil for a normal stop).
     static func stopText(_ reason: String?) -> String? {
         switch reason {
-        case "target_lost": return "Stopped: target tracking was lost for 5 s."
-        case "thermal": return "Stopped because the phone got hot. The data so far is kept."
-        case "storage": return "Stopped: the iPhone is almost out of storage. The data so far is kept."
-        case "time_limit": return "Stopped at the 60 s limit."
-        case "interrupted": return "The recording was interrupted. Data through the last saved checkpoint is kept: send it as a partial recording, or retake it."
-        case "failed": return "Saving failed part-way. Only what was saved before the failure is kept."
+        case "target_lost": return "Stopped: target lost"
+        case "thermal": return "Stopped: phone hot"
+        case "storage": return "Stopped: storage low"
+        case "time_limit": return "Stopped: time limit"
+        case "interrupted": return "Interrupted: partial recording"
+        case "failed": return "Saving failed: partial recording"
         default: return nil
         }
     }

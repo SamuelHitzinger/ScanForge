@@ -20,24 +20,23 @@ struct ProjectDetailView: View {
                             Section { HandheldProjectActions(projectID: project.id, folder: pass.bundleFolder) }
                         }
                         Section {
-                            Button(project.handheld?.hasRecording == true ? "Record flip pass (object turned over)" : "Record a pass") { onRescan(project) }
-                            Button("Delete scan", role: .destructive) { confirmDelete = true }
+                            Button(project.handheld?.hasRecording == true ? "Flip pass" : "Record") { onRescan(project) }
+                            Button("Delete", role: .destructive) { confirmDelete = true }
                         }
                     } else {
-                        Section("Saved legacy scan") {
-                            Text("This scan is read-only in v2. Original files remain in Files / ScanForge / Projects.")
+                        Section("Legacy (read-only)") {
                             let paths = store.paths(for: project)
                             if FileManager.default.fileExists(atPath: paths.usdz.path) {
-                                Button("View saved model") { previewURL = paths.usdz }
+                                Button("View model") { previewURL = paths.usdz }
                             }
                         }
                     }
                 }
                 .navigationTitle(project.name)
-                .confirmationDialog("Delete this scan and all its recordings?", isPresented: $confirmDelete) {
+                .confirmationDialog("Delete this scan and its recordings?", isPresented: $confirmDelete) {
                     Button("Delete", role: .destructive) { store.delete(project); dismiss() }
                 }
-            } else { ContentUnavailableView("Scan deleted", systemImage: "trash") }
+            } else { ContentUnavailableView("Deleted", systemImage: "trash") }
         }
         .quickLookPreview($previewURL)
     }

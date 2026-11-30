@@ -7,9 +7,9 @@ enum CaptureExposurePolicy: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .automatic: return "Automatic"
-        case .legacy: return "Legacy auto-exposure lock"
-        case .cap8: return "8 ms ceiling"
-        case .cap4: return "4 ms ceiling"
+        case .legacy: return "Legacy lock"
+        case .cap8: return "≤ 8 ms"
+        case .cap4: return "≤ 4 ms"
         }
     }
     var requestedSeconds: Double? {
@@ -25,7 +25,7 @@ enum CaptureExposurePolicy: String, CaseIterable, Identifiable {
 enum CaptureWorkflow: String, CaseIterable, Identifiable {
     case inHand = "in_hand", stationary = "static"
     var id: String { rawValue }
-    var title: String { self == .inHand ? "In hand" : "Stationary object" }
+    var title: String { self == .inHand ? "In hand" : "Stationary" }
 }
 
 /// Colour resolution of a rear LiDAR recording. Automatic selection uses the exact unbinned full readout when
@@ -58,8 +58,8 @@ enum AutomaticCameraSetup {
         var text: String {
             switch self {
             case .good: return "Good light"
-            case .moreLight: return "More light would help. Use soft, even light."
-            case .tooDark: return "Too dark for a good scan. Add soft light."
+            case .moreLight: return "More light would help"
+            case .tooDark: return "Too dark"
             }
         }
     }
