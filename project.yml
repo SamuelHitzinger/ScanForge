@@ -75,7 +75,7 @@ targets:
       path: ScanForge/Resources/Info.plist
       properties:
         CFBundleDisplayName: ScanForge
-        # take versions from build settings (CI sets CURRENT_PROJECT_VERSION = run number)
+        # take versions from build settings (install-phone.sh sets CURRENT_PROJECT_VERSION = commit count)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
@@ -90,6 +90,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.scanforge.app
         CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: 7A8T369F52   # paid Apple Developer Program team; scripts/install-phone.sh
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_OBJC_BRIDGING_HEADER: ScanForge/Handheld/Live/ScanForge-Bridging-Header.h
         CLANG_CXX_LANGUAGE_STANDARD: c++17
