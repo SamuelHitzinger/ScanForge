@@ -44,9 +44,22 @@ python -m scanforge_server.cli run C:/recording.zip --handheld
 python -m scanforge_server.cli reconstruct JOB --segment focus
 ```
 
-On a Mac, use `xcodegen generate`, `swift test`, and the generated iOS project.
-The macOS GitHub build workflow runs pure Swift policies, hosted iOS/writer tests,
-and an unsigned Release build. Real camera behavior still requires device testing.
+## iPhone app
+
+The app is built and installed from the Mac with Xcode, signed with the Apple Developer
+team set in `project.yml`. Plug in and unlock the iPhone, then in the Mac checkout run:
+
+```sh
+scripts/install-phone.sh            # git pull, xcodegen, Release build, install, launch
+scripts/install-phone.sh --no-pull  # build the checkout as it is
+```
+
+To work in Xcode instead, run `xcodegen generate` and open `ScanForge.xcodeproj`; Run
+installs on the selected phone with the same signing. `swift test` runs the pure
+policies. The GitHub workflow runs those, the hosted iOS/writer tests and an unsigned
+device build on every push and pull request. Real camera behavior still requires device
+testing. After installing a fresh copy, paste the server's pairing link (printed by
+`server/scripts/start-server.ps1`) into the app's PC server setup.
 
 Capture calibration assumptions and physical-accuracy limits remain documented in
 [CAPTURE-INPUT-QUALITY.md](docs/CAPTURE-INPUT-QUALITY.md). Historical design/reconstruction

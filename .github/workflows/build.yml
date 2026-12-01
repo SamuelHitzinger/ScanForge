@@ -1,4 +1,4 @@
-name: Build unsigned IPA
+name: Build and test
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
             -derivedDataPath test-build \
             CODE_SIGNING_ALLOWED=NO test
 
-      - name: Build (device, unsigned)
+      - name: Build for device (unsigned compile check)
         run: |
           xcodebuild \
             -project ScanForge.xcodeproj \
@@ -45,16 +45,4 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             build
-
-      - name: Package IPA
-        run: |
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/ScanForge.app Payload/
-          zip -qry ScanForge-unsigned.ipa Payload
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ScanForge-unsigned-ipa
-          path: ScanForge-unsigned.ipa
