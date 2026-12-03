@@ -121,7 +121,12 @@ def main(argv=None) -> int:
         group, _, name = key.rpartition(".")
         target = getattr(config, group) if group else config
         current = getattr(target, name)
-        parsed = (value.lower() in ("1", "true", "yes")) if isinstance(current, bool) else type(current)(value)
+        if isinstance(current, bool):
+            parsed = value.lower() in ("1", "true", "yes")
+        elif current is None:                              # an optional number: "none" keeps it unset
+            parsed = None if value.lower() == "none" else (int(value) if value.lstrip("-").isdigit() else float(value))
+        else:
+            parsed = type(current)(value)
         target = dataclasses.replace(target, **{name: parsed})
         config = dataclasses.replace(config, **{group: target}) if group else target
 

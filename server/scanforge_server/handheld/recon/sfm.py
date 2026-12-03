@@ -57,6 +57,12 @@ class SfmConfig:
     # the default and with 1600, 997 at 1920; a 4032 px frame 802 with the default, 2262 at 4032). Every solve
     # before 2026-11-18 ran with None. Full-resolution recordings set it to their width (pipeline.full_resolution).
     max_image_side: int | None = None
+    # Who runs LightGlue on all pairs. "batched": this process, many pairs at a time on the GPU, with the network and
+    # weights COLMAP itself uses (``lightglue.py``), then COLMAP's own geometric verification. 300 views: 7.6 min ->
+    # 78 s; 98.2 % of the raw matches identical to COLMAP's and 99.8 % of the pairs agreeing on matched or not, the rest
+    # float noise at the score threshold (measured 2026-12-03). "colmap": COLMAP's exhaustive_matcher, one pair per
+    # call (every solve before 2026-12-03). Sequential matching always runs in COLMAP.
+    match_engine: str = "batched"
 
 
 def config_identity(config: SfmConfig) -> dict:
@@ -242,17 +248,81 @@ def vocabulary_tree() -> Path | None:
     return found[0] if found else None
 
 
-def _matcher(database: str, config: SfmConfig, *, exhaustive: bool = False) -> list[str]:
-    """The matching command. Sequential pairs without loop closures split a full turn into several
+BATCHED = "@batched_lightglue"                           # marks the in-process matcher in a command list
+
+
+def lightglue_model() -> Path | None:
+    """The ALIKED LightGlue network COLMAP downloads on its first match (``SCANFORGE_LIGHTGLUE_ONNX`` names another
+    file). The file name starts with the SHA-256 COLMAP checked it against. None when absent."""
+    override = os.environ.get("SCANFORGE_LIGHTGLUE_ONNX")
+    if override:
+        return Path(override) if Path(override).is_file() else None
+    cache = Path.home() / ".cache" / "colmap"
+    found = sorted(cache.glob("*-aliked-lightglue.onnx")) if cache.is_dir() else []
+    return found[0] if found else None
+
+
+def _batched(config: SfmConfig) -> bool:
+    """Whether all-pairs matching runs in this process: asked for, ALIKED + LightGlue, the network on disk and a
+    GPU (on the CPU COLMAP's own matcher is the faster)."""
+    if config.match_engine != "batched" or config.matcher != "ALIKED_LIGHTGLUE" or lightglue_model() is None:
+        return False
+    try:
+        import torch
+
+        return torch.cuda.is_available()
+    except ImportError:  # pragma: no cover - torch is a server requirement
+        return False
+
+
+def _exhaustive(database: str, config: SfmConfig) -> list[list[str]]:
+    """The commands that match all pairs: COLMAP's matcher, or the batched one plus COLMAP's verification."""
+    seed = str(config.seed)
+    if _batched(config):
+        model = lightglue_model()
+        return [[BATCHED, "--database_path", database, "--model", model.name if model else "",
+                 "--min_score", "0.1", "--min_matches", "15"],
+                ["geometric_verifier", "--database_path", database, "--default_random_seed", seed]]
+    return [["exhaustive_matcher", "--database_path", database, "--FeatureMatching.type", config.matcher,
+             "--default_random_seed", seed]]
+
+
+def run_batched(args: list[str], log: Path, cancel=None) -> dict:
+    """The in-process matcher of a command list (``BATCHED``): all pairs of the database, raw matches stored."""
+    from . import lightglue
+
+    options = dict(zip(args[1::2], args[2::2]))
+    database = Path(options["--database_path"])
+    model = lightglue_model()
+    if model is None:
+        raise ToolError("COLMAP's LightGlue network is missing from its cache")
+
+    def progress(fraction):
+        if cancel is not None and cancel.is_set():
+            from ...tools import Cancelled
+
+            raise Cancelled()
+
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(f"\n$ {' '.join(args)}\n")
+    record = lightglue.match_database(database, model_path=model, min_score=float(options["--min_score"]),
+                                      min_matches=int(options["--min_matches"]), progress=progress)
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(f"batched LightGlue: {json.dumps(record)}\n")
+    return record
+
+
+def _matcher(database: str, config: SfmConfig, *, exhaustive: bool = False) -> list[list[str]]:
+    """The matching commands. Sequential pairs without loop closures split a full turn into several
     models (measured), so without the vocabulary tree all pairs are matched."""
     common = ["--database_path", database, "--FeatureMatching.type", config.matcher,
               "--default_random_seed", str(config.seed)]
     tree = vocabulary_tree() if config.pairs == "sequential" and not exhaustive else None
     if tree is None:
-        return ["exhaustive_matcher", *common]
-    return ["sequential_matcher", *common, "--SequentialMatching.overlap", str(config.overlap),
-            "--SequentialMatching.quadratic_overlap", "1", "--SequentialMatching.loop_detection", "1",
-            "--SequentialMatching.vocab_tree_path", str(tree)]
+        return _exhaustive(database, config)
+    return [["sequential_matcher", *common, "--SequentialMatching.overlap", str(config.overlap),
+             "--SequentialMatching.quadratic_overlap", "1", "--SequentialMatching.loop_detection", "1",
+             "--SequentialMatching.vocab_tree_path", str(tree)]]
 
 
 def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[str]]]:
@@ -267,7 +337,8 @@ def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[s
           "--FeatureExtraction.type", config.feature, "--AlikedExtraction.max_num_features", str(config.max_features),
           "--AlikedExtraction.min_score", str(config.min_score), "--default_random_seed", seed,
           *(["--FeatureExtraction.max_image_size", str(config.max_image_side)] if config.max_image_side else [])]),
-        (0.2, "Matching views", _matcher(database, config)),
+        *[(0.2 if n == 0 else 0.6, "Matching views" if n == 0 else "Checking matches", args)
+          for n, args in enumerate(_matcher(database, config))],
         (0.7, "Solving camera poses",
          ["mapper", "--database_path", database, "--image_path", str(work / "images"),
           "--output_path", str(work / "sparse"), "--Mapper.ba_refine_focal_length", "0",
@@ -280,7 +351,10 @@ def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[s
 
 def command_identity(work: Path, commands) -> list:
     """The commands without the folder they run in: what was asked of the tool, wherever it ran."""
-    return [[a.replace(str(work), "<work>") for a in args] for _, _, args in commands]
+    def strip(args):
+        return [strip(a) if isinstance(a, list) else a.replace(str(work), "<work>") for a in args]
+
+    return [strip(args) for _, _, args in commands]
 
 
 def _fingerprint(work: Path, kept, size, K, segment, config: SfmConfig, revision: str, commands) -> str:
@@ -512,6 +586,9 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
         """One COLMAP step. The mapper of COLMAP 4 exits with an error when it builds no model at all
         ("Failed to create any sparse model"; measured 2026-11-14 on suite case feature_covered, where it
         stopped the run); that is a result here, no model, and the refusal below says why."""
+        if args[0] == BATCHED:
+            run_batched(args, log, cancel)
+            return
         try:
             run([colmap, *args], log, env=env, cancel=cancel)
         except ToolError as exc:
@@ -538,19 +615,20 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
             progress(fraction, text)
         colmap_run(args)
     best, models = models_solved()
-    matched = "exhaustive" if commands[1][2][0] == "exhaustive_matcher" else "sequential"
+    matched = "sequential" if commands[1][2][0] == "sequential_matcher" else "exhaustive"
     if matched == "sequential" and (best is None or len(best.poses) < config.recover_fraction * len(kept)):
         # Fewer pairs were not enough here (or the capture is a hard one): the pairs already matched stay
         # in the database, the rest are added, and the views are mapped again from all of them.
         first = models
         if progress:
             progress(0.75, "Matching all views")
-        run([colmap, *_matcher(str(work / "database.db"), config, exhaustive=True)], log, env=env, cancel=cancel)
+        for args in _matcher(str(work / "database.db"), config, exhaustive=True):
+            colmap_run(args)
         shutil.rmtree(work / "sparse", ignore_errors=True)
         (work / "sparse").mkdir()
         if progress:
             progress(0.9, "Solving camera poses again")
-        colmap_run(commands[2][2])
+        colmap_run(commands[-1][2])
         best, models = models_solved()
         matched = {"first": "sequential", "then": "exhaustive", "models_from_sequential_pairs": first}
     if best is None or len(best.poses) < max(3, config.min_model_fraction * len(kept)):
@@ -565,6 +643,7 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
         "config": asdict(config), "segment": segment, "frames_selected": len(ids), "frames_used": len(kept),
         "frames_registered": len(best.poses), "unregistered": sorted(set(kept) - set(best.poses)),
         "points": int(len(best.points)), "models": models, "pairs": matched,
+        "matching": "batched" if any(args[0] == BATCHED for _, _, args in commands) else "colmap",
         "mean_reprojection_px": float(best.point_error_px.mean()) if len(best.points) else None,
         "observations_per_frame": float(np.mean([len(v[1]) for v in best.observations.values()])),
     }

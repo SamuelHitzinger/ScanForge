@@ -40,10 +40,24 @@ class MvsConfig:
     keep_erode: float = 0.001         # segment mask erosion before blacking out, share of image width
     sources: int = 12                 # neighbouring views per reference view
     window_radius: int = 5
+    # Every n-th pixel of the window enters the photo-consistency score. 2 since 2026-12-03: on the build16 duck
+    # (80 views) PatchMatch took 376 s instead of 819 s with 1.03x the filtered depth pixels, median 0.06 mm from the
+    # step-1 depths (97 % within 0.5 mm).
+    window_step: int = 2
+    num_samples: int = 15             # COLMAP's Monte Carlo samples of the source views per pixel
     iterations: int = 5
     min_consistent: int = 3           # views that must agree on a depth
     max_reproj_px: float = 1.0        # geometric consistency between views, pixels
     range_margin: float = 1.6         # depth search range around the object, in object radii
+    # PatchMatch runs a photometric pass over every view, then a geometric one that starts from it. None: the geometric
+    # pass gets ``iterations`` too, both in one COLMAP run (every depth map before 2026-12-03). A number: the passes
+    # run as two COLMAP runs (bit-identical to one run at equal settings), the geometric one with this many
+    # iterations. 3: with window_step 2, ~300 s instead of 376 s on build16, 0.98x the step-1/5-iteration depth
+    # pixels, same agreement (median 0.06 mm, 97.5 % within 0.5 mm). Its photometric start is already converged.
+    geometric_iterations: int | None = 3
+    # Reference views split over this many COLMAP processes per pass (each pass waits for all of them). Two gave no
+    # gain on the RTX 5080 (833 s vs 819 s: the sweep kernel already fills the GPU's time slices).
+    processes: int = 1
     # Each view is compared with COLMAP's choice among all views (shared surface points and angle). Partners
     # in time existed for dense stereo and went with it on 2026-11-16 (docs/RECONSTRUCTION.md).
 
@@ -297,28 +311,60 @@ def prepare(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
     return views
 
 
-def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, str, list[str]]]:
+def _single_run(config: MvsConfig) -> bool:
+    """Both passes in one COLMAP run, as every depth map before 2026-12-03 was made."""
+    return config.processes <= 1 and config.geometric_iterations in (None, config.iterations)
+
+
+def part_configs(work: Path, config: MvsConfig) -> list[Path]:
+    """The partner lists of the processes of one pass (``stereo/part<k>.cfg``)."""
+    if config.processes <= 1:
+        return [work / "dense" / "stereo" / "patch-match.cfg"]
+    return [work / "dense" / "stereo" / f"part{k}.cfg" for k in range(config.processes)]
+
+
+def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, str, list]]:
+    """(progress, text, arguments) per step. A step whose arguments are a list of argument lists runs those COLMAP
+    processes at the same time."""
     dense = str(work / "dense")
-    return [
-        (0.02, "Preparing stereo",
-         ["image_undistorter", "--image_path", str(work / "images"), "--input_path", str(work / "sparse"),
-          "--output_path", dense, "--output_type", "COLMAP"]),
-        (0.05, "Measuring surface depth from the photos",
-         ["patch_match_stereo", "--workspace_path", dense,
-          "--PatchMatchStereo.depth_min", str(depth_range[0]), "--PatchMatchStereo.depth_max", str(depth_range[1]),
-          "--PatchMatchStereo.window_radius", str(config.window_radius),
-          "--PatchMatchStereo.num_iterations", str(config.iterations),
-          "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1",
-          "--PatchMatchStereo.filter_min_num_consistent", str(config.min_consistent),
-          "--PatchMatchStereo.filter_geom_consistency_max_cost", str(config.max_reproj_px),
-          "--PatchMatchStereo.max_image_size", str(config.max_side)]),
-    ]
+    common = ["patch_match_stereo", "--workspace_path", dense,
+              "--PatchMatchStereo.depth_min", str(depth_range[0]), "--PatchMatchStereo.depth_max", str(depth_range[1]),
+              "--PatchMatchStereo.window_radius", str(config.window_radius),
+              *(["--PatchMatchStereo.window_step", str(config.window_step)] if config.window_step != 1 else []),
+              *(["--PatchMatchStereo.num_samples", str(config.num_samples)] if config.num_samples != 15 else [])]
+    tail = ["--PatchMatchStereo.filter_min_num_consistent", str(config.min_consistent),
+            "--PatchMatchStereo.filter_geom_consistency_max_cost", str(config.max_reproj_px),
+            "--PatchMatchStereo.max_image_size", str(config.max_side)]
+    undistort = (0.02, "Preparing stereo",
+                 ["image_undistorter", "--image_path", str(work / "images"), "--input_path", str(work / "sparse"),
+                  "--output_path", dense, "--output_type", "COLMAP"])
+    if _single_run(config):
+        return [undistort, (0.05, "Measuring surface depth from the photos",
+                            [*common, "--PatchMatchStereo.num_iterations", str(config.iterations),
+                             "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *tail])]
+    # COLMAP's own photometric pass is this one: no geometric term, no filter (patch_match.cc, PatchMatchController).
+    parts = [["--config_path", str(path)] for path in part_configs(work, config)] if config.processes > 1 else [[]]
+    geometric = config.geometric_iterations or config.iterations
+    return [undistort,
+            (0.05, "Measuring surface depth from the photos",
+             [[*common, *part, "--PatchMatchStereo.num_iterations", str(config.iterations),
+               "--PatchMatchStereo.geom_consistency", "0", "--PatchMatchStereo.filter", "0", *tail] for part in parts]),
+            (0.5, "Checking surface depth between the photos",
+             [[*common, *part, "--PatchMatchStereo.num_iterations", str(geometric),
+               "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *tail] for part in parts])]
 
 
 def _settings(config: MvsConfig) -> dict:
     """The settings as the fingerprint reads them. The partner settings removed with dense stereo stay in, at
-    the values every saved depth map was made with, so that those maps keep matching their stamps."""
-    return {**asdict(config), "partners": "auto", "each_side": 6}
+    the values every saved depth map was made with, so that those maps keep matching their stamps; settings added
+    later are left out while they have their old meaning."""
+    settings = {**asdict(config), "partners": "auto", "each_side": 6}
+    if settings["geometric_iterations"] is None:
+        settings.pop("geometric_iterations")
+    for name, old in (("processes", 1), ("window_step", 1), ("num_samples", 15)):
+        if settings[name] == old:
+            settings.pop(name)
+    return settings
 
 
 def _fingerprint(work: Path, segment: int, config: MvsConfig, revision: str, commands) -> str:
@@ -340,6 +386,40 @@ def _fingerprint(work: Path, segment: int, config: MvsConfig, revision: str, com
 def partner_list(names: list[str], config: MvsConfig) -> str:
     """COLMAP's patch-match.cfg: each view's name, then COLMAP's own choice of ``config.sources`` partners."""
     return "".join(f"{name}\n__auto__, {config.sources}\n" for name in names)
+
+
+def write_partner_lists(stereo: Path, names: list[str], config: MvsConfig) -> None:
+    """patch-match.cfg with every view and, for several processes, one list each (every n-th view: neighbours in
+    time land in different processes). The partner choice does not depend on the list a view is in."""
+    (stereo / "patch-match.cfg").write_text(partner_list(names, config))
+    if config.processes > 1:
+        for k in range(config.processes):
+            (stereo / f"part{k}.cfg").write_text(partner_list(names[k::config.processes], config))
+
+
+def _run_step(colmap: str, args: list, log: Path, env, cancel) -> None:
+    """One step: a COLMAP run, or several at once (each logs to its own file, appended to ``log`` afterwards)."""
+    if not args or isinstance(args[0], str):
+        run([colmap, *args], log, env=env, cancel=cancel)
+        return
+    if len(args) == 1:
+        run([colmap, *args[0]], log, env=env, cancel=cancel)
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    logs = [log.with_name(f"{log.stem}.part{k}{log.suffix}") for k in range(len(args))]
+    for path in logs:
+        path.unlink(missing_ok=True)
+    try:
+        with ThreadPoolExecutor(len(args)) as pool:
+            for future in [pool.submit(run, [colmap, *a], path, env=env, cancel=cancel) for a, path in zip(args, logs)]:
+                future.result()
+    finally:
+        with open(log, "a", encoding="utf-8", errors="replace") as out:
+            for path in logs:
+                if path.is_file():
+                    out.write(path.read_text(encoding="utf-8", errors="replace"))
+                    path.unlink(missing_ok=True)
 
 
 def _drop_incomplete_maps(stereo: Path, names: list[str]) -> None:
@@ -409,9 +489,9 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
                 continue
             if progress:
                 progress(fraction, text)
-            run([colmap, *args], log, env=env, cancel=cancel)
+            _run_step(colmap, args, log, env, cancel)
             if index == 0:                                   # the undistorter wrote a default source list
-                (dense / "stereo/patch-match.cfg").write_text(partner_list([name for _, name, _, _ in views], config))
+                write_partner_lists(dense / "stereo", [name for _, name, _, _ in views], config)
                 pending.write_text(fingerprint)
         stamp.write_text(fingerprint)
         pending.unlink(missing_ok=True)

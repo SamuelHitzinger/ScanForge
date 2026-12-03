@@ -124,6 +124,38 @@ def test_intersect_never_adds_material():
     assert np.array_equal(merged[frozen], field[frozen])
 
 
+class _FullGridSdf(PR.GridSdf):
+    """Every voxel exact from the start: what the merge computed before it went banded."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ensure(np.ones(self.values.size, bool))
+
+
+def test_banded_grid_sdf_is_exact_where_it_is_read():
+    gv, gf = dented(0.004, at=(0, 0, 1))
+    pts, dims = grid()
+    full = PR.mesh_sdf(gv, gf, pts)
+    g = PR.GridSdf(gv, gf, LO, VOX, dims)
+    near = g.near(0.006)
+    assert near[np.abs(full) < 0.006].all() and near.mean() < 0.5         # a superset of the band, far from all of it
+    assert np.array_equal(g.ensure(near)[near], full[near])               # and the same numbers there
+    assert np.all(np.abs(full[~near]) >= 0.006)
+
+
+@pytest.mark.parametrize("mode", ["strict", "intersect", "carve"])
+def test_banded_merge_equals_the_full_grid_merge(monkeypatch, mode):
+    field = sphere_field(0.03)
+    observed = observed_of(field)
+    gen = dented(0.004, at=(-1, 0, 0))
+    banded = run_merge(field, gen, observed, mode=mode)
+    monkeypatch.setattr(PR, "GridSdf", _FullGridSdf)
+    full = run_merge(field, gen, observed, mode=mode)
+    for a, b in ((banded[0], full[0]), (banded[2], full[2]), (banded[3], full[3])):
+        assert np.array_equal(a, b)
+    assert banded[1] == full[1]
+
+
 def test_unknown_mode_is_refused():
     field = sphere_field(0.03)
     with pytest.raises(ValueError, match="prior_mode"):

@@ -559,16 +559,38 @@ def test_sequential_pairs_need_the_vocabulary_tree_and_fall_back_to_all_pairs(tm
     tree = tmp_path / "tree.bin"
     monkeypatch.setenv("SCANFORGE_VOCAB_TREE", str(tree))
     assert F.vocabulary_tree() is None
-    assert F._matcher("db", F.SfmConfig(pairs="sequential"))[0] == "exhaustive_matcher"
+    assert F._matcher("db", F.SfmConfig(pairs="sequential")) == [F._exhaustive("db", F.SfmConfig())[0]]
+    assert F._matcher("db", F.SfmConfig(pairs="sequential"))[0][0] == "exhaustive_matcher"
     tree.write_bytes(b"tree")
-    command = F._matcher("db", F.SfmConfig(pairs="sequential", overlap=7))
+    [command] = F._matcher("db", F.SfmConfig(pairs="sequential", overlap=7))
     assert command[0] == "sequential_matcher" and command[command.index("--SequentialMatching.overlap") + 1] == "7"
     assert command[command.index("--SequentialMatching.loop_detection") + 1] == "1"
     assert command[command.index("--SequentialMatching.vocab_tree_path") + 1] == str(tree)
     # The default, and the recovery after too small a model, match every pair.
-    assert F._matcher("db", F.SfmConfig())[0] == "exhaustive_matcher"
-    assert F._matcher("db", F.SfmConfig(pairs="sequential"), exhaustive=True)[0] == "exhaustive_matcher"
+    assert F._matcher("db", F.SfmConfig())[0][0] == "exhaustive_matcher"
+    assert F._matcher("db", F.SfmConfig(pairs="sequential"), exhaustive=True)[0][0] == "exhaustive_matcher"
     assert F._commands(tmp_path, np.eye(3), F.SfmConfig(pairs="sequential"))[1][2][0] == "sequential_matcher"
+
+
+def test_all_pairs_are_matched_in_batches_when_the_network_and_a_gpu_are_there(tmp_path, monkeypatch):
+    """With COLMAP's LightGlue network on disk and a GPU, all pairs are matched in this process and COLMAP verifies
+    them; otherwise, or when asked, COLMAP matches. Sequential matching stays COLMAP's."""
+    from scanforge_server.handheld.recon import sfm as F
+
+    model = tmp_path / "b9a5-aliked-lightglue.onnx"
+    model.write_bytes(b"net")
+    monkeypatch.setenv("SCANFORGE_LIGHTGLUE_ONNX", str(model))
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    batched, verify = F._matcher("db", F.SfmConfig())
+    assert batched[0] == F.BATCHED and batched[batched.index("--model") + 1] == model.name
+    assert verify[:3] == ["geometric_verifier", "--database_path", "db"]
+    assert [c[2][0] for c in F._commands(tmp_path, np.eye(3), F.SfmConfig())] == [
+        "feature_extractor", F.BATCHED, "geometric_verifier", "mapper"]
+    assert F._matcher("db", F.SfmConfig(match_engine="colmap"))[0][0] == "exhaustive_matcher"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert F._matcher("db", F.SfmConfig())[0][0] == "exhaustive_matcher"
 
 
 def test_uncertain_band_is_turned_back_into_the_outline_for_carving():
@@ -622,7 +644,8 @@ def test_stereo_partners_are_colmaps_choice_and_saved_depth_stays_reusable():
     assert auto[0] == names[0] and auto[1] == "__auto__, 12" and len(auto) == 12
     settings = mvs._settings(mvs.MvsConfig())
     assert list(settings)[-2:] == ["partners", "each_side"] and settings["partners"] == "auto" and settings["each_side"] == 6
-    assert list(settings)[:-2] == list(asdict(mvs.MvsConfig()))
+    unchanged = {"processes": 1, "window_step": 1, "num_samples": 15, "geometric_iterations": None}  # left out at these
+    assert list(settings)[:-2] == [k for k, v in asdict(mvs.MvsConfig()).items() if unchanged.get(k, object()) != v]
 
 
 def test_stereo_may_carve_a_hidden_dent_but_not_the_outline():
