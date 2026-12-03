@@ -74,3 +74,25 @@ def test_stereo_commands_keep_the_old_single_run_and_split_the_passes_on_request
     M.write_partner_lists(tmp_path, [f"v{i}.png" for i in range(7)], M.MvsConfig(processes=3, sources=12))
     assert (tmp_path / "part1.cfg").read_text() == "v1.png\n__auto__, 12\nv4.png\n__auto__, 12\n"
     assert (tmp_path / "patch-match.cfg").read_text().count("__auto__") == 7
+
+
+def test_float32_rounding_far_from_the_origin_falls_back_to_the_whole_image():
+    """Open3D intersects float32 triangles from a float32 camera centre. Far from the origin that rounding moves the
+    projected box by pixels, so the window must not cut off a hit the whole-image cast finds (Sol's review)."""
+    from scanforge_server.handheld.recon.render import MeshRenderer
+
+    x = 100_000_000.0
+    v = np.array([[x + 3, -50, 1], [x + 200, -50, 1], [x + 3, 200, 1], [x + 200, 200, 1]], float) * [1, 0.01, 1]
+    f = np.array([[0, 1, 2], [1, 3, 2]])
+    r = MeshRenderer(v, f)
+    K = np.array([[100.0, 0, 0], [0, 100.0, 50], [0, 0, 1]])
+    T = np.eye(4)
+    T[0, 3] = -x
+    assert r._window(K, T, 160, 120) == (0, 0, 160, 120)
+
+
+def test_equivalent_stereo_settings_keep_one_fingerprint():
+    from scanforge_server.handheld.recon import mvs as M
+
+    legacy = M._settings(M.MvsConfig(window_step=1, geometric_iterations=None))
+    assert M._settings(M.MvsConfig(window_step=1, geometric_iterations=5, iterations=5)) == legacy

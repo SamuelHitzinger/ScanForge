@@ -71,6 +71,7 @@ def config_identity(config: SfmConfig) -> dict:
     settings = asdict(config)
     if settings.get("max_image_side") is None:
         settings.pop("max_image_side", None)
+    settings.pop("match_engine", None)            # the commands say which matcher ran (and with which network)
     return settings
 
 
@@ -262,6 +263,18 @@ def lightglue_model() -> Path | None:
     return found[0] if found else None
 
 
+_MODEL_DIGESTS: dict = {}
+
+
+def model_identity(model: Path) -> str:
+    """Name and content hash of the network file: weights replaced under the same name are another matcher."""
+    stat = model.stat()
+    key = (str(model.resolve()), stat.st_size, stat.st_mtime_ns)
+    if key not in _MODEL_DIGESTS:
+        _MODEL_DIGESTS[key] = hashlib.sha256(model.read_bytes()).hexdigest()[:16]
+    return f"{model.name}@{_MODEL_DIGESTS[key]}"
+
+
 def _batched(config: SfmConfig) -> bool:
     """Whether all-pairs matching runs in this process: asked for, ALIKED + LightGlue, the network on disk and a
     GPU (on the CPU COLMAP's own matcher is the faster)."""
@@ -280,7 +293,7 @@ def _exhaustive(database: str, config: SfmConfig) -> list[list[str]]:
     seed = str(config.seed)
     if _batched(config):
         model = lightglue_model()
-        return [[BATCHED, "--database_path", database, "--model", model.name if model else "",
+        return [[BATCHED, "--database_path", database, "--model", model_identity(model) if model else "",
                  "--min_score", "0.1", "--min_matches", "15"],
                 ["geometric_verifier", "--database_path", database, "--default_random_seed", seed]]
     return [["exhaustive_matcher", "--database_path", database, "--FeatureMatching.type", config.matcher,
@@ -571,7 +584,11 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
     K = obs.K_for(size)
     commands = _commands(work, K, config)
     stamp = work / "inputs.sha256"
-    fingerprint = _fingerprint(work, kept, size, K, segment, config, obs.revision, commands)
+    sequential = commands[1][2][0] == "sequential_matcher"
+    recover = _matcher(str(work / "database.db"), config, exhaustive=True) if sequential else []
+    # A sequential solve may fall back on all pairs: which matcher that would be belongs to its identity too.
+    fingerprint = _fingerprint(work, kept, size, K, segment, config, obs.revision,
+                               commands + [(None, None, args) for args in recover])
     if reuse and (work / "sfm.npz").is_file() and stamp.is_file() and stamp.read_text() == fingerprint:
         if progress:
             progress(1.0, "Camera poses solved (reused)")
@@ -615,14 +632,14 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
             progress(fraction, text)
         colmap_run(args)
     best, models = models_solved()
-    matched = "sequential" if commands[1][2][0] == "sequential_matcher" else "exhaustive"
+    matched = "sequential" if sequential else "exhaustive"
     if matched == "sequential" and (best is None or len(best.poses) < config.recover_fraction * len(kept)):
         # Fewer pairs were not enough here (or the capture is a hard one): the pairs already matched stay
         # in the database, the rest are added, and the views are mapped again from all of them.
         first = models
         if progress:
             progress(0.75, "Matching all views")
-        for args in _matcher(str(work / "database.db"), config, exhaustive=True):
+        for args in recover:
             colmap_run(args)
         shutil.rmtree(work / "sparse", ignore_errors=True)
         (work / "sparse").mkdir()
@@ -643,7 +660,8 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
         "config": asdict(config), "segment": segment, "frames_selected": len(ids), "frames_used": len(kept),
         "frames_registered": len(best.poses), "unregistered": sorted(set(kept) - set(best.poses)),
         "points": int(len(best.points)), "models": models, "pairs": matched,
-        "matching": "batched" if any(args[0] == BATCHED for _, _, args in commands) else "colmap",
+        "matching": "batched" if any(args[0] == BATCHED for _, _, args in commands)
+        or (isinstance(matched, dict) and any(args[0] == BATCHED for args in recover)) else "colmap",
         "mean_reprojection_px": float(best.point_error_px.mean()) if len(best.points) else None,
         "observations_per_frame": float(np.mean([len(v[1]) for v in best.observations.values()])),
     }

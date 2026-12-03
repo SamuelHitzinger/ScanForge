@@ -362,23 +362,23 @@ def match_pairs(ids, kpts, descs, sizes, pairs, *, model_path: Path | None = Non
                 n0, n1, end = m0, m1, end + 1
             batch = todo[start:end]
             B = len(batch)
-            k0 = torch.zeros(B, n0, 2, device=device, dtype=dtype)
-            k1 = torch.zeros(B, n1, 2, device=device, dtype=dtype)
-            d0 = torch.zeros(B, n0, 128, device=device, dtype=dtype)
-            d1 = torch.zeros(B, n1, 128, device=device, dtype=dtype)
-            mask0 = torch.zeros(B, n0, dtype=torch.bool, device=device)
-            mask1 = torch.zeros(B, n1, dtype=torch.bool, device=device)
-            for j, (a, b) in enumerate(batch):
-                k0[j, :count[a]], d0[j, :count[a]], mask0[j, :count[a]] = K[a], D[a], True
-                k1[j, :count[b]], d1[j, :count[b]], mask1[j, :count[b]] = K[b], D[b], True
-            size0 = torch.stack([S[a] for a, _ in batch])
-            size1 = torch.stack([S[b] for _, b in batch])
-            try:
+            try:                                         # padding a batch can run out of memory as well as running it
+                k0 = torch.zeros(B, n0, 2, device=device, dtype=dtype)
+                k1 = torch.zeros(B, n1, 2, device=device, dtype=dtype)
+                d0 = torch.zeros(B, n0, 128, device=device, dtype=dtype)
+                d1 = torch.zeros(B, n1, 128, device=device, dtype=dtype)
+                mask0 = torch.zeros(B, n0, dtype=torch.bool, device=device)
+                mask1 = torch.zeros(B, n1, dtype=torch.bool, device=device)
+                for j, (a, b) in enumerate(batch):
+                    k0[j, :count[a]], d0[j, :count[a]], mask0[j, :count[a]] = K[a], D[a], True
+                    k1[j, :count[b]], d1[j, :count[b]], mask1[j, :count[b]] = K[b], D[b], True
+                size0 = torch.stack([S[a] for a, _ in batch])
+                size1 = torch.stack([S[b] for _, b in batch])
                 m, _ = net(k0, k1, d0, d1, size0, size1, mask0, mask1, min_score)
             except torch.OutOfMemoryError:
                 if B == 1:
                     raise
-                del k0, k1, d0, d1, mask0, mask1
+                k0 = k1 = d0 = d1 = mask0 = mask1 = size0 = size1 = None
                 torch.cuda.empty_cache()
                 budget = max(1, budget // 2)             # GPU shared with something else, or very large pairs
                 continue

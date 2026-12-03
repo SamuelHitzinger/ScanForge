@@ -584,7 +584,7 @@ def test_all_pairs_are_matched_in_batches_when_the_network_and_a_gpu_are_there(t
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     batched, verify = F._matcher("db", F.SfmConfig())
-    assert batched[0] == F.BATCHED and batched[batched.index("--model") + 1] == model.name
+    assert batched[0] == F.BATCHED and batched[batched.index("--model") + 1] == F.model_identity(model)
     assert verify[:3] == ["geometric_verifier", "--database_path", "db"]
     assert [c[2][0] for c in F._commands(tmp_path, np.eye(3), F.SfmConfig())] == [
         "feature_extractor", F.BATCHED, "geometric_verifier", "mapper"]

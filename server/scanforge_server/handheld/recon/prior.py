@@ -306,7 +306,11 @@ class GridSdf:
         coarse_idx = np.stack(np.meshgrid(*[np.arange(k[-1] + 1) * stride for k in node], indexing="ij"), -1)
         coarse = self._query(coarse_idx.reshape(-1, 3)).reshape(coarse_idx.shape[:3])
         self.values = coarse[np.ix_(*node)].ravel()
-        self.lower = np.abs(self.values) - (stride / 2) * np.sqrt(3) * voxel   # a voxel is at least this far away
+        # Open3D measures from float32 positions: each rounded point may sit up to half a float32 step per axis off the
+        # grid point, and its float32 arithmetic adds a few steps more; 8 steps per axis bound both.
+        reach = np.abs(self.lo).max() + (max(self.dims) + stride) * voxel
+        rounding = 8 * np.sqrt(3) * float(np.spacing(np.float32(reach)))
+        self.lower = np.abs(self.values) - ((stride / 2) * np.sqrt(3) * voxel + rounding)   # no voxel is nearer
         self.exact = np.zeros(self.values.size, bool)
         self.queried = 0
 

@@ -359,7 +359,7 @@ def _settings(config: MvsConfig) -> dict:
     the values every saved depth map was made with, so that those maps keep matching their stamps; settings added
     later are left out while they have their old meaning."""
     settings = {**asdict(config), "partners": "auto", "each_side": 6}
-    if settings["geometric_iterations"] is None:
+    if settings["geometric_iterations"] in (None, settings["iterations"]):   # one COLMAP run, as before
         settings.pop("geometric_iterations")
     for name, old in (("processes", 1), ("window_step", 1), ("num_samples", 15)):
         if settings[name] == old:

@@ -123,7 +123,7 @@ def main(argv=None) -> int:
         current = getattr(target, name)
         if isinstance(current, bool):
             parsed = value.lower() in ("1", "true", "yes")
-        elif current is None:                              # an optional number: "none" keeps it unset
+        elif current is None or value.lower() == "none":   # an optional number: "none" unsets it
             parsed = None if value.lower() == "none" else (int(value) if value.lstrip("-").isdigit() else float(value))
         else:
             parsed = type(current)(value)

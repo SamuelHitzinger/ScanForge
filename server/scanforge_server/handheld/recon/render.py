@@ -14,7 +14,8 @@ class MeshRenderer:
     def __init__(self, vertices, faces):
         self.vertices = np.asarray(vertices, np.float64).reshape(-1, 3)
         used = np.unique(np.asarray(faces, np.int64).ravel()) if len(faces) else np.zeros(0, np.int64)
-        self.used = self.vertices[used]                       # only vertices of a face bound what a ray can hit
+        # Only vertices of a face bound what a ray can hit; Open3D intersects them as float32, so the box does too.
+        self.used = self.vertices.astype(np.float32).astype(np.float64)[used]
         self._corners = None
         self.scene = o3d.t.geometry.RaycastingScene()
         self.scene.add_triangles(o3d.core.Tensor(np.asarray(vertices, np.float32)),
@@ -25,7 +26,9 @@ class MeshRenderer:
         the box of its corners' projections, so no pixel centre outside the box of all used vertices can hit; 1 px of
         margin covers rounding. The whole image when a vertex is behind or on the camera plane (the box would not
         bound anything) or the mesh is empty. Only the vertices of the used vertices' convex hull are projected: depth is
-        linear and u, v are linear-fractional in the point, so their extremes over the hull lie at its vertices."""
+        linear and u, v are linear-fractional in the point, so their extremes over the hull lie at its vertices. Rays
+        start at a float32 camera centre: where that rounding could move the box by half a pixel (coordinates far
+        from the origin, a surface very close to the camera) the whole image is cast instead."""
         if not len(self.used):
             return 0, 0, 0, 0
         if self._corners is None:
@@ -37,7 +40,12 @@ class MeshRenderer:
                 except (QhullError, ValueError):                 # flat or degenerate: every used vertex
                     pass
         cam = self._corners @ T[:3, :3].T + T[:3, 3]
-        if (cam[:, 2] <= 1e-6).any():
+        near = cam[:, 2].min()
+        if near <= 1e-6:
+            return 0, 0, w, h
+        origin = -T[:3, :3].T @ T[:3, 3]
+        rounding = 4 * (np.spacing(np.float32(np.abs(origin).max())) + np.spacing(np.float32(np.abs(self._corners).max())))
+        if rounding * max(abs(K[0, 0]), abs(K[1, 1])) / near > 0.5:
             return 0, 0, w, h
         uv = cam[:, :2] / cam[:, 2:3] @ K[:2, :2].T + K[:2, 2]
         x0, y0 = np.floor(uv.min(axis=0)).astype(np.int64) - 1

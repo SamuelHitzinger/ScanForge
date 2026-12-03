@@ -125,3 +125,17 @@ def test_weights_come_out_of_colmaps_export_under_their_names():
     for name, value in reference.items():
         assert weights[name].shape == value.shape, name
 
+
+
+def test_network_identity_follows_its_content(tmp_path):
+    """Weights replaced under the same file name are another matcher: the solve's fingerprint must see it."""
+    import os
+
+    from scanforge_server.handheld.recon import sfm
+
+    path = tmp_path / "x-aliked-lightglue.onnx"
+    path.write_bytes(b"weights one")
+    first = sfm.model_identity(path)
+    path.write_bytes(b"weights two")
+    os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
+    assert sfm.model_identity(path) != first and first.startswith(path.name + "@")

@@ -143,6 +143,21 @@ def test_banded_grid_sdf_is_exact_where_it_is_read():
     assert np.all(np.abs(full[~near]) >= 0.006)
 
 
+def test_banded_grid_sdf_holds_far_from_the_origin():
+    """Open3D measures from float32 positions; 1000 km from the origin a float32 step is 6 cm, and the band must
+    still contain every voxel that measures inside it (Sol's review: 1e6 m, 1 cm voxels)."""
+    box = trimesh.creation.box(extents=(0.2, 0.2, 0.2))
+    off = np.array([1e6, 0, 0])
+    v = np.asarray(box.vertices) + off
+    lo, voxel, dims = off - 0.15, 0.01, (31, 31, 31)
+    idx = np.stack(np.meshgrid(*[np.arange(n) for n in dims], indexing="ij"), -1).reshape(-1, 3)
+    full = PR.mesh_sdf(v, box.faces, idx * voxel + lo)
+    g = PR.GridSdf(v, box.faces, lo, voxel, dims)
+    near = g.near(0.006)
+    assert near[np.abs(full) < 0.006].all()
+    assert np.array_equal(g.ensure(near)[near], full[near])
+
+
 @pytest.mark.parametrize("mode", ["strict", "intersect", "carve"])
 def test_banded_merge_equals_the_full_grid_merge(monkeypatch, mode):
     field = sphere_field(0.03)
