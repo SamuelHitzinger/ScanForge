@@ -57,12 +57,14 @@ class SfmConfig:
     # the default and with 1600, 997 at 1920; a 4032 px frame 802 with the default, 2262 at 4032). Every solve
     # before 2026-11-18 ran with None. Full-resolution recordings set it to their width (pipeline.full_resolution).
     max_image_side: int | None = None
-    # Who runs LightGlue on all pairs. "batched": this process, many pairs at a time on the GPU, with the network and
-    # weights COLMAP itself uses (``lightglue.py``), then COLMAP's own geometric verification. 300 views: 7.6 min ->
-    # 78 s; 98.2 % of the raw matches identical to COLMAP's and 99.8 % of the pairs agreeing on matched or not, the rest
-    # float noise at the score threshold (measured 2026-12-03). "colmap": COLMAP's exhaustive_matcher, one pair per
-    # call (every solve before 2026-12-03). Sequential matching always runs in COLMAP.
-    match_engine: str = "batched"
+    # Who runs LightGlue on all pairs. "colmap": COLMAP's exhaustive_matcher, one pair per call. "batched": this
+    # process, many pairs at a time on the GPU, with the network and weights COLMAP itself uses (``lightglue.py``),
+    # then COLMAP's own geometric verification: 300 views 7.6 min -> 78 s, 98.2 % of the raw matches identical to
+    # COLMAP's and 99.8 % of the pairs agreeing on matched or not (float noise at the score threshold). Not the
+    # default (2026-12-03): the mapper turns that 0.1 % of verified pairs into another solve. On fixture_b three
+    # mapper runs on the batched database all gave the same solve, 0.8 deg from COLMAP's, with pose ADD p90 5.05
+    # instead of 2.70 mm (suite bound 3.50). Sequential matching always runs in COLMAP.
+    match_engine: str = "colmap"
 
 
 def config_identity(config: SfmConfig) -> dict:

@@ -572,9 +572,9 @@ def test_sequential_pairs_need_the_vocabulary_tree_and_fall_back_to_all_pairs(tm
     assert F._commands(tmp_path, np.eye(3), F.SfmConfig(pairs="sequential"))[1][2][0] == "sequential_matcher"
 
 
-def test_all_pairs_are_matched_in_batches_when_the_network_and_a_gpu_are_there(tmp_path, monkeypatch):
-    """With COLMAP's LightGlue network on disk and a GPU, all pairs are matched in this process and COLMAP verifies
-    them; otherwise, or when asked, COLMAP matches. Sequential matching stays COLMAP's."""
+def test_all_pairs_are_matched_in_batches_when_asked_and_the_network_and_a_gpu_are_there(tmp_path, monkeypatch):
+    """COLMAP matches by default. Asked for, with COLMAP's LightGlue network on disk and a GPU, all pairs are matched
+    in this process and COLMAP verifies them; without either, COLMAP matches. Sequential matching stays COLMAP's."""
     from scanforge_server.handheld.recon import sfm as F
 
     model = tmp_path / "b9a5-aliked-lightglue.onnx"
@@ -583,14 +583,14 @@ def test_all_pairs_are_matched_in_batches_when_the_network_and_a_gpu_are_there(t
     import torch
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    batched, verify = F._matcher("db", F.SfmConfig())
+    assert F._matcher("db", F.SfmConfig())[0][0] == "exhaustive_matcher"
+    batched, verify = F._matcher("db", F.SfmConfig(match_engine="batched"))
     assert batched[0] == F.BATCHED and batched[batched.index("--model") + 1] == F.model_identity(model)
     assert verify[:3] == ["geometric_verifier", "--database_path", "db"]
-    assert [c[2][0] for c in F._commands(tmp_path, np.eye(3), F.SfmConfig())] == [
+    assert [c[2][0] for c in F._commands(tmp_path, np.eye(3), F.SfmConfig(match_engine="batched"))] == [
         "feature_extractor", F.BATCHED, "geometric_verifier", "mapper"]
-    assert F._matcher("db", F.SfmConfig(match_engine="colmap"))[0][0] == "exhaustive_matcher"
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    assert F._matcher("db", F.SfmConfig())[0][0] == "exhaustive_matcher"
+    assert F._matcher("db", F.SfmConfig(match_engine="batched"))[0][0] == "exhaustive_matcher"
 
 
 def test_uncertain_band_is_turned_back_into_the_outline_for_carving():
