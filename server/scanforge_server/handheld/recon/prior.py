@@ -249,13 +249,13 @@ def icp(src: np.ndarray, target, iters: int = 40, trim: float = 0.8):
     from scipy.spatial import cKDTree
 
     tp = np.asarray(trimesh.sample.sample_surface_even(target, 400_000, seed=0)[0])
+    tree = cKDTree(tp)                      # built once: the target moved by T is the source moved back by T^-1
     T = np.eye(4)
     hist = []
     for _ in range(iters):
-        moved = tp @ T[:3, :3].T + T[:3, 3]
-        d, j = cKDTree(moved).query(src)
+        d, j = tree.query((src - T[:3, 3]) @ T[:3, :3])
         keep = d <= np.quantile(d, trim)
-        a, b = moved[j[keep]], src[keep]
+        a, b = tp[j[keep]] @ T[:3, :3].T + T[:3, 3], src[keep]
         ca, cb = a.mean(0), b.mean(0)
         U, _, Vt = np.linalg.svd((a - ca).T @ (b - cb))
         R = Vt.T @ U.T

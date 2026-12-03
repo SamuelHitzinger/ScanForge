@@ -15,6 +15,7 @@ class MeshRenderer:
         self.vertices = np.asarray(vertices, np.float64).reshape(-1, 3)
         used = np.unique(np.asarray(faces, np.int64).ravel()) if len(faces) else np.zeros(0, np.int64)
         self.used = self.vertices[used]                       # only vertices of a face bound what a ray can hit
+        self._corners = None
         self.scene = o3d.t.geometry.RaycastingScene()
         self.scene.add_triangles(o3d.core.Tensor(np.asarray(vertices, np.float32)),
                                  o3d.core.Tensor(np.asarray(faces, np.uint32)))
@@ -23,11 +24,20 @@ class MeshRenderer:
         """(x0, y0, x1, y1): the pixels whose rays can hit the mesh. A triangle in front of the camera projects inside
         the box of its corners' projections, so no pixel centre outside the box of all used vertices can hit; 1 px of
         margin covers rounding. The whole image when a vertex is behind or on the camera plane (the box would not
-        bound anything) or the mesh is empty."""
+        bound anything) or the mesh is empty. Only the vertices of the used vertices' convex hull are projected: depth is
+        linear and u, v are linear-fractional in the point, so their extremes over the hull lie at its vertices."""
         if not len(self.used):
             return 0, 0, 0, 0
-        cam = self.used @ T[:3, :3].T + T[:3, 3]
-        if (cam[:, 2] <= 1e-9).any():
+        if self._corners is None:
+            self._corners = self.used
+            if len(self.used) > 64:
+                from scipy.spatial import ConvexHull, QhullError
+                try:
+                    self._corners = self.used[ConvexHull(self.used).vertices]
+                except (QhullError, ValueError):                 # flat or degenerate: every used vertex
+                    pass
+        cam = self._corners @ T[:3, :3].T + T[:3, 3]
+        if (cam[:, 2] <= 1e-6).any():
             return 0, 0, w, h
         uv = cam[:, :2] / cam[:, 2:3] @ K[:2, :2].T + K[:2, 2]
         x0, y0 = np.floor(uv.min(axis=0)).astype(np.int64) - 1

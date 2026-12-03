@@ -6,15 +6,21 @@ import numpy as np
 def test_cropped_ray_casting_renders_exactly_the_whole_image():
     """MeshRenderer casts only the rays inside the mesh's projected box; every image must equal a whole-image cast,
     also with the mesh partly behind the camera or outside the image."""
-    import open3d as o3d
     import trimesh
-    from scipy.spatial.transform import Rotation
 
     from scanforge_server.handheld.recon.render import MeshRenderer
 
-    mesh = trimesh.creation.icosphere(subdivisions=3, radius=0.05)
-    mesh.vertices[:, 0] *= 1.6
-    renderer = MeshRenderer(mesh.vertices, mesh.faces)
+    ellipsoid = trimesh.creation.icosphere(subdivisions=3, radius=0.05)
+    ellipsoid.vertices[:, 0] *= 1.6
+    torus = trimesh.creation.torus(major_radius=0.05, minor_radius=0.015)    # not convex: inner vertices are no corner
+    for mesh in (ellipsoid, torus):
+        check(MeshRenderer(mesh.vertices, mesh.faces), mesh is torus)
+
+
+def check(renderer, concave):
+    import open3d as o3d
+    from scipy.spatial.transform import Rotation
+
     K = np.array([[500.0, 0, 160], [0, 500.0, 120], [0, 0, 1]])
     rng = np.random.default_rng(1)
 
@@ -36,6 +42,8 @@ def test_cropped_ray_casting_renders_exactly_the_whole_image():
         z, ids = renderer.depth(K, T, (320, 240), with_ids=True)
         z0, ids0 = whole(T)
         assert np.array_equal(z, z0) and np.array_equal(ids, ids0), distance
+    if concave:
+        assert 8 <= len(renderer._corners) < len(renderer.used)      # the window came from the hull's vertices
 
 
 def test_stereo_commands_keep_the_old_single_run_and_split_the_passes_on_request(tmp_path):
