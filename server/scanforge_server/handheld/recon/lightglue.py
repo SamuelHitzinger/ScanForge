@@ -294,6 +294,9 @@ def read_features(database: Path) -> tuple[list[int], dict, dict, dict]:
     finally:
         con.close()
     ids = sorted(images)
+    for iid in ids:                                      # an image without feature rows has no features
+        kpts.setdefault(iid, np.zeros((0, 2), np.float32))
+        descs.setdefault(iid, np.zeros((0, 128), np.float32))
     return ids, kpts, descs, images
 
 
@@ -312,10 +315,11 @@ def write_matches(database: Path, matches: dict[tuple[int, int], np.ndarray]) ->
     verification skips it and the database looks the same as after COLMAP's own matching."""
     con = sqlite3.connect(str(database))
     try:
-        con.executemany("INSERT INTO matches (pair_id, rows, cols, data) VALUES (?, ?, 2, ?)",
+        con.executemany("INSERT OR REPLACE INTO matches (pair_id, rows, cols, data) VALUES (?, ?, 2, ?)",
                         [(a * PAIR_BASE + b, len(m), m.astype(np.uint32).tobytes() if len(m) else None)
                          for (a, b), m in matches.items()])
-        con.executemany("INSERT INTO two_view_geometries (pair_id, rows, cols, data, config) VALUES (?, 0, 2, NULL, 1)",
+        con.executemany("INSERT OR REPLACE INTO two_view_geometries (pair_id, rows, cols, data, config) "
+                        "VALUES (?, 0, 2, NULL, 1)",
                         [(a * PAIR_BASE + b,) for (a, b), m in matches.items() if not len(m)])
         con.commit()
     finally:
@@ -379,8 +383,10 @@ def match_pairs(ids, kpts, descs, sizes, pairs, *, model_path: Path | None = Non
                 if B == 1:
                     raise
                 k0 = k1 = d0 = d1 = mask0 = mask1 = size0 = size1 = None
-                torch.cuda.empty_cache()
-                budget = max(1, budget // 2)             # GPU shared with something else, or very large pairs
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+                # GPU shared with something else, or very large pairs: the next batch is at most half this one.
+                budget = max(1, min(budget, B * HEADS * max(n0 * n1, n0 * n0, n1 * n1)) // 2)
                 continue
             m = m.cpu().numpy()
             for j, (a, b) in enumerate(batch):
@@ -409,9 +415,11 @@ def match_database(database: Path, *, model_path: Path, pairs=None, min_score: f
     matches keep them, as with COLMAP's matcher (all pairs after a sequential pass). Returns a record."""
     started = time.time()
     ids, kpts, descs, sizes = read_features(database)
-    pairs = exhaustive_pairs(ids) if pairs is None else [tuple(sorted(p)) for p in pairs]
+    pairs = exhaustive_pairs(ids) if pairs is None else sorted({tuple(sorted(p)) for p in pairs if p[0] != p[1]})
     present = matched_pairs(database)
     pairs = [p for p in pairs if p not in present]
+    if not pairs:
+        return {"pairs": 0, "matched_pairs": 0, "matches": 0, "seconds": round(time.time() - started, 1)}
     found = match_pairs(ids, kpts, descs, sizes, pairs, model_path=model_path, min_score=min_score,
                         min_matches=min_matches, device=device, half=half, progress=progress)
     write_matches(database, found)

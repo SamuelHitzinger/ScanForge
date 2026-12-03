@@ -139,3 +139,28 @@ def test_network_identity_follows_its_content(tmp_path):
     path.write_bytes(b"weights two")
     os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
     assert sfm.model_identity(path) != first and first.startswith(path.name + "@")
+
+
+def test_database_edge_cases_feature_rows_missing_repeated_pairs_and_old_geometries(tmp_path, monkeypatch):
+    """An image without feature rows matches nothing; repeated and self pairs are matched once or not at all; a
+    geometry row left by an earlier tool is replaced, not a crash; no pairs left means no network (Neon's review)."""
+    rng = np.random.default_rng(6)
+    count = {1: 30, 2: 35}
+    kpts, descs = features(rng, count)
+    db = tmp_path / "database.db"
+    colmap_database(db, count, kpts, descs)
+    with sqlite3.connect(db) as con:
+        con.execute("INSERT INTO images VALUES (3, 'f_000003.jpg', 1)")              # no keypoint/descriptor rows
+        con.execute("INSERT INTO two_view_geometries (pair_id, rows, cols, data, config) VALUES (?, 0, 2, NULL, 1)",
+                    (2 * LG.PAIR_BASE + 3,))
+    weights = random_weights()
+    monkeypatch.setattr(LG, "read_onnx_weights", lambda path: weights)
+    record = LG.match_database(db, model_path=Path("unused"), pairs=[(1, 1), (2, 1), (1, 2), (2, 3)], device="cpu",
+                               min_score=0.0, min_matches=1)
+    assert record["pairs"] == 2
+    with sqlite3.connect(db) as con:
+        assert sorted(pid for (pid,) in con.execute("SELECT pair_id FROM matches")) == [
+            1 * LG.PAIR_BASE + 2, 2 * LG.PAIR_BASE + 3]
+    assert LG.match_database(db, model_path=Path("unused"), device="cpu")["pairs"] == 1   # only (1, 3) was left
+    monkeypatch.setattr(LG, "read_onnx_weights", lambda path: (_ for _ in ()).throw(AssertionError("loaded")))
+    assert LG.match_database(db, model_path=Path("unused"), device="cpu")["pairs"] == 0

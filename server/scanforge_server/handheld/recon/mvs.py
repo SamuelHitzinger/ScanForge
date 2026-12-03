@@ -26,7 +26,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from ...tools import ToolError, run
+from ...tools import Cancelled, ToolError, run
 from .dataset import Observations
 from .errors import NotReconstructable
 from .sfm import SfmResult, colmap_executable, command_identity, tool_env, tool_identity
@@ -344,7 +344,9 @@ def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, s
                              "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *tail])]
     # COLMAP's own photometric pass is this one: no geometric term, no filter (patch_match.cc, PatchMatchController).
     parts = [["--config_path", str(path)] for path in part_configs(work, config)] if config.processes > 1 else [[]]
-    geometric = config.geometric_iterations or config.iterations
+    geometric = config.iterations if config.geometric_iterations is None else config.geometric_iterations
+    if geometric < 1 or config.iterations < 1:
+        raise ValueError("PatchMatch needs at least one iteration per pass")
     return [undistort,
             (0.05, "Measuring surface depth from the photos",
              [[*common, *part, "--PatchMatchStereo.num_iterations", str(config.iterations),
@@ -410,10 +412,27 @@ def _run_step(colmap: str, args: list, log: Path, env, cancel) -> None:
     logs = [log.with_name(f"{log.stem}.part{k}{log.suffix}") for k in range(len(args))]
     for path in logs:
         path.unlink(missing_ok=True)
+    class _Stop:                                         # a failed part stops its siblings instead of waiting on them
+        failed = False
+
+        def is_set(self):
+            return self.failed or (cancel is not None and cancel.is_set())
+
+    stop = _Stop()
+
+    def part(a, path):
+        try:
+            run([colmap, *a], path, env=env, cancel=stop)
+        except BaseException:
+            stop.failed = True
+            raise
+
     try:
         with ThreadPoolExecutor(len(args)) as pool:
-            for future in [pool.submit(run, [colmap, *a], path, env=env, cancel=cancel) for a, path in zip(args, logs)]:
-                future.result()
+            futures = [pool.submit(part, a, path) for a, path in zip(args, logs)]
+        errors = [f.exception() for f in futures if f.exception() is not None]
+        if errors:                                       # the part that failed, not a sibling it stopped
+            raise next((e for e in errors if not isinstance(e, Cancelled)), errors[0])
     finally:
         with open(log, "a", encoding="utf-8", errors="replace") as out:
             for path in logs:
@@ -478,7 +497,8 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
     if not reuse:
         stamp.unlink(missing_ok=True)
         resume = (pending.is_file() and pending.read_text() == fingerprint
-                  and (dense / "stereo/patch-match.cfg").is_file())
+                  and (dense / "stereo/patch-match.cfg").is_file()
+                  and all(p.is_file() for p in part_configs(work, config)))
         if resume:
             _drop_incomplete_maps(dense / "stereo", [name for _, name, _, _ in views])
         else:

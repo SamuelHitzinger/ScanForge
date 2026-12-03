@@ -41,16 +41,18 @@ class MeshRenderer:
                     pass
         cam = self._corners @ T[:3, :3].T + T[:3, 3]
         near = cam[:, 2].min()
-        if near <= 1e-6:
+        if not near > 1e-6:                                             # also NaN
             return 0, 0, w, h
         origin = -T[:3, :3].T @ T[:3, 3]
         rounding = 4 * (np.spacing(np.float32(np.abs(origin).max())) + np.spacing(np.float32(np.abs(self._corners).max())))
         if rounding * max(abs(K[0, 0]), abs(K[1, 1])) / near > 0.5:
             return 0, 0, w, h
         uv = cam[:, :2] / cam[:, 2:3] @ K[:2, :2].T + K[:2, 2]
-        x0, y0 = np.floor(uv.min(axis=0)).astype(np.int64) - 1
-        x1, y1 = np.ceil(uv.max(axis=0)).astype(np.int64) + 2
-        return int(np.clip(x0, 0, w)), int(np.clip(y0, 0, h)), int(np.clip(x1, 0, w)), int(np.clip(y1, 0, h))
+        if not np.isfinite(uv).all():
+            return 0, 0, w, h
+        lo = np.clip(np.floor(uv.min(axis=0)) - 1, 0, [w, h])           # clipped as floats, then cast: no overflow
+        hi = np.clip(np.ceil(uv.max(axis=0)) + 2, 0, [w, h])
+        return int(lo[0]), int(lo[1]), int(hi[0]), int(hi[1])
 
     def depth(self, K, T_CO, size, *, with_ids: bool = False):
         """Axial depth image [h, w] in the mesh's units; 0 where no surface is hit. Only the rays that can hit are

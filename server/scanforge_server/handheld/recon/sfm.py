@@ -586,9 +586,10 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
     stamp = work / "inputs.sha256"
     sequential = commands[1][2][0] == "sequential_matcher"
     recover = _matcher(str(work / "database.db"), config, exhaustive=True) if sequential else []
-    # A sequential solve may fall back on all pairs: which matcher that would be belongs to its identity too.
+    # A sequential solve may fall back on all pairs: when that fallback is the batched matcher (its network and
+    # weights), it belongs to the identity; COLMAP's own fallback was always implied, so older stamps stay valid.
     fingerprint = _fingerprint(work, kept, size, K, segment, config, obs.revision,
-                               commands + [(None, None, args) for args in recover])
+                               commands + [(None, None, args) for args in recover if args[0] == BATCHED])
     if reuse and (work / "sfm.npz").is_file() and stamp.is_file() and stamp.read_text() == fingerprint:
         if progress:
             progress(1.0, "Camera poses solved (reused)")
