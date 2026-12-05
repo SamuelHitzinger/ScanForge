@@ -11,7 +11,7 @@ What it does, after stereo (pipeline step 5) and before the surface is extracted
    guess for one turned in the hand) with the long horizontal axis along X, as the model's own examples are. Points in
    a camera frame make the model ignore them (measured).
 2. Generation in a separate Python environment (``scripts/recon/shape_prior_generate.py``; the model needs its own
-   dependency set and 13 GB of weights, ``scripts/recon/install_shape_prior.sh``), 7.9 GB of GPU memory, ~2.5 min.
+   dependency set and 13 GB of weights, ``scripts/recon/install_shape_prior.sh``), 8.6 GB of GPU memory, ~1 min (2026-12-05).
 3. The generated shape is mapped back by the inverse of exactly the normalisation of step 1 and refined by a rigid,
    trimmed ICP onto the observed surface (scale fixed: ours is metric).
 4. Strict merge of signed distance fields on the reconstruction's grid:
@@ -253,7 +253,7 @@ def icp(src: np.ndarray, target, iters: int = 40, trim: float = 0.8):
     T = np.eye(4)
     hist = []
     for _ in range(iters):
-        d, j = tree.query((src - T[:3, 3]) @ T[:3, :3])
+        d, j = tree.query((src - T[:3, 3]) @ T[:3, :3], workers=-1)
         keep = d <= np.quantile(d, trim)
         a, b = tp[j[keep]] @ T[:3, :3].T + T[:3, 3], src[keep]
         ca, cb = a.mean(0), b.mean(0)
@@ -351,13 +351,13 @@ def merge(field, hull_sdf, fused, lo, voxel, views, segment, gen_vertices, gen_f
     active = (np.abs(field) < 0.006) | (np.abs(gsdf) < 0.006)
     ai = np.flatnonzero(active.ravel())
     pts_active = np.stack(np.unravel_index(ai, dims), -1) * voxel + np.asarray(lo, float)
-    d, j = cKDTree(ov).query(pts_active, distance_upper_bound=cfg.near_m)
+    d, j = cKDTree(ov).query(pts_active, distance_upper_bound=cfg.near_m, workers=-1)
     hit = np.isfinite(d)
     near_class = np.where(hit, ocls[np.minimum(j, len(ocls) - 1)], 0)
     cv_, cf_, seen = closed_seen
     unseen_v = np.ones(len(cv_), bool)
     unseen_v[np.unique(cf_[seen])] = False
-    d2, j2 = cKDTree(cv_).query(pts_active, distance_upper_bound=cfg.unseen_reach_m)
+    d2, j2 = cKDTree(cv_).query(pts_active, distance_upper_bound=cfg.unseen_reach_m, workers=-1)
     near_unseen = np.isfinite(d2) & unseen_v[np.minimum(j2, len(unseen_v) - 1)]
     zone = np.zeros(field.size, np.uint8)                       # 0 measured / elsewhere, 1 outline-only, 2 unseen
     zone[ai] = np.where(near_unseen, 2, np.where(hit & (near_class == 1), 1, 0))
@@ -365,7 +365,7 @@ def merge(field, hull_sdf, fused, lo, voxel, views, segment, gen_vertices, gen_f
     zone[~active] = 0
     frozen = np.zeros(field.size, bool)
     if (ocls == 2).any():
-        dm, _ = cKDTree(ov[ocls == 2]).query(pts_active, distance_upper_bound=cfg.near_m)
+        dm, _ = cKDTree(ov[ocls == 2]).query(pts_active, distance_upper_bound=cfg.near_m, workers=-1)
         frozen[ai] = np.isfinite(dm)
     frozen = ndimage.binary_dilation(frozen.reshape(dims), iterations=1)
     sigma = 0.001 / voxel                                      # zone weights blurred over ~1 mm
@@ -419,7 +419,7 @@ def prior_vertices(vertices, own_vertices, cfg: PriorConfig, vertex_class) -> np
     beside unseen surface, Sol's review)."""
     from scipy.spatial import cKDTree
 
-    d, _ = cKDTree(own_vertices).query(vertices)
+    d, _ = cKDTree(own_vertices).query(vertices, workers=-1)
     return (d > cfg.moved_m) & (np.asarray(vertex_class) != 2)
 
 
