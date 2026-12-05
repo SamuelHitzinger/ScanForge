@@ -34,7 +34,7 @@ def main():
     from hy3dshape.pipelines import Hunyuan3DOmniSiTFlowMatchingPipeline
 
     t0 = time.time()
-    # fast_decode extracts the surface hierarchically instead of querying all 512^3 grid points: 7 s instead of
+    # fast_decode (passed to the call too: __call__ resets vae.fast_decode to its own argument) extracts the surface hierarchically instead of querying all 512^3 grid points: 7 s instead of
     # 88-98 s for the decode, with the same faces and every vertex within 1e-6 (normalised units) of the full
     # decode on fixture_b's prior (2026-12-05, experiments/speedup-20261203/decode_ab).
     pipe = Hunyuan3DOmniSiTFlowMatchingPipeline.from_pretrained(str(root / "weights" / "tencent" / "Hunyuan3D-Omni"),
@@ -44,7 +44,7 @@ def main():
     t0 = time.time()
     points = torch.as_tensor(np.load(work / "points.npy"), dtype=torch.float32)[None].to(pipe.device).to(pipe.dtype)
     result = pipe(image=str(work / "condition.png"), point=points, num_inference_steps=a.steps,
-                  octree_resolution=a.octree, mc_level=0, guidance_scale=a.guidance,
+                  octree_resolution=a.octree, mc_level=0, guidance_scale=a.guidance, fast_decode=True,
                   generator=torch.Generator("cuda").manual_seed(a.seed))
     g = result["shapes"][0][0]
     v = np.asarray(g.vertices if hasattr(g, "vertices") else g.mesh_v)
