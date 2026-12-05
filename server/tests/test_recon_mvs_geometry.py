@@ -172,12 +172,17 @@ def test_prepare_fingerprint_is_stable_and_changes_with_stereo_inputs(tmp_path, 
     assert fingerprint() != changed
 
 
-def test_interrupted_stereo_continues_where_it_stopped(tmp_path, monkeypatch):
+@pytest.mark.parametrize("split", [False, True], ids=["one-run", "two-runs"])
+def test_interrupted_stereo_continues_where_it_stopped(tmp_path, monkeypatch, split):
     """A crash, cancel or restart part way through patch_match_stereo keeps the finished views: the next run
     with the same inputs skips the undistorter, removes a map the interruption cut short and lets COLMAP
     (which skips views whose maps exist) do only the rest. COLMAP finishes every photometric map before any
     geometric one, and a geometric map reads its partners' photometric maps: if a photometric map must be made
-    again, every geometric map is made again too. Other inputs start from scratch."""
+    again, every geometric map is made again too. Other inputs start from scratch. Both with the passes in one
+    COLMAP run (before 2026-12-03) and in two (the photometric run, then the geometric one, which skips the
+    photometric maps it finds)."""
+    config = M.MvsConfig() if split else M.MvsConfig(window_step=1, geometric_iterations=None)
+    pms = ["patch_match_stereo"] * (2 if split else 1)
     names = [f"f_{fid:06d}.png" for fid in range(5)]
     poses = {fid: np.eye(4) for fid in range(5)}
     for fid, T in poses.items():
@@ -210,7 +215,8 @@ def test_interrupted_stereo_continues_where_it_stopped(tmp_path, monkeypatch):
             (stereo / "depth_maps").mkdir(parents=True, exist_ok=True)
             (stereo / "patch-match.cfg").write_text("default")
             return
-        for kind in ("photometric", "geometric"):            # all photometric maps first, as COLMAP does
+        geometric_run = command[command.index("--PatchMatchStereo.geom_consistency") + 1] == "1"
+        for kind in ("photometric", "geometric")[:2 if geometric_run else 1]:  # all photometric maps first, as COLMAP
             for name in names:
                 depth, normal = path("depth_maps", name, kind), path("normal_maps", name, kind)
                 if depth.is_file() and normal.is_file():
@@ -232,16 +238,16 @@ def test_interrupted_stereo_continues_where_it_stopped(tmp_path, monkeypatch):
     # Interrupted in the geometric pass: the finished geometric maps are kept.
     crash["at"] = ("geometric", names[2])
     with pytest.raises(M.ToolError):
-        M.run_mvs(obs, sfm, poses, 1, tmp_path)
+        M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config)
     assert (tmp_path / "inputs.pending").is_file() and not (tmp_path / "inputs.sha256").exists()
-    assert calls == ["image_undistorter", "patch_match_stereo", *[f"p:{n}" for n in names], *geometric[:2]]
+    assert calls == ["image_undistorter", *pms[:1], *[f"p:{n}" for n in names], *pms[1:], *geometric[:2]]
     calls.clear(); crash["at"] = None
-    views = M.run_mvs(obs, sfm, poses, 1, tmp_path)
-    assert calls == ["patch_match_stereo", *geometric[2:]]                 # the cut-short view is redone
+    views = M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config)
+    assert calls == [*pms, *geometric[2:]]                 # the cut-short view is redone
     assert len(views) == 5 and all(np.allclose(v.depth, 0.3) for v in views)
     assert (tmp_path / "inputs.sha256").is_file() and not (tmp_path / "inputs.pending").exists()
     calls.clear()
-    assert len(M.run_mvs(obs, sfm, poses, 1, tmp_path)) == 5 and calls == []  # complete: reused
+    assert len(M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config)) == 5 and calls == []  # complete: reused
 
     # A photometric map damaged after geometric maps were built on it (a run stopped and a file cut short):
     # every geometric map is made again.
@@ -250,10 +256,10 @@ def test_interrupted_stereo_continues_where_it_stopped(tmp_path, monkeypatch):
     (tmp_path / "inputs.pending").write_text(fingerprint)
     path("depth_maps", names[4], "photometric").write_bytes(b"4&3&1&")
     calls.clear()
-    M.run_mvs(obs, sfm, poses, 1, tmp_path)
-    assert calls == ["patch_match_stereo", f"p:{names[4]}", *geometric]
+    M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config)
+    assert calls == [*pms[:1], f"p:{names[4]}", *pms[1:], *geometric]
 
     calls.clear()
     content["pixels"] = b"other crop"                       # other inputs: everything again
-    M.run_mvs(obs, sfm, poses, 1, tmp_path)
-    assert calls == ["image_undistorter", "patch_match_stereo", *[f"p:{n}" for n in names], *geometric]
+    M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config)
+    assert calls == ["image_undistorter", *pms[:1], *[f"p:{n}" for n in names], *pms[1:], *geometric]

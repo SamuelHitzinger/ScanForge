@@ -1671,6 +1671,67 @@ settings. `GET /api/groups/{group}` lists the passes of an object in order with 
 recording, dataset and model is; the job page lists the other passes. Each pass is processed on
 its own; no joint solve (EXISTING-PRODUCTS.md R7 remains open). Tests: `test_capture_passes.py`.
 
+## Speed (2026-12-03/05)
+
+Goal: the shortest run at no measurable loss. Each change was first measured on its own (equal or
+bit-identical output where possible), then judged on the suite. Results and scripts:
+`data/experiments/speedup-20261203/` (`CHECKPOINT.md` is the log).
+
+| Step | Before | After | Loss |
+|---|---|---|---|
+| Stereo (PatchMatch), build16, 80 views | 819 s | ~300 s | 97.8 % of the consistent pixels; 97.5 % within 0.5 mm of the old depth, median 0.06 mm |
+| Shape prior: signed distance of the generated mesh, fixture_b | 59 s of the 138 s cached prior | a few s | none (bit-equal merge, tested) |
+| Shape prior: VAE decode to a mesh | 88-98 s | 7 s | same faces, vertices within 1e-6 (normalised) |
+| Shape prior: nearest-surface lookups in the merge | 45 s, one thread | ~5 s (`workers=-1`) | none (model files byte-identical) |
+| Ray casting for the outline and support checks | whole image | the mesh's projected box | none (bit-equal, tested) |
+| ICP of the prior to the hull | tree rebuilt per iteration | built once | none (identical transform) |
+
+- **Stereo** (`mvs.py`): `window_step` 2 (every other pixel of the 11 × 11 window) and 3 geometric
+  iterations instead of 5. Measured alone: two parallel COLMAP processes gave nothing (bit-identical,
+  833 s); 2 geometric iterations 191 s but 0.90 of the pixels; 8 sources 730 s at 0.88; 8 samples 509 s.
+  The settings are part of the stereo cache identity; old caches made with other settings are recomputed
+  once.
+- **Prior** (`prior.py`, `shape_prior_generate.py`): the generator subprocess now takes 41 s instead of
+  130-140 s, and the step's own work (registration, signed distance, merge, outline check) 50 s instead
+  of 92 s on fixture_b. `fast_decode` has to be passed to the pipeline call: `__call__` resets the VAE's
+  flag to its own argument, which defaults to False. `GridSdf` computes the exact signed distance only in
+  the band the merge reads, using a stride-4 coarse grid and the 1-Lipschitz bound to find that band. The
+  decode uses the model's own hierarchical extractor (`fast_decode`, FlashVDM), which queries the
+  network only near the surface. It is not exact in principle (a part thinner than the 128³ level's band
+  could be missed), but on fixture_b the meshes have the same faces. 30 diffusion steps instead of 50
+  saved 13 s, changed the shape, and were not taken.
+- **Ray casting** (`render.py`): the window is the projected bounding box of the mesh's convex-hull
+  vertices (projection is linear-fractional, so its extremes lie there). With a margin for float32
+  rounding, it falls back to the whole image when the mesh is near the camera plane.
+
+**Measured, not adopted:**
+
+- **Batched LightGlue** (`lightglue.py`, `SfmConfig.match_engine="batched"`, opt-in): the same ONNX
+  weights COLMAP uses, run in batches in PyTorch. Matching for all pairs took 78 s instead of 460 s.
+  98.2 % of the matches and 99.8 % of the pair decisions are the same as COLMAP's. It was still not
+  made the default. The incremental mapper is not repeatable: the duck's six solves (three per
+  database) differ from each other by 36-94 deg p90. On fixture_b the batched database gave the same
+  solve three times, 0.5-0.8 deg off the true poses (ADD p90 5.05 mm against 2.70 mm). COLMAP's own
+  database solved correctly twice in three runs; the third was broken (130 deg). A pose bound in the
+  suite therefore comes from a single draw of a chaotic process.
+- **fp16 / TF32 in LightGlue**: 91 % / 97.8 % match agreement. Rejected.
+- **Segmentation**: 0.159 s per frame (1200 frames in 213 s, GPU 64 % busy). The time goes to the HF
+  SAM2 tracker's GPU work and kernel launches, and to a GPU sync in `_process_object_pointers`. Nothing
+  lossless was found. The 0.29 s per frame logged by the job came from sharing the GPU with another run.
+- **Threads for numpy splatting**: matmul from Python threads crashes the server's venv (access
+  violation from its BLAS/OpenMP). Don't.
+
+**Suite** (`suite_val.md`, code 4f0187a with the KD-tree change measured byte-identical on top of it;
+poses reused from main's runs, stereo and prior recomputed): fixture_b and the real duck pass. Every
+metric is within its bound and close to main's baselines: fixture_b ADD p90 2.40 mm (baseline 2.70),
+surface accuracy 0.38 / 1.58 mm (0.38 / 1.55), F@1 0.767 (0.769). The duck is 0.81 / 3.86 mm to the
+reference (0.82 / 3.68) with F@2 0.836 (0.834). Times per step for fixture_b with 80 stereo views: stereo
+320 s (main 744 s on the same, though contended, machine) and prior 158 s (main 290 s). The prior's
+non-generation part has since dropped by a further 42 s. The pose solve is unchanged, about 7 min with
+COLMAP matching. The other seven cases ran with the stereo, signed-distance and ray-casting changes
+(then with batched matching, `suite_new.md`) and passed. They have not yet run with fast decode and
+COLMAP matching together.
+
 ## The static scene
 
 A room is not an object with an outline, so this
@@ -2099,7 +2160,8 @@ outline audit (`research/cue_audit/report.md`). Each of those rests on one recor
   wall of up to the local bulge, not a measurement.
 - Masks decide outlines. A mask that systematically misses a part removes it.
 - Runtime on this machine: poses 12–13 minutes for 300 views (exhaustive matching), stereo
-  10–20 minutes for 80 views, everything else about 2 minutes.
+  about 5 minutes for 80 views (10–20 before 2026-12-03), the shape prior about 2 minutes,
+  everything else about 2 minutes. See "Speed (2026-12-03/05)".
 - "No model" is reserved for outcomes of the capture (`NotReconstructable`). A tool that
   crashes fails the job; either way the published dataset stays available.
 

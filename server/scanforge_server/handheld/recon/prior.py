@@ -11,7 +11,7 @@ What it does, after stereo (pipeline step 5) and before the surface is extracted
    guess for one turned in the hand) with the long horizontal axis along X, as the model's own examples are. Points in
    a camera frame make the model ignore them (measured).
 2. Generation in a separate Python environment (``scripts/recon/shape_prior_generate.py``; the model needs its own
-   dependency set and 13 GB of weights, ``scripts/recon/install_shape_prior.sh``), 7.9 GB of GPU memory, ~2.5 min.
+   dependency set and 13 GB of weights, ``scripts/recon/install_shape_prior.sh``), 8.6 GB of GPU memory, ~1 min (2026-12-05).
 3. The generated shape is mapped back by the inverse of exactly the normalisation of step 1 and refined by a rigid,
    trimmed ICP onto the observed surface (scale fixed: ours is metric).
 4. Strict merge of signed distance fields on the reconstruction's grid:
@@ -249,13 +249,13 @@ def icp(src: np.ndarray, target, iters: int = 40, trim: float = 0.8):
     from scipy.spatial import cKDTree
 
     tp = np.asarray(trimesh.sample.sample_surface_even(target, 400_000, seed=0)[0])
+    tree = cKDTree(tp)                      # built once: the target moved by T is the source moved back by T^-1
     T = np.eye(4)
     hist = []
     for _ in range(iters):
-        moved = tp @ T[:3, :3].T + T[:3, 3]
-        d, j = cKDTree(moved).query(src)
+        d, j = tree.query((src - T[:3, 3]) @ T[:3, :3], workers=-1)
         keep = d <= np.quantile(d, trim)
-        a, b = moved[j[keep]], src[keep]
+        a, b = tp[j[keep]] @ T[:3, :3].T + T[:3, 3], src[keep]
         ca, cb = a.mean(0), b.mean(0)
         U, _, Vt = np.linalg.svd((a - ca).T @ (b - cb))
         R = Vt.T @ U.T
@@ -284,6 +284,58 @@ def mesh_sdf(vertices, faces, points, chunk: int = 4_000_000) -> np.ndarray:
     return out
 
 
+class GridSdf:
+    """``mesh_sdf`` on the voxel grid (point ``i`` at ``i * voxel + lo``), computed exactly only where asked.
+
+    Open3D's value at a point does not depend on the other points queried with it, and its magnitude is the unsigned
+    distance, which is 1-Lipschitz. A coarse pass (every ``stride``-th voxel) therefore bounds every voxel's distance
+    from below: no voxel is nearer the surface than its nearest coarse node's distance minus ``slack``. ``values``
+    starts as that node's value and holds the exact one wherever ``ensure`` has been called; a caller reads only those
+    (the merge's 6 mm band and the voxels its zone blend uses), and gets the same numbers as one call over all voxels.
+    The full call cost ~60 s on a 31 M voxel grid of a 1 M vertex generated mesh."""
+
+    def __init__(self, vertices, faces, lo, voxel, dims, *, stride: int = 4, chunk: int = 4_000_000):
+        import open3d as o3d
+
+        self.o3d, self.chunk = o3d, chunk
+        self.scene = o3d.t.geometry.RaycastingScene()
+        self.scene.add_triangles(o3d.core.Tensor(np.asarray(vertices, np.float32)),
+                                 o3d.core.Tensor(np.asarray(faces, np.uint32)))
+        self.lo, self.voxel, self.dims = np.asarray(lo, float), voxel, tuple(int(n) for n in dims)
+        node = [(np.arange(n) + stride // 2) // stride for n in self.dims]        # nearest coarse node per axis
+        coarse_idx = np.stack(np.meshgrid(*[np.arange(k[-1] + 1) * stride for k in node], indexing="ij"), -1)
+        coarse = self._query(coarse_idx.reshape(-1, 3)).reshape(coarse_idx.shape[:3])
+        self.values = coarse[np.ix_(*node)].ravel()
+        # Open3D measures from float32 positions: each rounded point may sit up to half a float32 step per axis off the
+        # grid point, and its float32 arithmetic adds a few steps more; 8 steps per axis bound both.
+        reach = np.abs(self.lo).max() + (max(self.dims) + stride) * voxel
+        rounding = 8 * np.sqrt(3) * float(np.spacing(np.float32(reach)))
+        self.lower = np.abs(self.values) - ((stride / 2) * np.sqrt(3) * voxel + rounding)   # no voxel is nearer
+        self.exact = np.zeros(self.values.size, bool)
+        self.queried = 0
+
+    def _query(self, idx):
+        out = np.empty(len(idx), np.float32)
+        for s in range(0, len(idx), self.chunk):
+            pts = idx[s:s + self.chunk] * self.voxel + self.lo
+            out[s:s + self.chunk] = self.scene.compute_signed_distance(
+                self.o3d.core.Tensor(np.asarray(pts, np.float32)), nsamples=3).numpy()
+        return out
+
+    def near(self, band: float) -> np.ndarray:
+        """Flat mask of the voxels that may be nearer the surface than ``band`` (a superset)."""
+        return self.lower < band + 1e-6
+
+    def ensure(self, mask) -> np.ndarray:
+        """Make the values under the flat ``mask`` exact; returns ``values`` (flat)."""
+        todo = np.flatnonzero(np.asarray(mask).ravel() & ~self.exact)
+        if len(todo):
+            self.values[todo] = self._query(np.stack(np.unravel_index(todo, self.dims), -1))
+            self.exact[todo] = True
+            self.queried += len(todo)
+        return self.values
+
+
 def merge(field, hull_sdf, fused, lo, voxel, views, segment, gen_vertices, gen_faces, observed, closed_seen,
           *, cfg: PriorConfig, mode: str, min_views: int, smooth: float, cancel=None):
     """The strict merge. ``observed`` = (vertices, faces, vertex_class) of the pipeline's own surface (after its trim);
@@ -293,27 +345,27 @@ def merge(field, hull_sdf, fused, lo, voxel, views, segment, gen_vertices, gen_f
 
     ov, of, ocls = observed
     dims = field.shape
-    idx = np.stack(np.meshgrid(*[np.arange(n) for n in dims], indexing="ij"), -1).reshape(-1, 3)
-    pts = idx * voxel + np.asarray(lo, float)
-    gsdf = mesh_sdf(gen_vertices, gen_faces, pts).reshape(dims)
+    grid = GridSdf(gen_vertices, gen_faces, lo, voxel, dims)
+    gsdf = grid.ensure(grid.near(0.006)).reshape(dims)        # exact wherever |gsdf| < 6 mm; farther everywhere else
     _check(cancel)
     active = (np.abs(field) < 0.006) | (np.abs(gsdf) < 0.006)
     ai = np.flatnonzero(active.ravel())
-    d, j = cKDTree(ov).query(pts[ai], distance_upper_bound=cfg.near_m)
+    pts_active = np.stack(np.unravel_index(ai, dims), -1) * voxel + np.asarray(lo, float)
+    d, j = cKDTree(ov).query(pts_active, distance_upper_bound=cfg.near_m, workers=-1)
     hit = np.isfinite(d)
     near_class = np.where(hit, ocls[np.minimum(j, len(ocls) - 1)], 0)
     cv_, cf_, seen = closed_seen
     unseen_v = np.ones(len(cv_), bool)
     unseen_v[np.unique(cf_[seen])] = False
-    d2, j2 = cKDTree(cv_).query(pts[ai], distance_upper_bound=cfg.unseen_reach_m)
+    d2, j2 = cKDTree(cv_).query(pts_active, distance_upper_bound=cfg.unseen_reach_m, workers=-1)
     near_unseen = np.isfinite(d2) & unseen_v[np.minimum(j2, len(unseen_v) - 1)]
-    zone = np.zeros(len(pts), np.uint8)                       # 0 measured / elsewhere, 1 outline-only, 2 unseen
+    zone = np.zeros(field.size, np.uint8)                       # 0 measured / elsewhere, 1 outline-only, 2 unseen
     zone[ai] = np.where(near_unseen, 2, np.where(hit & (near_class == 1), 1, 0))
     zone = zone.reshape(dims)
     zone[~active] = 0
-    frozen = np.zeros(len(pts), bool)
+    frozen = np.zeros(field.size, bool)
     if (ocls == 2).any():
-        dm, _ = cKDTree(ov[ocls == 2]).query(pts[ai], distance_upper_bound=cfg.near_m)
+        dm, _ = cKDTree(ov[ocls == 2]).query(pts_active, distance_upper_bound=cfg.near_m, workers=-1)
         frozen[ai] = np.isfinite(dm)
     frozen = ndimage.binary_dilation(frozen.reshape(dims), iterations=1)
     sigma = 0.001 / voxel                                      # zone weights blurred over ~1 mm
@@ -322,6 +374,9 @@ def merge(field, hull_sdf, fused, lo, voxel, views, segment, gen_vertices, gen_f
     w = [x / total for x in w]
     depth = ndimage.distance_transform_edt(field < 0) * voxel
     shallow = depth <= cfg.max_carve_m
+    # The blend below reads gsdf only where an outline-only or unseen weight is non-zero (a zero weight times a finite
+    # placeholder adds exactly nothing): make those voxels exact too.
+    gsdf = grid.ensure(((w[1] > 0) & shallow) | (w[2] > 0)).reshape(dims)
     outline_only = np.where(shallow, np.maximum(field, gsdf), field)
     # Filling surface no view saw is the measured weak spot of the prior: on a partial turn it placed that surface a
     # median 11 mm from truth (F@1 0.446 -> 0.352). The strict field is still built in "intersect" mode, because its
@@ -364,7 +419,7 @@ def prior_vertices(vertices, own_vertices, cfg: PriorConfig, vertex_class) -> np
     beside unseen surface, Sol's review)."""
     from scipy.spatial import cKDTree
 
-    d, _ = cKDTree(own_vertices).query(vertices)
+    d, _ = cKDTree(own_vertices).query(vertices, workers=-1)
     return (d > cfg.moved_m) & (np.asarray(vertex_class) != 2)
 
 

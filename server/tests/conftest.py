@@ -12,5 +12,12 @@ def _shape_prior_needs_slow(monkeypatch):
         monkeypatch.setenv("SCANFORGE_SHAPE_PRIOR", "off")
 
 
+@pytest.fixture(autouse=True)
+def _colmap_matches_in_tests(monkeypatch):
+    """Pose-solve tests drive a COLMAP stand-in: the in-process GPU matcher (recon/lightglue.py) is left out unless a
+    test asks for it, so that the commands do not depend on the machine's GPU or COLMAP cache."""
+    monkeypatch.setenv("SCANFORGE_LIGHTGLUE_ONNX", "<none>")
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "default_off: run with the shipped defaults of experiment switches (test_scan_request.py)")
