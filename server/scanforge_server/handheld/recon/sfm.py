@@ -50,18 +50,20 @@ class SfmConfig:
     # loop closures found by image retrieval (COLMAP's vocabulary tree for these features); about 3,300
     # pairs and one minute for the same 300 views. A solve from those pairs that registers less than
     # ``recover_fraction`` of the views is not trusted to be the best possible: all pairs are matched after all.
-    # "gyro": each view with its ``gyro_nearest`` nearest views by viewing direction, read from the phone's attitude,
-    # and with ``gyro_neighbours`` views on either side in time (``gyro_pairs``). Only where the phone's rotation is
-    # the camera's rotation in the solved frame: the scene solve of an object standing still (stationary.scene_poses
-    # asks for it with ReconConfig.scene_pairs="gyro"; an object turned in the hand turns against the phone). Measured
-    # 2026-12-10 on the two standing duck recordings (RECONSTRUCTION.md, "The phone's gyro as a pose input"): 14 % of
-    # the pairs, matching 66 s instead of 445 s, poses about as far from an all-pairs solve as two of those are from
-    # each other, but the held-out duck's model 1.41 % small (suite bound 1.01 %): not the default. A view without
-    # attitude is matched with all others; every pair is matched after a solve that registers less than ``recover_fraction``.
+    # "gyro": every pair of views whose viewing directions, read from the phone's attitude, lie less than
+    # ``gyro_max_angle_deg`` apart, each view's ``gyro_nearest`` nearest in any case, and ``gyro_neighbours`` views on
+    # either side in time (``gyro_pairs``). Only where the phone's rotation is the camera's rotation in the solved
+    # frame: the scene solve of an object standing still (stationary.scene_poses; an object turned in the hand turns
+    # against the phone). Measured 2026-12-10 on the two standing duck recordings (RECONSTRUCTION.md, "The phone's
+    # gyro as a pose input"): under 45 deg is 28-32 % of the pairs and keeps 98-100 % of those with 100 or more
+    # inliers; poses and model scores as with all pairs. Each view's 30 nearest instead (16 %) drops most pairs at
+    # 30-45 deg, the wide ones, and the held-out duck's model came out up to 1.41 % small. A view without attitude
+    # is matched with all others; every pair is matched after a solve that registers less than ``recover_fraction``.
     pairs: str = "exhaustive"
     overlap: int = 10
     recover_fraction: float = 0.9
-    gyro_nearest: int = 30
+    gyro_max_angle_deg: float = 45.0
+    gyro_nearest: int = 10
     gyro_neighbours: int = 10
     # Longest image side the feature network sees. None leaves COLMAP's own default, which reduces every image to
     # 1600 px for ALIKED (measured 2026-11-18 with COLMAP 4.2.1: a 1920 px frame gives the same 789 features with
@@ -86,6 +88,7 @@ def config_identity(config: SfmConfig) -> dict:
         settings.pop("max_image_side", None)
     settings.pop("match_engine", None)            # the commands say which matcher ran (and with which network)
     if settings.get("pairs") != "gyro":           # added 2026-12-10; they mean nothing for other pairs
+        settings.pop("gyro_max_angle_deg", None)
         settings.pop("gyro_nearest", None)
         settings.pop("gyro_neighbours", None)
     return settings
@@ -344,10 +347,11 @@ def run_batched(args: list[str], log: Path, cancel=None) -> dict:
 PAIRS_FILE = "pairs.txt"                   # the pair list of "gyro" pairs, in the work folder beside the database
 
 
-def gyro_pairs(obs, frame_ids, nearest: int, neighbours: int) -> list[tuple[int, int]] | None:
-    """Frame pairs worth matching for a scene solve, from the phone's attitude alone: each view with its
-    ``nearest`` views by the angle between the viewing directions (views that look at the same side of the
-    object, also across a loop) and ``neighbours`` views on either side in time. A view without attitude
+def gyro_pairs(obs, frame_ids, max_angle_deg: float, nearest: int, neighbours: int) -> list[tuple[int, int]] | None:
+    """Frame pairs worth matching for a scene solve, from the phone's attitude alone: every pair whose viewing
+    directions lie less than ``max_angle_deg`` apart (views that look at the same side of the object, also across
+    a loop; the wide ones among them pin the geometry), each view's ``nearest`` nearest whatever their angle (a
+    view far from all others still gets pairs), and ``neighbours`` views on either side in time. A view without attitude
     (a dropped sample) is matched with every other view: the gyro cannot vouch for it. None when fewer than
     two views carry one: then all pairs are matched. The heading of the attitude drifts slowly (about 0.5 deg
     a minute, measured), far below the spacing that decides which views are near."""
@@ -360,7 +364,10 @@ def gyro_pairs(obs, frame_ids, nearest: int, neighbours: int) -> list[tuple[int,
     cosine = axes @ axes.T
     np.fill_diagonal(cosine, -np.inf)
     pairs = set()
+    close = np.cos(np.radians(max_angle_deg))
     for row, r in enumerate(known):
+        for c in np.nonzero(cosine[row] > close)[0]:
+            pairs.add((min(r, known[c]), max(r, known[c])))
         for c in np.argsort(-cosine[row], kind="stable")[:min(nearest, len(known) - 1)]:   # never the view itself
             pairs.add((min(r, known[c]), max(r, known[c])))
     for r in set(range(len(ids))) - set(known):
@@ -637,7 +644,7 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
     pair_list, requested = None, config.pairs
     (work / PAIRS_FILE).unlink(missing_ok=True)
     if config.pairs == "gyro":
-        pair_list = gyro_pairs(obs, kept, config.gyro_nearest, config.gyro_neighbours)
+        pair_list = gyro_pairs(obs, kept, config.gyro_max_angle_deg, config.gyro_nearest, config.gyro_neighbours)
         if pair_list is None:
             config = replace(config, pairs="exhaustive")          # no attitude to choose by: every pair, as before
         else:

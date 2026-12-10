@@ -55,12 +55,11 @@ class ReconConfig:
     gyro_max_step_deg: float = 1.0      # scene poses against the gyro, consecutive frames (median), above which they are not used
     gyro_max_tilt_deg: float = 8.0      # ... and in tilt over the whole recording (median)
     gyro_min_coverage: float = 0.8      # share of the working frames, and of the scene's poses, that must carry an attitude
-    # Pairs the scene solve matches (sfm.SfmConfig.pairs). "gyro": only views the phone's attitude puts near each other,
-    # 14 % of the pairs, matching 66 s instead of 445 s. Default for a few hours on 2026-12-10, then rejected by the
-    # regression suite: on the held-out standing duck (stationary_baseline) the model came out 1.41 % small (bound
-    # 1.01 %), against 0.51 % for the same code on an all-pairs solve; cap8 was unchanged (RECONSTRUCTION.md). Opt-in.
-    # The object's own solve always keeps ``sfm.pairs``: there the phone's rotation is not the camera's against the object.
-    scene_pairs: str = "exhaustive"
+    # Pairs the scene solve matches (sfm.SfmConfig.pairs). "gyro": the pairs whose viewing directions, from the
+    # phone's attitude, lie under 45 deg apart, 28-32 % of all; on the two standing duck recordings the same poses
+    # and model scores as all pairs (measured 2026-12-10, RECONSTRUCTION.md). The object's own solve keeps
+    # ``sfm.pairs``: there the phone's rotation is not the camera's against the object.
+    scene_pairs: str = "gyro"
     # A scene solve that agrees with the gyro shows where the camera was, not that the object stood still. Its own
     # tracks show that: points on a standing object are followed over as many views as the room's (measured 3.5 and
     # 3.6 times as many), points on an object turned in the hand over far fewer (0.19 times). Below this ratio of the

@@ -376,19 +376,28 @@ def test_gyro_pairs_are_the_views_that_look_the_same_way_and_the_views_beside_th
     walk, and with its neighbours in time; a view without attitude means every pair."""
     capture = Capture(walk())                                    # 3 rings of 12 views, 30 deg apart round, ~20 deg up
     ids = sorted(capture.cameras)
-    pairs = F.gyro_pairs(capture, ids, nearest=2, neighbours=1)
+    pairs = F.gyro_pairs(capture, ids, max_angle_deg=1.0, nearest=2, neighbours=1)
     assert pairs == sorted(set(pairs)) and all(a < b for a, b in pairs)
     assert all((i, i + 1) in pairs for i in ids[:-1])                    # neighbours in time, across the rings too
     assert {(0, 12), (0, 23)} <= set(pairs)                               # the ring above, 11 and 19 deg round: 12 and 23 views later
     assert len(pairs) < len(ids) * (len(ids) - 1) // 2 // 5
-    everything = F.gyro_pairs(capture, ids, nearest=len(ids), neighbours=0)
+    everything = F.gyro_pairs(capture, ids, max_angle_deg=1.0, nearest=len(ids), neighbours=0)
     assert len(everything) == len(ids) * (len(ids) - 1) // 2
-    assert F.gyro_pairs(capture, ids[:12], nearest=30, neighbours=10) == [(a, b) for a in range(12) for b in range(a + 1, 12)]
+    assert F.gyro_pairs(capture, ids[:12], max_angle_deg=1.0, nearest=30, neighbours=10) == [(a, b) for a in range(12) for b in range(a + 1, 12)]
+    # By angle: exactly the pairs whose viewing directions lie under the limit (here the ring above, 11 deg round,
+    # but not the next view of the same ring, 30 deg round) ...
+    z = {i: R[:, 2] for i, R in A.camera_rotations(capture, ids).items()}
+    angle = {(a, b): np.degrees(np.arccos(np.clip(z[a] @ z[b], -1, 1))) for a in ids for b in ids if a < b}
+    wide = F.gyro_pairs(capture, ids, max_angle_deg=25.0, nearest=0, neighbours=0)
+    assert set(wide) == {p for p, deg in angle.items() if deg < 25.0}
+    assert (0, 12) in wide and (0, 1) not in wide
+    # ... and every pair under 180 deg is every pair.
+    assert len(F.gyro_pairs(capture, ids, max_angle_deg=180.0, nearest=0, neighbours=0)) == len(everything)
     # A dropped attitude sample: that view is matched with every other, the rest as before.
-    dropped = F.gyro_pairs(Capture(walk(), with_attitude=set(ids) - {5}), ids, nearest=2, neighbours=1)
+    dropped = F.gyro_pairs(Capture(walk(), with_attitude=set(ids) - {5}), ids, max_angle_deg=1.0, nearest=2, neighbours=1)
     assert {(a, b) for a, b in dropped if 5 not in (a, b)} >= {(a, b) for a, b in pairs if 5 not in (a, b)}
     assert sorted(b if a == 5 else a for a, b in dropped if 5 in (a, b)) == [i for i in ids if i != 5]
-    assert F.gyro_pairs(Capture(walk(), with_attitude={7}), ids, nearest=2, neighbours=1) is None
+    assert F.gyro_pairs(Capture(walk(), with_attitude={7}), ids, max_angle_deg=1.0, nearest=2, neighbours=1) is None
 
 
 def test_gyro_pairs_are_matched_from_a_list_and_all_pairs_when_they_do_not_connect(tmp_path, monkeypatch):
@@ -401,6 +410,7 @@ def test_gyro_pairs_are_matched_from_a_list_and_all_pairs_when_they_do_not_conne
 
     assert sfm.config_identity(sfm.SfmConfig()) == sfm.config_identity(sfm.SfmConfig(gyro_nearest=5))
     assert "gyro_nearest" not in sfm.config_identity(sfm.SfmConfig())
+    assert "gyro_max_angle_deg" not in sfm.config_identity(sfm.SfmConfig())
     assert sfm.config_identity(sfm.SfmConfig(pairs="gyro")) != sfm.config_identity(sfm.SfmConfig(pairs="gyro", gyro_nearest=5))
     [command] = sfm._matcher(str(tmp_path / "db"), sfm.SfmConfig(pairs="gyro"))
     assert command[:3] == ["matches_importer", "--database_path", str(tmp_path / "db")]
@@ -439,7 +449,7 @@ def test_gyro_pairs_are_matched_from_a_list_and_all_pairs_when_they_do_not_conne
     listed = (tmp_path / "a" / sfm.PAIRS_FILE).read_text(encoding="utf-8").splitlines()
     assert listed[0] == "f_000000.jpg f_000001.jpg"
     assert [tuple(int(n[2:8]) for n in line.split()) for line in listed] == sfm.gyro_pairs(
-        capture, ids, gyro.gyro_nearest, gyro.gyro_neighbours)
+        capture, ids, gyro.gyro_max_angle_deg, gyro.gyro_nearest, gyro.gyro_neighbours)
     steps.clear()
     obs.manifest = Capture(walk(), with_attitude={3}).manifest
     with pytest.raises(errors.NotReconstructable):
@@ -670,7 +680,7 @@ def test_stationary_capture_is_posed_from_the_scene(tmp_path, monkeypatch):
     solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
     # One solve, of background and object together, for the frames the object path would use, in its own folder.
     assert capture.calls == [((0, 1), "scene", ["cancel", "config", "frame_ids", "progress", "reuse"])]
-    assert capture.pairs == ["exhaustive"]                               # all pairs unless gyro pairs are asked for
+    assert capture.pairs == ["gyro"]                                     # the phone's attitude chooses the pairs
     assert record["used"] == "scene" and record["phone_turn"]["turn_deg"] > 100
     assert record["scene"]["gyro"]["step_deg"]["median"] < 0.01 and "rejected" not in record["scene"]
     assert record["scene"]["motion"]["baseline_ratio"] > 1.0             # the camera travelled further than it stood away
@@ -709,9 +719,9 @@ def test_scene_that_cannot_pose_the_object_falls_back_to_its_own_pixels(tmp_path
         return result
 
     patch_solver(monkeypatch, capture, solver)
-    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(scene_pairs="gyro"), reuse=True)
+    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
     assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "sfm")]
-    assert capture.pairs == ["gyro", "exhaustive"]                       # asked for in the scene; the object's own: all pairs
+    assert capture.pairs == ["gyro", "exhaustive"]                       # the object turns against the phone: all pairs
     assert record["used"] == "object" and len(solved.points) == 600
     expected = {"gyro": "disagree with the phone's gyro", "no solve": "could not be solved",
                 "no object points": "too few surface points on the object"}[fault]
