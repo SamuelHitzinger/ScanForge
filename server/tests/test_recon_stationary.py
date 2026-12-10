@@ -384,7 +384,11 @@ def test_gyro_pairs_are_the_views_that_look_the_same_way_and_the_views_beside_th
     everything = F.gyro_pairs(capture, ids, nearest=len(ids), neighbours=0)
     assert len(everything) == len(ids) * (len(ids) - 1) // 2
     assert F.gyro_pairs(capture, ids[:12], nearest=30, neighbours=10) == [(a, b) for a in range(12) for b in range(a + 1, 12)]
-    assert F.gyro_pairs(Capture(walk(), with_attitude=set(ids) - {5}), ids, nearest=2, neighbours=1) is None
+    # A dropped attitude sample: that view is matched with every other, the rest as before.
+    dropped = F.gyro_pairs(Capture(walk(), with_attitude=set(ids) - {5}), ids, nearest=2, neighbours=1)
+    assert {(a, b) for a, b in dropped if 5 not in (a, b)} >= {(a, b) for a, b in pairs if 5 not in (a, b)}
+    assert sorted(b if a == 5 else a for a, b in dropped if 5 in (a, b)) == [i for i in ids if i != 5]
+    assert F.gyro_pairs(Capture(walk(), with_attitude={7}), ids, nearest=2, neighbours=1) is None
 
 
 def test_gyro_pairs_are_matched_from_a_list_and_all_pairs_when_they_do_not_connect(tmp_path, monkeypatch):
@@ -437,11 +441,48 @@ def test_gyro_pairs_are_matched_from_a_list_and_all_pairs_when_they_do_not_conne
     assert [tuple(int(n[2:8]) for n in line.split()) for line in listed] == sfm.gyro_pairs(
         capture, ids, gyro.gyro_nearest, gyro.gyro_neighbours)
     steps.clear()
-    obs.manifest = Capture(walk(), with_attitude=set(ids) - {3}).manifest
+    obs.manifest = Capture(walk(), with_attitude={3}).manifest
     with pytest.raises(errors.NotReconstructable):
         sfm.run_sfm(obs, (0, 1), tmp_path / "a", config=gyro, frame_ids=ids, reuse=False)
     assert steps == ["feature_extractor", "exhaustive_matcher", "mapper"]
     assert not (tmp_path / "a" / sfm.PAIRS_FILE).exists()               # no stale list beside a solve of all pairs
+
+    # A mapper that builds a model: what was matched is recorded, an unchanged problem is reused, and a
+    # changed attitude (another pair list) is solved again. Too small a first model: all pairs, mapped again.
+    registered = {"count": len(ids)}
+
+    def run_ok(command, log, **kwargs):
+        steps.append(command[1])
+        if command[1] == "mapper":
+            (Path(command[command.index("--output_path") + 1]) / "0").mkdir(parents=True)
+
+    def read(text_dir, K_, size):
+        n = registered["count"]
+        return sfm.SfmResult(tuple(size), K, {i: np.eye(4) for i in ids[:n]}, np.zeros((5, 3)), np.ones(5),
+                             {i: (np.zeros((5, 2)), np.arange(5)) for i in ids[:n]})
+
+    monkeypatch.setattr(sfm, "run", run_ok)
+    monkeypatch.setattr(sfm, "_read", read)
+    obs.manifest = capture.manifest
+    steps.clear()
+    solved = sfm.run_sfm(obs, (0, 1), tmp_path / "c", config=gyro, frame_ids=ids, reuse=True)
+    assert steps == ["feature_extractor", "matches_importer", "mapper", "model_converter"]
+    assert solved.stats["pairs"] == "gyro" and solved.stats["pairs_requested"] == "gyro"
+    assert solved.stats["pairs_listed"] == len(listed)
+    steps.clear()
+    sfm.run_sfm(obs, (0, 1), tmp_path / "c", config=gyro, frame_ids=ids, reuse=True)
+    assert steps == []                                                   # reused
+    obs.manifest = Capture(walk(), with_attitude=set(ids) - {4}).manifest
+    sfm.run_sfm(obs, (0, 1), tmp_path / "c", config=gyro, frame_ids=ids, reuse=True)
+    assert steps[:2] == ["feature_extractor", "matches_importer"]       # another list, another problem
+    obs.manifest = capture.manifest
+    registered["count"] = len(ids) // 2
+    steps.clear()
+    solved = sfm.run_sfm(obs, (0, 1), tmp_path / "d", config=gyro, frame_ids=ids, reuse=False)
+    assert steps == ["feature_extractor", "matches_importer", "mapper", "model_converter",
+                     "exhaustive_matcher", "mapper", "model_converter"]
+    assert solved.stats["pairs"] == {"first": "gyro", "then": "exhaustive", "models_from_gyro_pairs": [
+        {"model": "0", "frames": len(ids) // 2, "points": 5}]}
 
 
 # --------------------------------------------------------------------------- the gyro

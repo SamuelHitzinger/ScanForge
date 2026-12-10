@@ -55,8 +55,8 @@ class SfmConfig:
     # the camera's rotation in the solved frame: the scene solve of an object standing still (stationary.scene_poses
     # asks for it; an object turned in the hand turns against the phone). Measured 2026-12-10 on the two standing
     # duck recordings (RECONSTRUCTION.md, "The phone's gyro as a pose input"): 14 % of the pairs, matching 66 s
-    # instead of 445 s, poses within COLMAP's own run-to-run spread, the same model scores. Every pair is matched
-    # instead when a view has no attitude, and after a solve that registers less than ``recover_fraction``.
+    # instead of 445 s, poses within COLMAP's own run-to-run spread, the same model scores. A view without attitude
+    # is matched with all others; every pair is matched after a solve that registers less than ``recover_fraction``.
     pairs: str = "exhaustive"
     overlap: int = 10
     recover_fraction: float = 0.9
@@ -346,22 +346,26 @@ PAIRS_FILE = "pairs.txt"                   # the pair list of "gyro" pairs, in t
 def gyro_pairs(obs, frame_ids, nearest: int, neighbours: int) -> list[tuple[int, int]] | None:
     """Frame pairs worth matching for a scene solve, from the phone's attitude alone: each view with its
     ``nearest`` views by the angle between the viewing directions (views that look at the same side of the
-    object, also across a loop) and ``neighbours`` views on either side in time. None when a view has no
-    attitude: the gyro cannot vouch for it, and all pairs are matched. The heading of the attitude drifts
-    slowly (about 0.5 deg a minute, measured), far below the spacing that decides which views are near."""
+    object, also across a loop) and ``neighbours`` views on either side in time. A view without attitude
+    (a dropped sample) is matched with every other view: the gyro cannot vouch for it. None when fewer than
+    two views carry one: then all pairs are matched. The heading of the attitude drifts slowly (about 0.5 deg
+    a minute, measured), far below the spacing that decides which views are near."""
     ids = sorted(int(i) for i in frame_ids)
     rotations = A.camera_rotations(obs, ids)
-    if len(ids) < 2 or any(i not in rotations for i in ids):
+    known = [r for r, i in enumerate(ids) if i in rotations]
+    if len(known) < 2:
         return None
-    axes = np.stack([np.asarray(rotations[i], float)[:3, 2] for i in ids])     # camera z in the reference frame
+    axes = np.stack([np.asarray(rotations[ids[r]], float)[:3, 2] for r in known])   # camera z, reference frame
     cosine = axes @ axes.T
     np.fill_diagonal(cosine, -np.inf)
     pairs = set()
+    for row, r in enumerate(known):
+        for c in np.argsort(-cosine[row], kind="stable")[:min(nearest, len(known) - 1)]:   # never the view itself
+            pairs.add((min(r, known[c]), max(r, known[c])))
+    for r in set(range(len(ids))) - set(known):
+        pairs.update((min(r, c), max(r, c)) for c in range(len(ids)) if c != r)
     for r in range(len(ids)):
-        for c in np.argsort(-cosine[r], kind="stable")[:min(nearest, len(ids) - 1)]:      # never the view itself
-            pairs.add((min(r, int(c)), max(r, int(c))))
-        for c in range(r + 1, min(r + neighbours + 1, len(ids))):
-            pairs.add((r, c))
+        pairs.update((r, c) for c in range(r + 1, min(r + neighbours + 1, len(ids))))
     return sorted((ids[a], ids[b]) for a, b in pairs)
 
 
@@ -629,12 +633,12 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
     ids = list(frame_ids) if frame_ids is not None else select_frames(obs, segment, config)
     kept, size = prepare(obs, ids, segment, work, config)
     K = obs.K_for(size)
-    pair_list = None
+    pair_list, requested = None, config.pairs
     (work / PAIRS_FILE).unlink(missing_ok=True)
     if config.pairs == "gyro":
         pair_list = gyro_pairs(obs, kept, config.gyro_nearest, config.gyro_neighbours)
         if pair_list is None:
-            config = replace(config, pairs="exhaustive")          # a view without attitude: every pair, as before
+            config = replace(config, pairs="exhaustive")          # no attitude to choose by: every pair, as before
         else:
             names = {int(p.stem.split("_")[1]): p.name for p in (work / "images").iterdir()}      # as prepare wrote them
             (work / PAIRS_FILE).write_text("".join(f"{names[a]} {names[b]}\n" for a, b in pair_list), encoding="utf-8")
@@ -717,7 +721,7 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
         "config": asdict(config), "segment": segment, "frames_selected": len(ids), "frames_used": len(kept),
         "frames_registered": len(best.poses), "unregistered": sorted(set(kept) - set(best.poses)),
         "points": int(len(best.points)), "models": models, "pairs": matched,
-        "pairs_listed": None if pair_list is None else len(pair_list),
+        "pairs_requested": requested, "pairs_listed": None if pair_list is None else len(pair_list),
         "matching": "batched" if any(args[0] == BATCHED for _, _, args in commands)
         or (isinstance(matched, dict) and any(args[0] == BATCHED for args in recover)) else "colmap",
         "mean_reprojection_px": float(best.point_error_px.mean()) if len(best.points) else None,

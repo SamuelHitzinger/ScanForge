@@ -1835,10 +1835,11 @@ the pose source in the order of cost:
    phone's attitude, is nearest, and with 10 views on either side in time; COLMAP's
    `matches_importer` reads the list (`pairs.txt` in the work folder). That is about 14 % of the
    pairs; matching took 66 s instead of 445 s on the standing duck at the same poses and scores
-   ("Measured and not adopted", the gyro). When a view carries no attitude every pair is matched,
-   and when the model registers fewer than 90 % of the views (`recover_fraction`) the remaining
-   pairs are matched and the views mapped again, as the sequential option did. The run's
-   `stats["pairs"]` says which happened. The object's own solve matches every pair: there the
+   ("Measured and not adopted", the gyro). A view without attitude is matched with every other
+   view (all pairs when fewer than two views carry one), and when the model registers fewer than
+   90 % of the views (`recover_fraction`) the remaining pairs are matched and the views mapped
+   again, as the sequential option did. The run's `stats["pairs"]`, `pairs_requested` and
+   `pairs_listed` say which happened. The object's own solve matches every pair: there the
    phone's rotation is not the camera's against the object.
 3. The scene's poses with the sparse points that lie on the object are handed on in the shape
    of an object-only solve; scale, outline consensus, hull, stereo with its guard, the sensor
