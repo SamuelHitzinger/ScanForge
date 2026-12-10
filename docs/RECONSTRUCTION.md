@@ -319,6 +319,24 @@ outline consensus, is solved again from the object's own pixels before the refus
 
 ### Measured and not adopted
 
+- **Depth Anything 3 as the pose source (2026-12-10).** DA3-GIANT-1.1 and DA3-LARGE-1.1, 504 px,
+  on the frames of existing solves (`server/benchmarks/da3_pretest/`, results in
+  `data/experiments/da3-pretest-20261210`), scored with the suite's own pose gauge:
+  - *In hand, masked frames* (object kept, the rest black or grey, full frame): median rotation
+    error against truth 57–100 deg, 6–42 deg between consecutive views (fixture_b, turn_a and
+    fixture_a; 32 or 96 views; camera decoder or ray head). COLMAP on the same frames: 0.4–0.6 deg
+    and ADD 0.4 / 2.3 mm. Unusable, like VGGT-1B before it.
+  - *fixture_a*, where COLMAP registers everything at wrong poses (37 deg): DA3 is wrong too
+    (69 deg). No robustness gain.
+  - *Standing object, whole frames* (two real stationary ducks): DA3 agrees with COLMAP's scene
+    solve to a median of 1.8–3.3 deg (p90 4–20 deg), too coarse to replace it.
+  - *Choosing pairs to match* (150 views of cap8, 15 nearest per view): DA3 poses keep 31 % of the
+    verified pairs (56 % of those with 100 or more inliers). The phone's gyro alone keeps 32 % / 57 %
+    and COLMAP's own poses 32 % / 57 %: DA3 adds nothing the gyro does not already give.
+  - Cost: 32 views 5 s and 11.4 GB; 64 views 14 s and 14.7 GB; 96 views at 1920 px do not fit in
+    16 GB. The weights stay in `ScanForgeServer/tools/da3` (own venv).
+  Not adopted. If matching time on standing objects is ever worth cutting, the gyro is the pair
+    selector to test, not DA3.
 - **Fewer matching pairs.** COLMAP's sequential matching (10 following views, views 2, 4, 8 ...
   apart, loop closures by vocabulary tree) needs 3,300 pairs instead of 45,000 and one minute
   instead of 7 to 33. On the printed fixture it registers 300 of 300 views within 0.3 deg
