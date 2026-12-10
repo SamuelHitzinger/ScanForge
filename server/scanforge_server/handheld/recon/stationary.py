@@ -44,6 +44,7 @@ unchanged. The frame of the model is then the room's.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -391,7 +392,8 @@ def scene_poses(obs: Observations, segment: int, frame_ids, rotations: dict, wor
     that stands still. None, with the reason in ``record["rejected"]``, when the scene gives no
     solve, when the solve disagrees with the gyro, or when it holds no points on the object."""
     try:
-        solved = F.run_sfm(obs, (0, segment), work, config=config.sfm, frame_ids=frame_ids, cancel=cancel,
+        solved = F.run_sfm(obs, (0, segment), work, config=replace(config.sfm, pairs=config.scene_pairs),
+                           frame_ids=frame_ids, cancel=cancel,
                            reuse=reuse, progress=progress)
     except NotReconstructable as exc:
         return None, {"rejected": f"the scene could not be solved ({exc})"}

@@ -18,7 +18,7 @@ import hashlib
 import json
 import os
 import shutil
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -27,6 +27,7 @@ import numpy as np
 from ...config import settings
 from ...pipeline.colmap_model import read_model
 from ...tools import ToolError, run
+from . import attitude as A
 from .dataset import Observations, segment_value
 from .errors import NotReconstructable
 
@@ -49,9 +50,18 @@ class SfmConfig:
     # loop closures found by image retrieval (COLMAP's vocabulary tree for these features); about 3,300
     # pairs and one minute for the same 300 views. A solve from those pairs that registers less than
     # ``recover_fraction`` of the views is not trusted to be the best possible: all pairs are matched after all.
+    # "gyro": each view with its ``gyro_nearest`` nearest views by viewing direction, read from the phone's attitude,
+    # and with ``gyro_neighbours`` views on either side in time (``gyro_pairs``). Only where the phone's rotation is
+    # the camera's rotation in the solved frame: the scene solve of an object standing still (stationary.scene_poses
+    # asks for it; an object turned in the hand turns against the phone). Measured 2026-12-10 on the two standing
+    # duck recordings (RECONSTRUCTION.md, "The phone's gyro as a pose input"): 14 % of the pairs, matching 66 s
+    # instead of 445 s, poses within COLMAP's own run-to-run spread, the same model scores. Every pair is matched
+    # instead when a view has no attitude, and after a solve that registers less than ``recover_fraction``.
     pairs: str = "exhaustive"
     overlap: int = 10
     recover_fraction: float = 0.9
+    gyro_nearest: int = 30
+    gyro_neighbours: int = 10
     # Longest image side the feature network sees. None leaves COLMAP's own default, which reduces every image to
     # 1600 px for ALIKED (measured 2026-11-18 with COLMAP 4.2.1: a 1920 px frame gives the same 789 features with
     # the default and with 1600, 997 at 1920; a 4032 px frame 802 with the default, 2262 at 4032). Every solve
@@ -74,6 +84,9 @@ def config_identity(config: SfmConfig) -> dict:
     if settings.get("max_image_side") is None:
         settings.pop("max_image_side", None)
     settings.pop("match_engine", None)            # the commands say which matcher ran (and with which network)
+    if settings.get("pairs") != "gyro":           # added 2026-12-10; they mean nothing for other pairs
+        settings.pop("gyro_nearest", None)
+        settings.pop("gyro_neighbours", None)
     return settings
 
 
@@ -327,11 +340,41 @@ def run_batched(args: list[str], log: Path, cancel=None) -> dict:
     return record
 
 
+PAIRS_FILE = "pairs.txt"                   # the pair list of "gyro" pairs, in the work folder beside the database
+
+
+def gyro_pairs(obs, frame_ids, nearest: int, neighbours: int) -> list[tuple[int, int]] | None:
+    """Frame pairs worth matching for a scene solve, from the phone's attitude alone: each view with its
+    ``nearest`` views by the angle between the viewing directions (views that look at the same side of the
+    object, also across a loop) and ``neighbours`` views on either side in time. None when a view has no
+    attitude: the gyro cannot vouch for it, and all pairs are matched. The heading of the attitude drifts
+    slowly (about 0.5 deg a minute, measured), far below the spacing that decides which views are near."""
+    ids = sorted(int(i) for i in frame_ids)
+    rotations = A.camera_rotations(obs, ids)
+    if len(ids) < 2 or any(i not in rotations for i in ids):
+        return None
+    axes = np.stack([np.asarray(rotations[i], float)[:3, 2] for i in ids])     # camera z in the reference frame
+    cosine = axes @ axes.T
+    np.fill_diagonal(cosine, -np.inf)
+    pairs = set()
+    for r in range(len(ids)):
+        for c in np.argsort(-cosine[r], kind="stable")[:min(nearest, len(ids) - 1)]:      # never the view itself
+            pairs.add((min(r, int(c)), max(r, int(c))))
+        for c in range(r + 1, min(r + neighbours + 1, len(ids))):
+            pairs.add((r, c))
+    return sorted((ids[a], ids[b]) for a, b in pairs)
+
+
 def _matcher(database: str, config: SfmConfig, *, exhaustive: bool = False) -> list[list[str]]:
     """The matching commands. Sequential pairs without loop closures split a full turn into several
-    models (measured), so without the vocabulary tree all pairs are matched."""
+    models (measured), so without the vocabulary tree all pairs are matched. "gyro" pairs are matched
+    from the list ``run_sfm`` writes beside the database."""
     common = ["--database_path", database, "--FeatureMatching.type", config.matcher,
               "--default_random_seed", str(config.seed)]
+    if config.pairs == "gyro" and not exhaustive:
+        return [["matches_importer", "--database_path", database,
+                 "--match_list_path", str(Path(database).parent / PAIRS_FILE), "--match_type", "pairs",
+                 *common[2:]]]
     tree = vocabulary_tree() if config.pairs == "sequential" and not exhaustive else None
     if tree is None:
         return _exhaustive(database, config)
@@ -387,6 +430,8 @@ def _fingerprint(work: Path, kept, size, K, segment, config: SfmConfig, revision
         for path in sorted((work / folder).iterdir()):
             digest.update(path.name.encode())
             digest.update(path.read_bytes())
+    if config.pairs == "gyro":
+        digest.update((work / PAIRS_FILE).read_bytes())
     return digest.hexdigest()
 
 
@@ -584,10 +629,19 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
     ids = list(frame_ids) if frame_ids is not None else select_frames(obs, segment, config)
     kept, size = prepare(obs, ids, segment, work, config)
     K = obs.K_for(size)
+    pair_list = None
+    (work / PAIRS_FILE).unlink(missing_ok=True)
+    if config.pairs == "gyro":
+        pair_list = gyro_pairs(obs, kept, config.gyro_nearest, config.gyro_neighbours)
+        if pair_list is None:
+            config = replace(config, pairs="exhaustive")          # a view without attitude: every pair, as before
+        else:
+            names = {int(p.stem.split("_")[1]): p.name for p in (work / "images").iterdir()}      # as prepare wrote them
+            (work / PAIRS_FILE).write_text("".join(f"{names[a]} {names[b]}\n" for a, b in pair_list), encoding="utf-8")
     commands = _commands(work, K, config)
     stamp = work / "inputs.sha256"
-    sequential = commands[1][2][0] == "sequential_matcher"
-    recover = _matcher(str(work / "database.db"), config, exhaustive=True) if sequential else []
+    reduced = {"sequential_matcher": "sequential", "matches_importer": "gyro"}.get(commands[1][2][0])
+    recover = _matcher(str(work / "database.db"), config, exhaustive=True) if reduced else []
     # A sequential solve may fall back on all pairs: when that fallback is the batched matcher (its network and
     # weights), it belongs to the identity; COLMAP's own fallback was always implied, so older stamps stay valid.
     fingerprint = _fingerprint(work, kept, size, K, segment, config, obs.revision,
@@ -635,8 +689,8 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
             progress(fraction, text)
         colmap_run(args)
     best, models = models_solved()
-    matched = "sequential" if sequential else "exhaustive"
-    if matched == "sequential" and (best is None or len(best.poses) < config.recover_fraction * len(kept)):
+    matched = reduced or "exhaustive"
+    if reduced and (best is None or len(best.poses) < config.recover_fraction * len(kept)):
         # Fewer pairs were not enough here (or the capture is a hard one): the pairs already matched stay
         # in the database, the rest are added, and the views are mapped again from all of them.
         first = models
@@ -650,7 +704,7 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
             progress(0.9, "Solving camera poses again")
         colmap_run(commands[-1][2])
         best, models = models_solved()
-        matched = {"first": "sequential", "then": "exhaustive", "models_from_sequential_pairs": first}
+        matched = {"first": reduced, "then": "exhaustive", f"models_from_{reduced}_pairs": first}
     if best is None or len(best.poses) < max(3, config.min_model_fraction * len(kept)):
         summary = database_summary(work / "database.db", config.min_num_matches)
         (work / "diagnosis.json").write_text(json.dumps(
@@ -663,6 +717,7 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
         "config": asdict(config), "segment": segment, "frames_selected": len(ids), "frames_used": len(kept),
         "frames_registered": len(best.poses), "unregistered": sorted(set(kept) - set(best.poses)),
         "points": int(len(best.points)), "models": models, "pairs": matched,
+        "pairs_listed": None if pair_list is None else len(pair_list),
         "matching": "batched" if any(args[0] == BATCHED for _, _, args in commands)
         or (isinstance(matched, dict) and any(args[0] == BATCHED for args in recover)) else "colmap",
         "mean_reprojection_px": float(best.point_error_px.mean()) if len(best.points) else None,

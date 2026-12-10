@@ -165,6 +165,7 @@ class Capture:
             rows.append({"id": i, "capture_metadata": {"attitude": q, "gravity": g} if has else {}})
         self.manifest = {"frames": rows, "camera": {"camera_position": position}}
         self.calls = []                                               # what the stand-in pose solver was asked
+        self.pairs = []                                               # ... and which pairs it was to match
 
     def usable(self, segment=1):
         return [SimpleNamespace(id=i, rgb_working="working.jpg") for i in self.cameras]
@@ -226,6 +227,7 @@ class Capture:
 
     def run_sfm(self, obs, segment, work, **kwargs):
         self.calls.append((segment, Path(work).name, sorted(kwargs)))
+        self.pairs.append(getattr(kwargs.get("config"), "pairs", None))
         return self.scene_solve() if segment == (0, 1) else self.object_solve()
 
 
@@ -367,6 +369,79 @@ def test_a_mapper_that_builds_no_model_is_a_refusal_not_a_crash(tmp_path, monkey
     failing["step"] = "exhaustive_matcher"
     with pytest.raises(ToolError, match="out of memory"):
         sfm.run_sfm(obs, 1, tmp_path / "b", frame_ids=range(12), reuse=False)
+
+
+def test_gyro_pairs_are_the_views_that_look_the_same_way_and_the_views_beside_them_in_time():
+    """Each view is paired with the views whose viewing direction is nearest, also across a loop of the
+    walk, and with its neighbours in time; a view without attitude means every pair."""
+    capture = Capture(walk())                                    # 3 rings of 12 views, 30 deg apart round, ~20 deg up
+    ids = sorted(capture.cameras)
+    pairs = F.gyro_pairs(capture, ids, nearest=2, neighbours=1)
+    assert pairs == sorted(set(pairs)) and all(a < b for a, b in pairs)
+    assert all((i, i + 1) in pairs for i in ids[:-1])                    # neighbours in time, across the rings too
+    assert {(0, 12), (0, 23)} <= set(pairs)                               # the ring above, 11 and 19 deg round: 12 and 23 views later
+    assert len(pairs) < len(ids) * (len(ids) - 1) // 2 // 5
+    everything = F.gyro_pairs(capture, ids, nearest=len(ids), neighbours=0)
+    assert len(everything) == len(ids) * (len(ids) - 1) // 2
+    assert F.gyro_pairs(capture, ids[:12], nearest=30, neighbours=10) == [(a, b) for a in range(12) for b in range(a + 1, 12)]
+    assert F.gyro_pairs(Capture(walk(), with_attitude=set(ids) - {5}), ids, nearest=2, neighbours=1) is None
+
+
+def test_gyro_pairs_are_matched_from_a_list_and_all_pairs_when_they_do_not_connect(tmp_path, monkeypatch):
+    """COLMAP matches the listed pairs (its matches_importer); a model that registers too few views is
+    followed by all pairs and the mapper once more, and without attitude all pairs are matched at once.
+    The other pair choices are named as before, so their cached solves stay valid."""
+    sfm = module("sfm")
+    errors = module("errors")
+    from scanforge_server.tools import ToolError
+
+    assert sfm.config_identity(sfm.SfmConfig()) == sfm.config_identity(sfm.SfmConfig(gyro_nearest=5))
+    assert "gyro_nearest" not in sfm.config_identity(sfm.SfmConfig())
+    assert sfm.config_identity(sfm.SfmConfig(pairs="gyro")) != sfm.config_identity(sfm.SfmConfig(pairs="gyro", gyro_nearest=5))
+    [command] = sfm._matcher(str(tmp_path / "db"), sfm.SfmConfig(pairs="gyro"))
+    assert command[:3] == ["matches_importer", "--database_path", str(tmp_path / "db")]
+    assert command[command.index("--match_list_path") + 1] == str(tmp_path / sfm.PAIRS_FILE)
+    assert command[command.index("--match_type") + 1] == "pairs"
+    assert sfm._matcher("db", sfm.SfmConfig(pairs="gyro"), exhaustive=True)[0][0] == "exhaustive_matcher"
+
+    capture = Capture(walk())
+    obs = SimpleNamespace(K_for=lambda size: K, revision="r", manifest=capture.manifest)
+
+    def prepare(obs, ids, segment, work, config):
+        for folder in ("images", "masks"):
+            (Path(work) / folder).mkdir(parents=True, exist_ok=True)
+        for i in ids:
+            (Path(work) / "images" / f"f_{i:06d}.jpg").write_bytes(b"jpg")
+        return list(ids), SIZE
+
+    monkeypatch.setattr(sfm, "prepare", prepare)
+    fake_colmap = tmp_path / "colmap.exe"
+    fake_colmap.write_bytes(b"not a program")
+    monkeypatch.setattr(sfm, "colmap_executable", lambda: fake_colmap)
+    monkeypatch.setattr(sfm, "database_summary", lambda *a, **k: None)
+    steps = []
+
+    def run(command, log, **kwargs):
+        steps.append(command[1])
+        if command[1] == "mapper":
+            raise ToolError("colmap.exe failed (exit 1): Failed to create any sparse model")
+
+    monkeypatch.setattr(sfm, "run", run)
+    gyro = sfm.SfmConfig(pairs="gyro")
+    ids = sorted(capture.cameras)
+    with pytest.raises(errors.NotReconstructable):
+        sfm.run_sfm(obs, (0, 1), tmp_path / "a", config=gyro, frame_ids=ids, reuse=False)
+    assert steps == ["feature_extractor", "matches_importer", "mapper", "exhaustive_matcher", "mapper"]
+    listed = (tmp_path / "a" / sfm.PAIRS_FILE).read_text(encoding="utf-8").splitlines()
+    assert listed[0] == "f_000000.jpg f_000001.jpg"
+    assert [tuple(int(n[2:8]) for n in line.split()) for line in listed] == sfm.gyro_pairs(
+        capture, ids, gyro.gyro_nearest, gyro.gyro_neighbours)
+    steps.clear()
+    obs.manifest = Capture(walk(), with_attitude=set(ids) - {3}).manifest
+    with pytest.raises(errors.NotReconstructable):
+        sfm.run_sfm(obs, (0, 1), tmp_path / "a", config=gyro, frame_ids=ids, reuse=False)
+    assert steps == ["feature_extractor", "exhaustive_matcher", "mapper"]
+    assert not (tmp_path / "a" / sfm.PAIRS_FILE).exists()               # no stale list beside a solve of all pairs
 
 
 # --------------------------------------------------------------------------- the gyro
@@ -554,6 +629,7 @@ def test_stationary_capture_is_posed_from_the_scene(tmp_path, monkeypatch):
     solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
     # One solve, of background and object together, for the frames the object path would use, in its own folder.
     assert capture.calls == [((0, 1), "scene", ["cancel", "config", "frame_ids", "progress", "reuse"])]
+    assert capture.pairs == ["gyro"]                                     # the phone's attitude chooses the pairs
     assert record["used"] == "scene" and record["phone_turn"]["turn_deg"] > 100
     assert record["scene"]["gyro"]["step_deg"]["median"] < 0.01 and "rejected" not in record["scene"]
     assert record["scene"]["motion"]["baseline_ratio"] > 1.0             # the camera travelled further than it stood away
@@ -594,6 +670,7 @@ def test_scene_that_cannot_pose_the_object_falls_back_to_its_own_pixels(tmp_path
     patch_solver(monkeypatch, capture, solver)
     solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
     assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "sfm")]
+    assert capture.pairs == ["gyro", "exhaustive"]                       # the object turns against the phone: all pairs
     assert record["used"] == "object" and len(solved.points) == 600
     expected = {"gyro": "disagree with the phone's gyro", "no solve": "could not be solved",
                 "no object points": "too few surface points on the object"}[fault]
