@@ -319,6 +319,42 @@ outline consensus, is solved again from the object's own pixels before the refus
 
 ### Measured and not adopted
 
+- **The phone's gyro as a pose input for standing objects (2026-12-10).** Two real stationary duck
+  recordings (cap8, the held-out second one); no exact poses exist for a standing real recording, so
+  the yardsticks are COLMAP's own run-to-run spread and the suite's duck-reference scores
+  (`server/benchmarks/gyro_pretest/`, results and CHECKPOINT.md in
+  `data/experiments/gyro-pretest-20261210`; pycolmap 4.2.1 + pyceres in `tools/da3/venv`).
+  - *Gyro quality against the scene solve:* time sync is fine (best offset +2 / −17 ms); one fixed
+    camera-to-IMU rotation of 2.1 / 1.05 deg remains beyond `DEVICE_TO_CAMERA`; relative rotations
+    agree to 0.2 deg over 0.25 s, 0.4–0.5 deg over 1 s and 1.1–1.5 deg over 5–10 s; absolute
+    rotations after one alignment are 0.9–1.2 deg off (p90 1.7–2.8). In one recording one frame is
+    172 deg from the gyro in COLMAP's solve and in some reruns: a wrong registration the gyro sees.
+  - *COLMAP against itself:* three mapper runs on the same database differ by 0.03–0.35 deg (median)
+    and 0.1–1.3 mm in camera centres; mapper 128–209 s.
+  - *A, gyro rotations held fixed* (positions and points adjusted from COLMAP's own solve, the best
+    case): reprojection error 1.48 → 2.34 px and 1.46 → 2.1 px, rotations 0.9–2.4 deg off, camera
+    centres 3–4 mm. End to end the pipeline refuses these poses (the object's views no longer fit;
+    the depth sensor 49 mm off) or falls back to the object-only solve. It could save at most the
+    mapper's 2–3 minutes. Not adopted.
+  - *B, gyro relative rotations as a soft prior* (windows ≤ 1 s, σ 0.2 deg + 0.25 deg/s, Cauchy loss,
+    pyceres terms in COLMAP's bundle adjustment): it moves the solve 0.03 deg (median) and 0.1–0.2 mm,
+    below COLMAP's own spread; end to end F@2mm 0.893 against 0.894 (control) and 0.891 (a COLMAP
+    rerun). A bundle adjustment seeded with gyro rotations returns to COLMAP's solution. The run-to-run
+    spread comes from the mapper's track set, which a prior cannot fix. No benefit; not adopted.
+  - *Gyro-chosen pairs to match* (each view's 30 nearest by viewing direction plus 10 neighbours in
+    time; 14 % of all pairs): matching 66 s instead of 445 s (cap8, measured, same matcher), mapper
+    93–140 s instead of 128–209 s; poses 0.27–0.36 deg from the exhaustive solve, about COLMAP's own
+    spread, and repeat runs agree to 0.08–0.14 deg. End to end, stereo off: F@2mm 0.892 / 0.895
+    against 0.894 / 0.891 (control) and 0.891 / 0.894 (rerun); size −0.03 / −0.56 % against −0.03 /
+    −0.19 %. With 7 % of the pairs (15 nearest + 5) the poses are 0.5–0.8 deg off and the size −0.81 %:
+    too few. The 14 % selection saves about 7 minutes per standing scan at equal accuracy on these two
+    recordings of one duck; the held-out one shrinks 0.35 % more. Kept off the defaults until the
+    composite prints' stationary scans (CAD truth) confirm it.
+  - *Side finding:* with stereo on, cap8 on current main scores F@2mm 0.818 and −2.1 % instead of
+    0.894 and 0.0 %: stereo now passes its point check (0.68 mm against the 0.70 mm limit) where the
+    2026-11-17 baseline refused it, and makes this standing duck worse. A gyro-pair solve, at 0.74 mm,
+    is refused and scores 0.891, which is the gate, not the gyro. The regression suite has not been
+    rerun since the speedup merge (778d5c2); it should be before the baseline.
 - **Depth Anything 3 as the pose source (2026-12-10).** DA3-GIANT-1.1 and DA3-LARGE-1.1, 504 px,
   on the frames of existing solves (`server/benchmarks/da3_pretest/`, results in
   `data/experiments/da3-pretest-20261210`), scored with the suite's own pose gauge:
