@@ -53,10 +53,11 @@ class SfmConfig:
     # "gyro": each view with its ``gyro_nearest`` nearest views by viewing direction, read from the phone's attitude,
     # and with ``gyro_neighbours`` views on either side in time (``gyro_pairs``). Only where the phone's rotation is
     # the camera's rotation in the solved frame: the scene solve of an object standing still (stationary.scene_poses
-    # asks for it; an object turned in the hand turns against the phone). Measured 2026-12-10 on the two standing
-    # duck recordings (RECONSTRUCTION.md, "The phone's gyro as a pose input"): 14 % of the pairs, matching 66 s
-    # instead of 445 s, poses within COLMAP's own run-to-run spread, the same model scores. A view without attitude
-    # is matched with all others; every pair is matched after a solve that registers less than ``recover_fraction``.
+    # asks for it with ReconConfig.scene_pairs="gyro"; an object turned in the hand turns against the phone). Measured
+    # 2026-12-10 on the two standing duck recordings (RECONSTRUCTION.md, "The phone's gyro as a pose input"): 14 % of
+    # the pairs, matching 66 s instead of 445 s, poses about as far from an all-pairs solve as two of those are from
+    # each other, but the held-out duck's model 1.41 % small (suite bound 1.01 %): not the default. A view without
+    # attitude is matched with all others; every pair is matched after a solve that registers less than ``recover_fraction``.
     pairs: str = "exhaustive"
     overlap: int = 10
     recover_fraction: float = 0.9

@@ -670,7 +670,7 @@ def test_stationary_capture_is_posed_from_the_scene(tmp_path, monkeypatch):
     solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
     # One solve, of background and object together, for the frames the object path would use, in its own folder.
     assert capture.calls == [((0, 1), "scene", ["cancel", "config", "frame_ids", "progress", "reuse"])]
-    assert capture.pairs == ["gyro"]                                     # the phone's attitude chooses the pairs
+    assert capture.pairs == ["exhaustive"]                               # all pairs unless gyro pairs are asked for
     assert record["used"] == "scene" and record["phone_turn"]["turn_deg"] > 100
     assert record["scene"]["gyro"]["step_deg"]["median"] < 0.01 and "rejected" not in record["scene"]
     assert record["scene"]["motion"]["baseline_ratio"] > 1.0             # the camera travelled further than it stood away
@@ -709,9 +709,9 @@ def test_scene_that_cannot_pose_the_object_falls_back_to_its_own_pixels(tmp_path
         return result
 
     patch_solver(monkeypatch, capture, solver)
-    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
+    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(scene_pairs="gyro"), reuse=True)
     assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "sfm")]
-    assert capture.pairs == ["gyro", "exhaustive"]                       # the object turns against the phone: all pairs
+    assert capture.pairs == ["gyro", "exhaustive"]                       # asked for in the scene; the object's own: all pairs
     assert record["used"] == "object" and len(solved.points) == 600
     expected = {"gyro": "disagree with the phone's gyro", "no solve": "could not be solved",
                 "no object points": "too few surface points on the object"}[fault]
