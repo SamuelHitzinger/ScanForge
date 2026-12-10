@@ -12,6 +12,7 @@ describes a different default.
 | Phone capture aids | [camera setup and coverage](CAPTURE-SETUP-AND-COVERAGE.md), [live surface mesh](LIVE-SURFACE-MESH.md) (suspended) |
 | Inspecting saved work | [pipeline inspector](PIPELINE-INSPECTOR.md) |
 | Benchmarks and references | [print benchmark](PRINT-BENCHMARK.md), [reference scans](REFERENCE-SCANS.md), [existing products](EXISTING-PRODUCTS.md) |
+| Plans | [on-device iPhone pipeline in 7 minutes](IPHONE-PIPELINE-PLAN.md) (plan of 2026-12-10, nothing built) |
 
 Design documents describe intent as well as implementation. A successful build or a
 synthetic test does not establish physical calibration, real-scene pose accuracy or
