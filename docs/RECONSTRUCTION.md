@@ -24,7 +24,7 @@ the job says why.
 
 | Step | Module | What it does |
 |---|---|---|
-| poses | `sfm.py`, `stationary.py`, `attitude.py` | COLMAP 4.2 with ALIKED features and LightGlue matching, features masked to the eroded segment label (for a standing object: to the background and object labels, each eroded on its own), fixed dataset intrinsics, exhaustive matching (gyro-chosen pairs for a standing object's scene solve exist as an opt-in), incremental mapping; scene poses must agree with the phone's gyro. |
+| poses | `sfm.py`, `stationary.py`, `attitude.py` | COLMAP 4.2 with ALIKED features and LightGlue matching, features masked to the eroded segment label (for a standing object: to the background and object labels, each eroded on its own), fixed dataset intrinsics, exhaustive matching (a standing object's scene solve: the pairs whose viewing directions, from the phone's attitude, lie under 45 deg apart), incremental mapping; scene poses must agree with the phone's gyro. |
 | scale | `scale.py` | median over frames of the per-frame median sensor-depth / SfM-depth ratio at sparse surface points; block-resampled uncertainty; ratio by distance |
 | view check | `verify.py`, `hull.py` | tolerant visual hull by voxel voting (occluder, uncertain and out-of-image pixels abstain); views whose outline the common hull does not reproduce stop voting; fewer than half agreeing means no model; the share of directions the views look from is reported |
 | outline shape | `hull.py` | fine hull of the trusted views (about 0.3 mm voxels) |
@@ -319,8 +319,8 @@ outline consensus, is solved again from the object's own pixels before the refus
 
 ### Measured and not adopted
 
-- **The phone's gyro as a pose input for standing objects (2026-12-10; not adopted; the pair selection
-  was the default for a few hours and the regression suite rejected it).** Two real stationary duck
+- **The phone's gyro as a pose input for standing objects (2026-12-10; rotations not adopted; pairs
+  chosen by it are the scene solve's default, by angle, see the last point).** Two real stationary duck
   recordings (cap8, the held-out second one); no exact poses exist for a standing real recording, so
   the yardsticks are COLMAP's own run-to-run spread and the suite's duck-reference scores
   (`server/benchmarks/gyro_pretest/`, results and CHECKPOINT.md in
@@ -349,15 +349,23 @@ outline consensus, is solved again from the object's own pixels before the refus
     against 0.894 / 0.891 (control) and 0.891 / 0.894 (rerun); size −0.03 / −0.56 % against −0.03 /
     −0.19 %. With 7 % of the pairs (15 nearest + 5) the poses are 0.5–0.8 deg off and the size −0.81 %:
     too few. The 14 % selection saves about 7 minutes per standing scan at equal accuracy on these two
-    recordings of one duck; the held-out one shrinks 0.35 % more. It was made the default for the scene
-    solve on 2026-12-10 (`ReconConfig.scene_pairs`) and taken back the same day: in the regression suite
-    (frames as current code selects them: 243 and 238, not the pre-test's 297 and 287) the held-out duck
-    came out 1.41 % small (bound 1.01 %), F@2mm 0.872, reference-to-model p90 3.42 mm (bound 3.37);
-    the same code on the 2026-11-30 all-pairs solve gives −0.51 %, 0.899 and 2.59 mm. Its scene poses
-    agree with the gyro as well as the all-pairs solves do (step median 0.267 deg against 0.267–0.269),
-    so what differs is downstream (8 more views trusted, the shape prior generated from another frame).
-    cap8: 0.897 / −0.16 % against 0.893 / −0.39 %. Both held-out gyro-pair solves (pre-test and suite)
-    shrank the model more than the all-pairs ones. Opt-in only (`scene_pairs="gyro"`), not the default.
+    recordings of one duck; the held-out one shrinks 0.35 % more. Made the default on 2026-12-10, it
+    failed the regression suite on the frames current code selects (243 and 238, not the pre-test's 297
+    and 287): the held-out duck came out 1.41 % small (bound 1.01 %), F@2mm 0.872, against −0.51 % and
+    0.899 for the same code on the 2026-11-30 all-pairs solve.
+  - *Why, and the fix: wide pairs.* The 30 nearest by viewing direction keep every pair under 20 deg,
+    a quarter of those at 30–45 deg and none beyond (statbase: 274 of the pairs with 100 or more inliers
+    lie at 30–45 deg; `pair_angles.py`). Those wide pairs give the triangulation angles that pin the
+    geometry. Without them the poses lie 0.45–0.49 deg (median) from the all-pairs solve, where a second
+    all-pairs run lies 0.17 deg from it, and the hull is carved by slightly wrong views: three 30-nearest
+    runs gave F@2mm 0.872 / 0.888 / 0.887 and size −1.41 / −0.85 / −0.72 %; a second all-pairs run 0.892
+    and −0.81 % (so part of the −1.41 % was a bad draw). Every pair under 45 deg (28–32 % of the pairs,
+    98–100 % of those with 100 or more inliers, `select_pairs.py`) gives poses 0.23–0.28 deg from the
+    all-pairs solve and 0.892 / 0.890, −0.73 / −0.72 % (two runs); cap8 0.892 / −0.33 % against 0.893 /
+    −0.39 %. Spreading 15–20 % of the pairs evenly over angle bands kept fewer strong pairs than the
+    nearest views did and was not run. Adopted as the default (`ReconConfig.scene_pairs` = "gyro",
+    `SfmConfig.gyro_max_angle_deg` 45); the suite's two standing cases pass with fresh solves (cap8 F@2mm
+    0.893, −0.32 %; held-out 0.896, −0.50 %), matching 1.6 min instead of 5.0 min on cap8.
   - *Side finding, corrected:* the pre-test's "cap8 now passes the stereo point check (0.68 mm, limit
     0.70) and gets worse (F@2mm 0.818, −2.1 %)" came from injecting the old 2026-11-11 scene solve (297
     frames). On the 243 frames current code selects, every solve so far refused stereo (0.85 mm for two
@@ -389,8 +397,8 @@ outline consensus, is solved again from the object's own pixels before the refus
   (median) of the exhaustive solve. On the real duck it registers 299 of 299 views at poses up
   to 175 deg from the exhaustive solve (median 5.8 deg), on the toy 269 of 275 at a median 2.5
   deg; with loop closures for every view and 29 % of all pairs the toy is still up to 38 deg
-  off. Registered is not right, again. Sequential pairs are not used; every solve matches all
-  pairs (gyro-chosen pairs for a standing object's scene solve are an opt-in, above).
+  off. Registered is not right, again. Sequential pairs are not used; the object's own solve matches
+  all pairs, a standing object's scene solve the pairs under 45 deg by its gyro (above).
 - **Feature detection on object crops.** On 36 consecutive in-hand views of the toy, a crop
   enlarged 2.1 times gives 936 instead of 475 features on the object and 499 instead of 291
   verified matches between neighbours (1,664 and 674 with local contrast equalisation); 34 to 36
@@ -1750,7 +1758,7 @@ bit-identical output where possible), then judged on the suite. Results and scri
 | Shape prior: nearest-surface lookups in the merge | 45 s, one thread | ~5 s (`workers=-1`) | none (model files byte-identical) |
 | Ray casting for the outline and support checks | whole image | the mesh's projected box | none (bit-equal, tested) |
 | ICP of the prior to the hull | tree rebuilt per iteration | built once | none (identical transform) |
-| Matching of a standing object's scene solve (2026-12-10, opt-in, not adopted) | 445 s, all pairs | 66 s, gyro pairs (14 %) | held-out standing duck 1.41 % small (suite bound 1.01 %), F@2mm 0.872 against 0.899 |
+| Matching of a standing object's scene solve (2026-12-10) | 5.0 min, all pairs (cap8) | 1.6 min, pairs under 45 deg by the gyro (32 %) | none measurable: suite cap8 F@2mm 0.893 / −0.32 %, held-out 0.896 / −0.50 % |
 
 - **Stereo** (`mvs.py`): `window_step` 2 (every other pixel of the 11 × 11 window) and 3 geometric
   iterations instead of 5. Measured alone: two parallel COLMAP processes gave nothing (bit-identical,
@@ -1838,12 +1846,12 @@ the pose source in the order of cost:
    80 % of the working frames and of the solve's poses must carry one. A solve that fails this,
    or does not come about, or holds no points on the object, is not used and the object is
    solved from its own pixels.
-   This solve matches every pair of views. As an opt-in (`ReconConfig.scene_pairs` = "gyro",
-   `sfm.gyro_pairs`) each view is matched only with the 30 views whose viewing direction, from the
-   phone's attitude, is nearest, and with 10 views on either side in time; COLMAP's
-   `matches_importer` reads the list (`pairs.txt` in the work folder). That is about 14 % of the
-   pairs and matching takes 66 s instead of 445 s, but the held-out standing duck came out 1.41 %
-   small with it ("Measured and not adopted", the gyro). A view without attitude is matched with every other
+   This solve does not match every pair of views (`ReconConfig.scene_pairs` = "gyro", `sfm.gyro_pairs`):
+   only the pairs whose viewing directions, from the phone's attitude, lie under 45 deg apart, each
+   view's 10 nearest in any case, and 10 views on either side in time; COLMAP's `matches_importer`
+   reads the list (`pairs.txt` in the work folder). That is 28–32 % of the pairs; matching took 1.6 min
+   instead of 5.0 min on cap8 at the all-pairs scores. Fewer pairs (each view's 30 nearest) drop the
+   wide pairs and the model shrinks ("Measured and not adopted", the gyro). A view without attitude is matched with every other
    view (all pairs when fewer than two views carry one), and when the model registers fewer than
    90 % of the views (`recover_fraction`) the remaining pairs are matched and the views mapped
    again, as the sequential option did. The run's `stats["pairs"]`, `pairs_requested` and
@@ -2201,7 +2209,8 @@ completeness (median 0.56 mm, 90th percentile 12 mm with true masks).
 
 First full run since the speedup merge (778d5c2), on branch `t3/composite-bench`, one case at a time in the
 standing result folders; logs, reports and CHECKPOINT.md in `data/experiments/suite-20261210`. All nine
-cases pass with the defaults as they are (all pairs in every pose solve, 7cfa790):
+cases pass with all pairs in every pose solve (7cfa790), and the two standing cases again with the scene
+solve's pairs chosen by the gyro (ae3ec8d, below):
 
 | Case | Outcome | Key numbers | Time (cache) |
 |---|---|---|---|
@@ -2222,8 +2231,10 @@ cases pass with the defaults as they are (all pairs in every pose solve, 7cfa790
 - A new pose solve of the duck, with the same input fingerprint as the 12-05 one, landed 38 deg (median)
   from it and was refused (sensor 28 mm off): the mapper's lack of repeatability (see "Speed"), caught by
   the checks. With the 12-05 solve the case passes. A suite run that solves poses afresh can fail on a draw.
-- With gyro-chosen pairs as the scene solve's default (1193d89) `stationary_baseline` failed (size −1.41 %,
-  reference-to-model p90 3.42 mm); see "Measured and not adopted", the gyro. The default was taken back.
+- With each view's 30 nearest as the scene solve's pairs (1193d89) `stationary_baseline` failed (size −1.41 %,
+  reference-to-model p90 3.42 mm): those pairs lack the wide ones. With every pair under 45 deg (ae3ec8d)
+  both standing cases pass with fresh solves: cap8 0.893 / −0.32 % in 752 s, held-out 0.896 / −0.50 % in
+  717 s; see "Measured and not adopted", the gyro.
 - Stereo was refused on both standing ducks in every run on the frames current code selects (0.75–1.10 mm
   against the 0.70 mm limit); the earlier report of a stereo regression on cap8 came from an old solve.
 
