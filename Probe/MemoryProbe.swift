@@ -40,6 +40,7 @@ struct MemoryResult {
     var allocatedMB = 0.0
     var peakFootprintMB = 0.0
     var availableAtPeakMB = 0.0
+    var stopReason = ""
 }
 
 /// Allocates and dirties 128 MB blocks, writing one line per block to a log file (synced to
@@ -52,15 +53,22 @@ final class MemoryTest {
     private let lock = NSLock()
     private var handle: FileHandle?
 
-    /// On launch: if the last run never wrote "finished", the system stopped it.
+    /// On launch: the last run never wrote "finished". The log cannot say why: the system may
+    /// have stopped the app for memory, or the app was closed, crashed or the phone restarted.
     static func previousUnfinishedRun() -> (message: String, text: String)? {
         guard let text = try? String(contentsOf: logURL, encoding: .utf8), !text.isEmpty else { return nil }
         let lines = text.split(separator: "\n").map(String.init)
         if lines.contains(where: { $0.hasPrefix("finished") }) { return nil }
-        let last = lines.last(where: { $0.hasPrefix("block=") }) ?? "no block completed"
-        let mbField = last.split(separator: " ").first { $0.hasPrefix("total_mb=") }
-        let mb = mbField.map { String($0.dropFirst("total_mb=".count)) } ?? "0"
-        return ("Last memory test: the system stopped the app at \(mb) MB allocated (last line: \(last))", text)
+        let last = lines.last(where: { $0.hasPrefix("block=") }) ?? ""
+        func field(_ name: String) -> String {
+            let f = last.split(separator: " ").first { $0.hasPrefix(name + "=") }
+            return f.map { String($0.dropFirst(name.count + 1)) } ?? "0"
+        }
+        let attempting = lines.last?.hasPrefix("attempt") == true
+        let message = "Last memory test did not finish; the cause is not known (the system may have stopped the app, "
+            + "or it was closed). Last completed block: \(field("total_mb")) MB allocated, footprint \(field("footprint_mb")) MB"
+            + (attempting ? "; one more 128 MB block was being filled." : ".")
+        return (message, text)
     }
 
     func note(_ line: String) {
@@ -91,7 +99,19 @@ final class MemoryTest {
         var blocks: [UnsafeMutableRawPointer] = []
         var total: Int64 = 0
         var seed: UInt64 = 0x9E3779B97F4A7C15
-        while total + Int64(Self.blockBytes) <= target {
+        while true {
+            // The limit can move while the app runs, so the headroom is read again before every
+            // block: stop when one more block would leave less than the reserve.
+            let availNow = Int64(Mem.available())
+            if total + Int64(Self.blockBytes) > target {
+                r.stopReason = "start target reached (available at start minus the reserve)"
+                break
+            }
+            if availNow - Int64(Self.blockBytes) < Self.reserveBytes {
+                r.stopReason = "reserve reached early: the available memory fell during the test"
+                break
+            }
+            note("attempt block=\(blocks.count + 1) total_before_mb=\(fmt(Double(total) / Mem.mb, 0)) avail_mb=\(fmt(Double(availNow) / Mem.mb))")
             let p = UnsafeMutableRawPointer.allocate(byteCount: Self.blockBytes, alignment: 16384)
             // Write every word with pseudo-random data: every page is dirtied and the memory
             // compressor cannot shrink it.
@@ -121,8 +141,9 @@ final class MemoryTest {
         }
         for p in blocks { p.deallocate() }
         let after = Double(Mem.footprint()) / Mem.mb
-        note("finished allocated_mb=\(fmt(r.allocatedMB, 0)) peak_footprint_mb=\(fmt(r.peakFootprintMB)) footprint_after_free_mb=\(fmt(after))")
+        note("finished allocated_mb=\(fmt(r.allocatedMB, 0)) peak_footprint_mb=\(fmt(r.peakFootprintMB)) footprint_after_free_mb=\(fmt(after)) stop=\(r.stopReason)")
         ProbeLog.shared.add("memtest_finished", ["allocated_mb": r.allocatedMB, "peak_footprint_mb": r.peakFootprintMB,
+                                                 "stop_reason": r.stopReason,
                                                  "available_at_peak_mb": r.availableAtPeakMB, "footprint_after_free_mb": after])
         lock.lock()
         try? handle?.close()

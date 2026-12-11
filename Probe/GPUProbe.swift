@@ -56,6 +56,9 @@ struct RunResult {
     var last30Gpu = Double.nan
     var worstThermal = ProcessInfo.ThermalState.nominal
     var samples: [[String: Any]] = []
+    /// Set when the run ended early (stopped, left the foreground, GPU failure): not a valid trial.
+    var stopReason: String?
+    var firstError: String?
 
     var json: [String: Any] {
         ["label": label, "seconds": seconds, "evals_per_buffer": evalsPerBuffer, "buffers": buffers,
@@ -63,7 +66,9 @@ struct RunResult {
          "gpu_rate_per_s": gpuRate, "wall_rate_per_s": wallRate,
          "first30_wall_rate": first30Wall, "last30_wall_rate": last30Wall, "min5s_wall_rate": minWindowWall,
          "first30_gpu_rate": first30Gpu, "last30_gpu_rate": last30Gpu,
-         "worst_thermal": thermalName(worstThermal), "samples": samples]
+         "worst_thermal": thermalName(worstThermal), "samples": samples,
+         "valid": stopReason == nil && errors == 0, "stop_reason": stopReason ?? NSNull(),
+         "first_error": firstError ?? NSNull()]
     }
 }
 
@@ -72,6 +77,34 @@ struct DoneBuffer {
     var gpu: Double
     var evals: Double
     var ok: Bool
+    var error: String?
+}
+
+/// Why a run must end early. Set from any thread (Stop button, app leaving the foreground,
+/// a failed command buffer); the first reason is kept. Read by the submit loop.
+final class StopToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+
+    var reason: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    var isSet: Bool { reason != nil }
+
+    func set(_ why: String) {
+        lock.lock()
+        if value == nil { value = why }
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        value = nil
+        lock.unlock()
+    }
 }
 
 /// Hands out bands of image rows, top to bottom over the masked rows, again and again.
@@ -127,8 +160,6 @@ final class GPUProbe {
     /// First masked row, and one past the last masked row.
     private(set) var maskTop = 0
     private(set) var maskBottom = GPUProbe.height
-
-    var cancelled = false
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -318,7 +349,7 @@ final class GPUProbe {
     /// gpuStartTime / gpuEndTime. `encode` fills one buffer and returns the evaluations in it.
     /// Every `sampleInterval` seconds it records the window's rates and the thermal state and
     /// calls `tick(elapsed, sample)`.
-    func run(label: String, seconds: Double, sampleInterval: Double,
+    func run(label: String, seconds: Double, sampleInterval: Double, stop: StopToken,
              tick: (Double, [String: Any]) -> Void,
              encode: (MTLCommandBuffer, UInt32) -> Double) -> RunResult {
         let lock = NSLock()
@@ -351,21 +382,35 @@ final class GPUProbe {
             let thermal = ProcessInfo.processInfo.thermalState
             if thermal.rawValue > r.worstThermal.rawValue { r.worstThermal = thermal }
             if span >= sampleInterval * 0.9 { windowWallRates.append(wallRate) }
-            let s: [String: Any] = ["t_s": now, "wall_rate_per_s": wallRate, "gpu_rate_per_s": gpuRate,
-                                    "gpu_busy": gpu / span, "buffers": Int(n), "thermal": thermalName(thermal)]
+            let s: [String: Any] = ["t_s": now, "span_s": span, "wall_rate_per_s": wallRate, "gpu_rate_per_s": gpuRate,
+                                    "gpu_busy": gpu / span, "buffers": Int(n), "failed_buffers": fresh.count - good.count,
+                                    "thermal": thermalName(thermal)]
             r.samples.append(s)
             lastSampleT = now
             tick(now, s)
         }
 
-        while CACurrentMediaTime() - start < seconds && !cancelled {
+        while CACurrentMediaTime() - start < seconds && !stop.isSet {
             inflight.wait()
-            guard let cb = queue.makeCommandBuffer() else { inflight.signal(); break }
+            // Stop may have been set while waiting for a free slot: submit nothing more.
+            if stop.isSet { inflight.signal(); break }
+            guard let cb = queue.makeCommandBuffer() else {
+                inflight.signal()
+                stop.set("Metal gave no command buffer")
+                break
+            }
             let bufferEvals = encode(cb, iteration)
             iteration &+= 1
             cb.addCompletedHandler { cb in
+                let ok = cb.status == .completed
+                var failure: String?
+                if !ok {
+                    failure = cb.error.map { $0.localizedDescription } ?? "status \(cb.status.rawValue)"
+                    // One failed buffer makes the trial invalid: stop submitting.
+                    stop.set("a GPU command buffer failed: \(failure ?? "")")
+                }
                 let d = DoneBuffer(wallEnd: CACurrentMediaTime() - start, gpu: cb.gpuEndTime - cb.gpuStartTime,
-                                   evals: bufferEvals, ok: cb.status == .completed)
+                                   evals: bufferEvals, ok: ok, error: failure)
                 lock.lock()
                 box.items.append(d)
                 lock.unlock()
@@ -390,6 +435,8 @@ final class GPUProbe {
         let ok = all.filter { $0.ok }
         r.buffers = ok.count
         r.errors = all.count - ok.count
+        r.firstError = all.first { !$0.ok }?.error
+        r.stopReason = stop.reason
         r.gpuSeconds = ok.reduce(0) { $0 + $1.gpu }
         r.evals = ok.reduce(0) { $0 + $1.evals }
         r.evalsPerBuffer = ok.isEmpty ? 0 : r.evals / Double(ok.count)

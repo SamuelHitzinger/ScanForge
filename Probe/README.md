@@ -31,14 +31,19 @@ thermals, and the case as it is normally used. The screen stays on during runs.
 
 | Button | Takes | What it does |
 |---|---|---|
-| Test memory | 10-60 s | Allocates 128 MB blocks and writes every word, up to (available at start - 400 MB). After each block it re-reads `os_proc_available_memory()` and `phys_footprint` and writes a line to `Documents/memtest-last.log` (synced to disk) before the next allocation. If the system kills the app, the next launch shows "the system stopped the app at X MB". Frees everything at the end. |
+| Test memory | 10-60 s | Allocates 128 MB blocks and writes every word, up to (available at start - 400 MB). Before each block it re-reads `os_proc_available_memory()` and stops early if one more block would leave less than 400 MB. It writes an "attempt" line before and a "block" line after each block to `Documents/memtest-last.log` (synced to disk). If the test never finishes, the next launch says so with the last completed block; the log cannot tell whether the system stopped the app or it was closed. Frees everything at the end. |
 | GPU burst | ~45 s | 2 s warm-up, then 10 s each: H = 1 with 36 taps, H = 8 with 36 taps, H = 8 with 121 taps, then 10 s of pure bilinear sampling (reference point). |
 | Sustained | ~20 min | H = 8, 36 taps back to back for 6 min, logging the rate and `ProcessInfo.thermalState` every 5 s; 60 s pause; three rounds. |
-| Stop GPU run | - | Ends a burst or sustained run after the current command buffer. |
+| Stop GPU run | - | Ends a burst or sustained run. A stopped run is marked NOT VALID. |
 | Share log | - | Shares the JSON log of this launch. |
 
 Run "Test memory" in both apps (SF Probe and SF Probe Big) to compare the limits. Run the GPU
 tests in one of them; take a screenshot of the summary at the end.
+
+A GPU run that is stopped, that leaves the foreground (lock screen, another app) or in which a
+GPU command buffer fails ends at once and is marked NOT VALID on screen and in the log
+(`"valid": false`, `stop_reason`). Run it again. Every rate sample is written to the log as it
+is measured, so an interrupted run still leaves its samples.
 
 ## What one "evaluation" is
 
@@ -56,7 +61,10 @@ One (pixel, plane hypothesis, source image) triple, as in COLMAP's PatchMatch:
   source through the homography, then weighted NCC; cost = 1 - NCC, averaged over the 5 sources;
 - per pixel the best cost and its hypothesis are kept in output textures.
 
-Evaluations per dispatch = masked pixels x H x 5. Rates are given per second of GPU time
+The image is worked through in bands of rows, one band per command buffer, sized by a short
+calibration so that a buffer takes about 0.15 s of GPU time (a buffer that runs for seconds can
+be aborted by the system). Evaluations per buffer = masked pixels in the band x H x 5, counted
+exactly. Rates are given per second of GPU time
 (sum of `gpuEndTime - gpuStartTime` of the command buffers) and per second of wall clock; both
 are logged. The pure-sampling reference point reports bilinear taps per second (1600 x 1200
 pixels x 5 sources x 36 taps per dispatch, no weights, no correlation).
@@ -72,13 +80,16 @@ pixels x 5 sources x 36 taps per dispatch, no weights, no correlation).
 ## Reading the numbers
 
 - Limit estimate = `phys_footprint + os_proc_available_memory()` at launch.
-- The memory test stops 400 MB short of the reported limit on purpose; a kill before that means
-  `os_proc_available_memory()` over-reports.
+- The memory test stops 400 MB short of the reported limit on purpose. A finished test shows
+  that this much memory can really be used: a tested lower bound, not the point at which the
+  system stops the app. An unfinished test does not prove a memory kill by itself.
 - The plan needs dense stereo for 48 to 60 reference views in 120 s (2.0-2.5 s per view). Per
   view, evaluations = object pixels x hypotheses per pixel per iteration x sources x iterations;
   divide by the sustained rate to get seconds per view. The summary does this for the plan's
   estimate (object pixels x 8 hypotheses x 5 sources x 4 iterations, 36 taps; 8 candidates per
-  pixel per iteration is an assumption) with the burst rate and the worst 5 s sustained window.
+  pixel per iteration is an assumption) with the latest valid burst rate and the worst sampling
+  window (about 5 s) of the valid sustained rounds. It is the matching arithmetic only, not a
+  whole stereo stage.
 - Known weaknesses: synthetic texture and random hypotheses (no propagation, so memory access
   is less coherent than real PatchMatch neighbour propagation and more coherent than nothing);
   the reference window and weights are recomputed per source instead of being cached in
