@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -55,6 +55,17 @@ class ReconConfig:
     gyro_max_step_deg: float = 1.0      # scene poses against the gyro, consecutive frames (median), above which they are not used
     gyro_max_tilt_deg: float = 8.0      # ... and in tilt over the whole recording (median)
     gyro_min_coverage: float = 0.8      # share of the working frames, and of the scene's poses, that must carry an attitude
+    # Pairs the scene solve matches (sfm.SfmConfig.pairs). "gyro": the pairs whose viewing directions, from the
+    # phone's attitude, lie under 45 deg apart, 28-32 % of all; on the two standing duck recordings the same poses
+    # and model scores as all pairs (measured 2026-12-10, RECONSTRUCTION.md). The object's own solve keeps
+    # ``sfm.pairs``: there the phone's rotation is not the camera's against the object.
+    scene_pairs: str = "gyro"
+    # Pairs the object's own solve matches (an object turned in the hand, or one whose scene solve was refused).
+    # "anchors" (sfm.SfmConfig.pairs): 6-8 % of all pairs, chosen from time and from the matches themselves; on the
+    # saved databases of fixture_b, turn_a and the duck in the hand the same poses as all pairs (measured 2026-12-11,
+    # RECONSTRUCTION.md). A capture refused after such a solve is built once more from all pairs (``reconstruct``):
+    # a reduced pair set can give a wrong solve that the later checks refuse, and all pairs may not.
+    object_pairs: str = "anchors"
     # A scene solve that agrees with the gyro shows where the camera was, not that the object stood still. Its own
     # tracks show that: points on a standing object are followed over as many views as the room's (measured 3.5 and
     # 3.6 times as many), points on an object turned in the hand over far fewer (0.19 times). Below this ratio of the
@@ -373,10 +384,33 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
     the object is solved from its own pixels and everything is built again. Measured on a
     ground-truth capture of an object turned in the hand while the phone moved 30 deg: the scene's
     poses passed the gyro and the outline consensus, and the model was 84 mm from the depth sensor."""
+    config = config or ReconConfig()
+    seen: dict = {}
+    began = time.monotonic()
+    hook = getattr(obs, "labels_hook", None)               # the labels as they came, before any solve cleaned them
+    try:
+        return _with_scene_retry(obs, out, config, progress=progress, cancel=cancel, reuse_sfm=reuse_sfm, seen=seen)
+    except NotReconstructable as exc:
+        if not seen.get("reduced_pairs"):
+            raise
+        # The object's own solve came from a reduced pair set and something refused the capture. A reduced set can
+        # give a wrong solve (measured 2026-12-11: one wholly wrong solve in three runs on fixture_b with slightly
+        # more pairs than the default, every view registered) that all pairs would not: build once more from all.
+        retry = {"pairs": config.object_pairs, "refused": str(exc), "attempt_s": round(time.monotonic() - began, 1)}
+        if obs is not None:
+            obs.labels_hook = hook                           # a cleaning judged with the refused solve goes with it
+        return _with_scene_retry(obs, out, replace(config, object_pairs="exhaustive"), progress=progress,
+                                 cancel=cancel, reuse_sfm=reuse_sfm, seen={}, pairs_retry=retry)
+
+
+def _with_scene_retry(obs: Observations, out: Path, config: ReconConfig, *, progress=None, cancel=None,
+                      reuse_sfm: bool = True, seen: dict, pairs_retry: dict | None = None) -> dict:
+    """One build, and when the scene's poses were used and something refused, a second one from the object's own."""
     state: dict = {}
     began = time.monotonic()
     try:
-        return _reconstruct(obs, out, config, progress=progress, cancel=cancel, reuse_sfm=reuse_sfm, state=state)
+        return _reconstruct(obs, out, config, progress=progress, cancel=cancel, reuse_sfm=reuse_sfm, state=state,
+                            seen=seen, pairs_retry=pairs_retry)
     except NotReconstructable as exc:
         source = state.get("pose_source") or {}
         if source.get("used") != "scene":
@@ -385,7 +419,7 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
         retry["scene"]["attempt_s"] = round(time.monotonic() - began, 1)      # the report's timings are the second attempt's
         try:
             return _reconstruct(obs, out, config, progress=progress, cancel=cancel, reuse_sfm=reuse_sfm, state={},
-                                forced=retry)
+                                forced=retry, seen=seen, pairs_retry=pairs_retry)
         except NotReconstructable as second:
             raise stationary.refused(second, retry) from second
 
@@ -411,9 +445,20 @@ def _static_world(obs: Observations, out: Path, config: ReconConfig, static: dic
 
 
 def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None, *, progress=None,
-                 cancel=None, reuse_sfm: bool = True, state: dict | None = None, forced: dict | None = None) -> dict:
+                 cancel=None, reuse_sfm: bool = True, state: dict | None = None, forced: dict | None = None,
+                 seen: dict | None = None, pairs_retry: dict | None = None) -> dict:
     """One attempt. ``state`` receives the pose source that was used; ``forced`` is the pose-source
-    record of a second attempt, which solves the object from its own pixels without asking again."""
+    record of a second attempt, which solves the object from its own pixels without asking again.
+    ``seen["reduced_pairs"]`` is set once the object's own solve came from a reduced pair set; ``pairs_retry``
+    records why this attempt matches all pairs (``reconstruct``)."""
+    seen = {} if seen is None else seen
+
+    def note(solve, source):
+        """Mark a solve from the object's own pixels made from a reduced pair set (its recovery was all pairs)."""
+        if source.get("used") == "object" and solve.stats.get("pairs") in F.REDUCED:
+            seen["reduced_pairs"] = True
+        return solve
+
     config = config or ReconConfig()
     config, resolution = resolution_policy(config, int(obs.size[0]))
     state = {} if state is None else state
@@ -466,10 +511,14 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         try:
             sfm, pose_source = stationary.object_poses(obs, segment, out / "sfm", config, **solve), forced
             sfm = stationary.clean_focus(obs, segment, sfm, out / "sfm", config, pose_source, **solve)
+            note(sfm, pose_source)
         except NotReconstructable as exc:
             raise stationary.refused(exc, forced) from exc
     else:
         sfm, pose_source = stationary.solve_poses(obs, segment, out / "sfm", config, **solve)
+    note(sfm, pose_source)
+    if pairs_retry is not None:
+        pose_source = {**pose_source, "all_pairs_retry": pairs_retry}
     state["pose_source"] = pose_source
     timed("sfm")
 
@@ -526,10 +575,14 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             raise
         # The scene's poses agree with the gyro, and the object's outlines (or its depth) do not fit
         # them: the object moved in the room after all. Its own pixels are the only pose source left.
-        pose_source = state["pose_source"] = stationary.outlines_rejected(pose_source, exc)
+        pose_source = stationary.outlines_rejected(pose_source, exc)
+        if pairs_retry is not None:                          # the record of this whole attempt, not of the scene's
+            pose_source["all_pairs_retry"] = pairs_retry
+        state["pose_source"] = pose_source
         try:
             sfm = stationary.object_poses(obs, segment, out / "sfm", config, **solve)
             sfm = stationary.clean_focus(obs, segment, sfm, out / "sfm", config, pose_source, **solve)
+            note(sfm, pose_source)
             state["pose_source"] = pose_source
             timed("sfm")
             checked = check_views(sfm, True)
@@ -544,7 +597,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         timed("verify")
         record = {"trusted_before": len(agreed.trusted), "dropped": lost, "adopted": False}
         try:
-            again = F.continue_solve(out / "sfm", sfm, agreed.trusted, config=config.sfm, cancel=cancel,
+            again = F.continue_solve(stationary.object_folder(out / "sfm", config), sfm, agreed.trusted,
+                                     config=config.sfm, cancel=cancel,
                                      progress=lambda f, t: tick(0.52 + 0.04 * f, t))
             timed("sfm")
             if again is not None:
@@ -617,11 +671,20 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     fused, stereo, notes = None, {"used": False}, []
     stereo_views = []
     depth_ok, depth_why = True, None
+    probe_record: dict = {}
+
+    def stop_early(first):
+        """Stereo of the first views (mvs.MvsConfig.probe_views) is judged as all of it would be: refused depth is
+        not computed for the other views. Too few points to judge, or depth that agrees, and stereo goes on."""
+        ok, why = depth_verdict(config, M.point_agreement(first, sfm_m))
+        probe_record.update(views=len(first), stopped=not ok)
+        return not ok
+
     if use_stereo:
         # Stereo refines the outline shape; without it the model is still valid, only less exact.
         try:
             stereo_views = M.run_mvs(obs, sfm_m, trusted, segment, out / "mvs", config=config.mvs, cancel=cancel,
-                                     progress=lambda f, t: tick(0.64 + 0.2 * f, t))
+                                     progress=lambda f, t: tick(0.64 + 0.2 * f, t), stop_early=stop_early)
         except NotReconstructable as exc:
             stereo_views = []
             notes.append(f"No stereo depth ({exc}); the surface is bounded by outlines only.")
@@ -641,7 +704,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
                       "min_views": min_views,
                       "point_agreement": {k: v for k, v in agreement.items() if k != "per_view"},
                       "depth_trusted": depth_ok, "point_gap_limit_mm": config.stereo_max_point_gap_mm,
-                      "check": stereo_check(config, agreement)}
+                      "check": stereo_check(config, agreement),
+                      **({"first_views": dict(probe_record)} if probe_record else {})}
         else:
             stereo = {"used": False, "views": 0}
             if not notes:

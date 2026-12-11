@@ -1,5 +1,7 @@
 """COLMAP input geometry and reciprocal tracks, without running COLMAP."""
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
@@ -263,3 +265,92 @@ def test_interrupted_stereo_continues_where_it_stopped(tmp_path, monkeypatch, sp
     content["pixels"] = b"other crop"                       # other inputs: everything again
     M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config)
     assert calls == ["image_undistorter", *pms[:1], *[f"p:{n}" for n in names], *pms[1:], *geometric]
+
+
+def test_stereo_of_a_first_set_of_views_can_stop_the_rest(tmp_path, monkeypatch):
+    """The geometric pass runs first on a spread of views (``probe_views``), after the photometric pass over all of
+    them; asked with those maps, the caller can stop. Stopped: only those views come back, the rest is not computed,
+    and a rerun with the same inputs reuses the decision. Not stopped: the pass goes on over the other views."""
+    config = M.MvsConfig(probe_views=3)
+    names = [f"f_{fid:06d}.png" for fid in range(8)]
+    poses = {}
+    for fid in range(8):
+        angle = 2 * np.pi * fid / 8
+        T = np.eye(4)
+        T[:3, 3] = [0.3 * np.cos(angle), 0.3 * np.sin(angle), 0.3]
+        poses[fid] = T
+    sfm = SfmResult((40, 30), np.eye(3), poses, np.random.default_rng(0).normal(0, 0.02, (50, 3)), np.zeros(3), {})
+    obs = OddSizedObservations()
+
+    def prepare(obs, sfm, poses, segment, work, config):
+        for folder in ("images", "sparse"):
+            (work / folder).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (work / "images" / name).write_bytes(b"crop")
+        (work / "sparse" / "images.txt").write_text("model")
+        return [(fid, name, np.eye(3), np.ones((3, 4), bool)) for fid, name in enumerate(names)]
+
+    stereo = tmp_path / "dense" / "stereo"
+    calls = []
+
+    def run(command, log, **kwargs):
+        if command[1] == "image_undistorter":
+            (stereo / "depth_maps").mkdir(parents=True, exist_ok=True)
+            calls.append("undistort")
+            return
+        geometric = command[command.index("--PatchMatchStereo.geom_consistency") + 1] == "1"
+        listed = names
+        if "--config_path" in command:
+            listed = Path(command[command.index("--config_path") + 1]).read_text().splitlines()[::2]
+        kind = "geometric" if geometric else "photometric"
+        for name in listed:
+            depth, normal = (stereo / folder / f"{name}.{kind}.bin" for folder in ("depth_maps", "normal_maps"))
+            if depth.is_file():
+                continue
+            for p in (depth, normal):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"4&3&1&" + np.full((3, 4), 0.3, np.float32).tobytes(order="F"))
+            calls.append(f"{kind[0]}:{name}")
+
+    monkeypatch.setattr(M, "prepare", prepare)
+    monkeypatch.setattr(M, "run", run)
+    monkeypatch.setattr(M, "tool_identity", lambda: ("fixed-colmap", 1, 2))
+    monkeypatch.setattr(M, "colmap_executable", lambda: "colmap.exe")
+    asked = []
+
+    def refuse(views):
+        asked.append(sorted(v.id for v in views))
+        return True
+
+    views = M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config, stop_early=refuse)
+    probe = asked[0]
+    assert len(probe) == 3 and sorted(v.id for v in views) == probe
+    assert probe == M.select_views(poses, 3, np.median(sfm.points, axis=0))
+    assert calls == ["undistort", *[f"p:{n}" for n in names], *[f"g:{names[i]}" for i in probe]]
+    assert (tmp_path / "inputs.probe").is_file() and not (tmp_path / "inputs.sha256").exists()
+    calls.clear()
+    assert sorted(v.id for v in M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config, stop_early=refuse)) == probe
+    assert calls == []                                               # the same inputs and verdict: nothing computed
+
+    # A larger first set after a stop: its other views are computed and it is asked again, not the old set.
+    calls.clear(); asked.clear()
+    bigger = M.MvsConfig(probe_views=5)
+    views = M.run_mvs(obs, sfm, poses, 1, tmp_path, config=bigger, stop_early=refuse)
+    assert len(asked[0]) == 5 and set(probe) <= set(asked[0]) and len(views) == 5
+    assert sorted(calls) == sorted(f"g:{names[i]}" for i in asked[0] if i not in probe)
+    probe = asked[0]
+    calls.clear()
+    views = M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config, stop_early=lambda views: False)
+    assert len(views) == 8 and calls == [f"g:{n}" for i, n in enumerate(names) if i not in probe]
+    assert (tmp_path / "inputs.sha256").is_file() and not (tmp_path / "inputs.probe").exists()
+    calls.clear()
+    assert len(M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config, stop_early=refuse)) == 8 and calls == []
+
+    # Without a caller that may stop, or with the probe off, the passes run as before and give the same identity.
+    (tmp_path / "inputs.sha256").unlink()
+    import shutil
+    shutil.rmtree(tmp_path / "dense")
+    calls.clear()
+    M.run_mvs(obs, sfm, poses, 1, tmp_path, config=M.MvsConfig(probe_views=0), stop_early=refuse)
+    assert calls == ["undistort", *[f"p:{n}" for n in names], *[f"g:{n}" for n in names]]
+    assert M._settings(M.MvsConfig(probe_views=0)) == M._settings(M.MvsConfig())

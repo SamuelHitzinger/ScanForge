@@ -18,7 +18,7 @@ import hashlib
 import json
 import os
 import shutil
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -27,6 +27,7 @@ import numpy as np
 from ...config import settings
 from ...pipeline.colmap_model import read_model
 from ...tools import ToolError, run
+from . import attitude as A
 from .dataset import Observations, segment_value
 from .errors import NotReconstructable
 
@@ -49,9 +50,52 @@ class SfmConfig:
     # loop closures found by image retrieval (COLMAP's vocabulary tree for these features); about 3,300
     # pairs and one minute for the same 300 views. A solve from those pairs that registers less than
     # ``recover_fraction`` of the views is not trusted to be the best possible: all pairs are matched after all.
+    # "gyro": every pair of views whose viewing directions, read from the phone's attitude, lie less than
+    # ``gyro_max_angle_deg`` apart, each view's ``gyro_nearest`` nearest in any case, and ``gyro_neighbours`` views on
+    # either side in time (``gyro_pairs``). Only where the phone's rotation is the camera's rotation in the solved
+    # frame: the scene solve of an object standing still (stationary.scene_poses; an object turned in the hand turns
+    # against the phone). Measured 2026-12-10 on the two standing duck recordings (RECONSTRUCTION.md, "The phone's
+    # gyro as a pose input"): under 45 deg is 28-32 % of the pairs and keeps 98-100 % of those with 100 or more
+    # inliers; poses and model scores as with all pairs. Each view's 30 nearest instead (16 %) drops most pairs at
+    # 30-45 deg, the wide ones, and the held-out duck's model came out up to 1.41 % small. A view without attitude
+    # is matched with all others; every pair is matched after a solve that registers less than ``recover_fraction``.
+    # "anchors": pairs chosen from time and from the matches themselves, no attitude needed (``anchor_pairs``):
+    # ``anchor_count`` views evenly spaced in time matched with each other; every view with the next one in time, and
+    # every other view with the ``anchor_links`` anchors before and after it; then, once those are matched, each with
+    # the ``anchor_expand`` anchors that share the most verified matches with its best-matched anchor. For the object
+    # solve of an object turned in the hand (stationary.object_poses). Measured 2026-12-11 on the saved all-pairs
+    # databases of fixture_b, turn_a and the duck turned in the hand (IPHONE-PIPELINE-PLAN.md 7.1, arm "CX"): 6-8 % of
+    # the pairs (about 2,000 for 233-264 views), every view registered, poses as close to truth as with all pairs, in
+    # three runs of three. Pairs by time alone misplaced 7 views of the duck; the expansion links a stretch of the
+    # recording to an earlier pass over the same side.
+    # When ``direction_count`` is not 0 (off by default), the views are solved once from those pairs and matched by the
+    # direction they look from (``direction_pairs``): ``direction_count`` views spread over the directions matched
+    # with each other, every view with its ``direction_links`` nearest of them and its ``direction_neighbours``
+    # nearest views, and the views solved again from all pairs. Measured 2026-12-11 (RECONSTRUCTION.md, "Anchor and
+    # direction pairs"): the anchor pairs alone doubled the pose error of the partial turn fixture_b_smoke (ADD
+    # median 0.25-0.28 against 0.12-0.16 mm with all pairs, three runs each; two suite rebuilds failed on surface)
+    # and gave the hand-turned duck one bad solve in three; with the direction pairs 0.12-0.17 mm and no bad solve,
+    # equal on fixture_b and turn_a, for about 1,500 more pairs and a second mapper run.
+    # With ``anchor_min_views`` views or fewer every pair is matched. In the pipeline the direction pairs did not
+    # carry over to fixture_b_smoke (100 views, a partial turn): its solve stayed at ADD 0.24 mm against truth
+    # (all pairs 0.13-0.17), 0.19-0.31 in five more mapper runs on that database, and the case failed again; all
+    # pairs cost about 30 s more there. The saving is on the long scans (230-260 views: 7 -> 1.5 minutes).
+    # The direction step is off: in one pipeline build each, fixture_b passed with it (pose solve 148 s against 87 s)
+    # and the duck failed (reference-to-model p90 3.99 mm), where both passed on anchor pairs alone; the mapper
+    # differs from run to run, and no reliable gain was seen for the second solve's cost.
     pairs: str = "exhaustive"
     overlap: int = 10
     recover_fraction: float = 0.9
+    gyro_max_angle_deg: float = 45.0
+    gyro_nearest: int = 10
+    gyro_neighbours: int = 10
+    anchor_count: int = 40
+    anchor_links: int = 2
+    anchor_expand: int = 3
+    anchor_min_views: int = 150
+    direction_count: int = 0                    # 40 with the step on
+    direction_links: int = 4
+    direction_neighbours: int = 4
     # Longest image side the feature network sees. None leaves COLMAP's own default, which reduces every image to
     # 1600 px for ALIKED (measured 2026-11-18 with COLMAP 4.2.1: a 1920 px frame gives the same 789 features with
     # the default and with 1600, 997 at 1920; a 4032 px frame 802 with the default, 2262 at 4032). Every solve
@@ -74,6 +118,14 @@ def config_identity(config: SfmConfig) -> dict:
     if settings.get("max_image_side") is None:
         settings.pop("max_image_side", None)
     settings.pop("match_engine", None)            # the commands say which matcher ran (and with which network)
+    if settings.get("pairs") != "gyro":           # added 2026-12-10; they mean nothing for other pairs
+        settings.pop("gyro_max_angle_deg", None)
+        settings.pop("gyro_nearest", None)
+        settings.pop("gyro_neighbours", None)
+    if settings.get("pairs") != "anchors":        # added 2026-12-11; likewise
+        for name in ("anchor_count", "anchor_links", "anchor_expand", "anchor_min_views", "direction_count",
+                     "direction_links", "direction_neighbours"):
+            settings.pop(name, None)
     return settings
 
 
@@ -327,11 +379,154 @@ def run_batched(args: list[str], log: Path, cancel=None) -> dict:
     return record
 
 
+PAIRS_FILE = "pairs.txt"                   # the pair list of "gyro" and "anchors" pairs, beside the database
+MORE_PAIRS_FILE = "pairs_more.txt"         # "anchors": the pairs its expansion adds once the first list is matched
+EXPAND = "@anchor_expansion"               # marks that step in a command list
+DIRECTION_PAIRS_FILE = "pairs_direction.txt"   # "anchors": the pairs chosen by direction after the first solve
+DIRECTIONS = "@direction_pairs"            # marks that step: the first solve's model is read and pairs chosen
+REDUCED = ("gyro", "anchors")              # pair modes matched from a list
+
+
+def gyro_pairs(obs, frame_ids, max_angle_deg: float, nearest: int, neighbours: int) -> list[tuple[int, int]] | None:
+    """Frame pairs worth matching for a scene solve, from the phone's attitude alone: every pair whose viewing
+    directions lie less than ``max_angle_deg`` apart (views that look at the same side of the object, also across
+    a loop; the wide ones among them pin the geometry), each view's ``nearest`` nearest whatever their angle (a
+    view far from all others still gets pairs), and ``neighbours`` views on either side in time. A view without attitude
+    (a dropped sample) is matched with every other view: the gyro cannot vouch for it. None when fewer than
+    two views carry one: then all pairs are matched. The heading of the attitude drifts slowly (about 0.5 deg
+    a minute, measured), far below the spacing that decides which views are near."""
+    ids = sorted(int(i) for i in frame_ids)
+    rotations = A.camera_rotations(obs, ids)
+    known = [r for r, i in enumerate(ids) if i in rotations]
+    if len(known) < 2:
+        return None
+    axes = np.stack([np.asarray(rotations[ids[r]], float)[:3, 2] for r in known])   # camera z, reference frame
+    cosine = axes @ axes.T
+    np.fill_diagonal(cosine, -np.inf)
+    pairs = set()
+    close = np.cos(np.radians(max_angle_deg))
+    for row, r in enumerate(known):
+        for c in np.nonzero(cosine[row] > close)[0]:
+            pairs.add((min(r, known[c]), max(r, known[c])))
+        for c in np.argsort(-cosine[row], kind="stable")[:min(nearest, len(known) - 1)]:   # never the view itself
+            pairs.add((min(r, known[c]), max(r, known[c])))
+    for r in set(range(len(ids))) - set(known):
+        pairs.update((min(r, c), max(r, c)) for c in range(len(ids)) if c != r)
+    for r in range(len(ids)):
+        pairs.update((r, c) for c in range(r + 1, min(r + neighbours + 1, len(ids))))
+    return sorted((ids[a], ids[b]) for a, b in pairs)
+
+
+def anchor_pairs(frame_ids, count: int, links: int) -> tuple[list[tuple[int, int]], list[int], dict] | None:
+    """(pairs, anchors, each other view's linked anchors) of the "anchors" rule before its expansion: ``count``
+    views evenly spaced in time, all pairs among them; every view with the next one in time; every other view with
+    the ``links`` anchors before and the ``links`` after it. None when there are no more views than anchors: then
+    every pair is matched."""
+    ids = sorted(int(i) for i in frame_ids)
+    n = len(ids)
+    if n <= count:
+        return None
+    pos = sorted(set(np.round(np.linspace(0, n - 1, count)).astype(int).tolist()))
+    anchors = [ids[p] for p in pos]
+    pairs = {(a, b) for x, a in enumerate(anchors) for b in anchors[x + 1:]}
+    pairs.update((ids[t], ids[t + 1]) for t in range(n - 1))
+    linked, at = {}, set(pos)
+    for t, i in enumerate(ids):
+        if t in at:
+            continue
+        near = [p for p in pos if p < t][-links:] + [p for p in pos if p > t][:links]
+        linked[i] = [ids[p] for p in near]
+        pairs.update((min(i, a), max(i, a)) for a in linked[i])
+    return sorted(pairs), anchors, linked
+
+
+MAX_IMAGE_ID = 2147483647                  # COLMAP's pair_id: smaller image id * this + larger image id
+
+
+def verified_matches(database: Path) -> tuple[dict, dict]:
+    """(frame id -> image id, pair_id -> verified inlier count) of a COLMAP database."""
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{Path(database).as_posix()}?mode=ro", uri=True)
+    try:
+        images = {int(Path(name).stem.split("_")[1]): int(i)
+                  for i, name in con.execute("select image_id, name from images")}
+        inliers = {int(p): int(r) for p, r in con.execute("select pair_id, rows from two_view_geometries")}
+    finally:
+        con.close()
+    return images, inliers
+
+
+def _pair_id(a: int, b: int) -> int:
+    return min(a, b) * MAX_IMAGE_ID + max(a, b)
+
+
+def anchor_expansion(database: Path, anchors: list[int], linked: dict, expand: int, listed) -> list[tuple[int, int]]:
+    """The expansion of the "anchors" rule, from the verified matches of the first list: each non-anchor view with
+    the ``expand`` anchors that share the most inliers with its best-matched linked anchor. Pairs already listed are
+    left out."""
+    images, inliers = verified_matches(database)
+
+    def count(a, b):
+        return inliers.get(_pair_id(images[a], images[b]), 0) if a in images and b in images else 0
+
+    done, pairs = {(min(a, b), max(a, b)) for a, b in listed}, set()
+    for view, near in linked.items():
+        best = max(near, key=lambda a: count(view, a))                 # the first of equals: deterministic
+        for other in sorted((b for b in anchors if b != best), key=lambda b: -count(best, b))[:expand]:
+            pair = (min(view, other), max(view, other))
+            if pair not in done:
+                pairs.add(pair)
+    return sorted(pairs)
+
+
+def direction_pairs(poses: dict, count: int, links: int, neighbours: int, listed) -> list[tuple[int, int]]:
+    """Pairs by the direction each solved view looks from (its optical axis in the solve's frame): ``count`` views
+    spread over the directions by farthest-point sampling, all pairs among them; every view with its ``links``
+    nearest of them and its ``neighbours`` nearest views. Pairs already listed are left out."""
+    ids = sorted(int(i) for i in poses)
+    if len(ids) < 2 or count <= 0:
+        return []
+    dirs = np.array([np.asarray(poses[i], float)[:3, :3].T @ np.array([0.0, 0.0, 1.0]) for i in ids])
+    angle = np.arccos(np.clip(dirs @ dirs.T, -1.0, 1.0))
+    chosen, dist = [0], angle[0].copy()
+    while len(chosen) < min(count, len(ids)):
+        j = int(np.argmax(dist))
+        if dist[j] <= 0:                                   # every other view looks from a chosen direction
+            break
+        chosen.append(j)
+        dist = np.minimum(dist, angle[j])
+    pairs = {(ids[a], ids[b]) for x, a in enumerate(chosen) for b in chosen[x + 1:]}
+    for v in range(len(ids)):
+        near = sorted((a for a in chosen if a != v), key=lambda a: (angle[v, a], a))[:links]
+        close = [int(u) for u in np.argsort(angle[v], kind="stable") if u != v][:neighbours]
+        pairs.update((ids[min(v, u)], ids[max(v, u)]) for u in [*near, *close])
+    done = {(min(a, b), max(a, b)) for a, b in listed}
+    return sorted(p for p in pairs if p not in done)
+
+
+def _write_pairs(path: Path, pairs, names: dict) -> None:
+    path.write_text("".join(f"{names[a]} {names[b]}\n" for a, b in pairs), encoding="utf-8")
+
+
+def _importer(database: str, config: SfmConfig, pair_file: str) -> list[str]:
+    return ["matches_importer", "--database_path", database,
+            "--match_list_path", str(Path(database).parent / pair_file), "--match_type", "pairs",
+            "--FeatureMatching.type", config.matcher, "--default_random_seed", str(config.seed)]
+
+
 def _matcher(database: str, config: SfmConfig, *, exhaustive: bool = False) -> list[list[str]]:
     """The matching commands. Sequential pairs without loop closures split a full turn into several
-    models (measured), so without the vocabulary tree all pairs are matched."""
+    models (measured), so without the vocabulary tree all pairs are matched. "gyro" pairs are matched
+    from the list ``run_sfm`` writes beside the database; "anchors" pairs from that list, then from the
+    list its expansion writes."""
     common = ["--database_path", database, "--FeatureMatching.type", config.matcher,
               "--default_random_seed", str(config.seed)]
+    if config.pairs == "gyro" and not exhaustive:
+        return [_importer(database, config, PAIRS_FILE)]
+    if config.pairs == "anchors" and not exhaustive:
+        return [_importer(database, config, PAIRS_FILE), [EXPAND, database],
+                _importer(database, config, MORE_PAIRS_FILE)]
     tree = vocabulary_tree() if config.pairs == "sequential" and not exhaustive else None
     if tree is None:
         return _exhaustive(database, config)
@@ -341,9 +536,21 @@ def _matcher(database: str, config: SfmConfig, *, exhaustive: bool = False) -> l
 
 
 def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[str]]]:
-    """(progress, text, COLMAP arguments) of the pose solve, in order."""
+    """(progress, text, COLMAP arguments) of the pose solve, in order. The last is always the mapper."""
     database, seed = str(work / "database.db"), str(config.seed)
     params = f"{K[0, 0]},{K[1, 1]},{K[0, 2] + 0.5},{K[1, 2] + 0.5}"
+    mapper = ["mapper", "--database_path", database, "--image_path", str(work / "images"),
+              "--output_path", str(work / "sparse"), "--Mapper.ba_refine_focal_length", "0",
+              "--Mapper.ba_refine_principal_point", "0", "--Mapper.ba_refine_extra_params", "0",
+              "--Mapper.min_num_matches", str(config.min_num_matches),
+              "--Mapper.init_min_tri_angle", str(config.init_min_tri_angle), "--Mapper.multiple_models", "1",
+              "--default_random_seed", seed]
+    directions = []
+    if config.pairs == "anchors" and config.direction_count > 0:
+        directions = [(0.55, "Choosing views by direction",
+                       [DIRECTIONS, database, str(config.direction_count), str(config.direction_links),
+                        str(config.direction_neighbours)]),
+                      (0.6, "Matching views by direction", _importer(database, config, DIRECTION_PAIRS_FILE))]
     return [
         (0.05, "Finding surface features",
          ["feature_extractor", "--database_path", database, "--image_path", str(work / "images"),
@@ -352,15 +559,11 @@ def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[s
           "--FeatureExtraction.type", config.feature, "--AlikedExtraction.max_num_features", str(config.max_features),
           "--AlikedExtraction.min_score", str(config.min_score), "--default_random_seed", seed,
           *(["--FeatureExtraction.max_image_size", str(config.max_image_side)] if config.max_image_side else [])]),
-        *[(0.2 if n == 0 else 0.6, "Matching views" if n == 0 else "Checking matches", args)
+        *[(0.2 if n == 0 else (0.3 if directions else 0.6), "Matching views" if n == 0 else "Checking matches", args)
           for n, args in enumerate(_matcher(database, config))],
-        (0.7, "Solving camera poses",
-         ["mapper", "--database_path", database, "--image_path", str(work / "images"),
-          "--output_path", str(work / "sparse"), "--Mapper.ba_refine_focal_length", "0",
-          "--Mapper.ba_refine_principal_point", "0", "--Mapper.ba_refine_extra_params", "0",
-          "--Mapper.min_num_matches", str(config.min_num_matches),
-          "--Mapper.init_min_tri_angle", str(config.init_min_tri_angle), "--Mapper.multiple_models", "1",
-          "--default_random_seed", seed]),
+        *([(0.4, "Solving camera poses from the first pairs", mapper)] if directions else []),
+        *directions,
+        (0.7, "Solving camera poses" if not directions else "Solving camera poses again", mapper),
     ]
 
 
@@ -387,6 +590,8 @@ def _fingerprint(work: Path, kept, size, K, segment, config: SfmConfig, revision
         for path in sorted((work / folder).iterdir()):
             digest.update(path.name.encode())
             digest.update(path.read_bytes())
+    if config.pairs in REDUCED:
+        digest.update((work / PAIRS_FILE).read_bytes())
     return digest.hexdigest()
 
 
@@ -513,7 +718,12 @@ def continue_solve(work: Path, first: SfmResult, keep, *, config: SfmConfig | No
     names = {int(p.stem.split("_")[1]): p.name for p in images.iterdir()}
     again = work / "again"
     colmap, env, log = str(colmap_executable()), tool_env(), work / "colmap.log"
+    # A first pass from "anchors" pairs matched each view with a few anchors only. The views taken out are matched
+    # with every anchor before they are registered again, so that each can attach to any side of the trusted model.
+    anchors = first.stats.get("anchors") if first.stats.get("pairs") == "anchors" else None
+    extra = [_importer(str(database), config, "again/pairs.txt")] if anchors else []
     commands = [
+        *extra,
         ["image_deleter", "--input_path", str(source), "--output_path", str(again / "kept"),
          "--image_names_path", str(again / "remove.txt")],
         ["mapper", "--database_path", str(database), "--image_path", str(images),
@@ -544,9 +754,16 @@ def continue_solve(work: Path, first: SfmResult, keep, *, config: SfmConfig | No
     for folder in ("kept", "model", "text"):
         (again / folder).mkdir(parents=True)
     (again / "remove.txt").write_text("\n".join(names[i] for i in remove) + "\n", encoding="utf-8")
+    if anchors:
+        images, inliers = verified_matches(database)
+        more = sorted({(min(v, a), max(v, a)) for v in remove for a in anchors
+                       if v != a and v in images and a in images and _pair_id(images[v], images[a]) not in inliers})
+        _write_pairs(again / "pairs.txt", more, names)
     if progress:
         progress(0.2, "Registering the views that did not fit again")
     for args in commands:
+        if args[0] == "matches_importer" and not (again / "pairs.txt").read_text().strip():
+            continue
         run([colmap, *args], log, env=env, cancel=cancel)
     result = _read(again / "text", first.K, first.size)
     if not set(keep) <= set(result.poses):                 # not a continuation of the trusted model: nothing to offer
@@ -584,10 +801,25 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
     ids = list(frame_ids) if frame_ids is not None else select_frames(obs, segment, config)
     kept, size = prepare(obs, ids, segment, work, config)
     K = obs.K_for(size)
+    pair_list, requested, plan, expanded, by_direction, first_models = None, config.pairs, None, None, None, None
+    (work / PAIRS_FILE).unlink(missing_ok=True)
+    (work / MORE_PAIRS_FILE).unlink(missing_ok=True)
+    (work / DIRECTION_PAIRS_FILE).unlink(missing_ok=True)
+    names = {int(p.stem.split("_")[1]): p.name for p in (work / "images").iterdir()}      # as prepare wrote them
+    if config.pairs == "gyro":
+        pair_list = gyro_pairs(obs, kept, config.gyro_max_angle_deg, config.gyro_nearest, config.gyro_neighbours)
+    elif config.pairs == "anchors":
+        plan = anchor_pairs(kept, config.anchor_count, config.anchor_links) if len(kept) > config.anchor_min_views else None
+        pair_list = None if plan is None else plan[0]
+    if config.pairs in REDUCED:
+        if pair_list is None:
+            config = replace(config, pairs="exhaustive")          # nothing to choose by, or few views: every pair
+        else:
+            _write_pairs(work / PAIRS_FILE, pair_list, names)
     commands = _commands(work, K, config)
     stamp = work / "inputs.sha256"
-    sequential = commands[1][2][0] == "sequential_matcher"
-    recover = _matcher(str(work / "database.db"), config, exhaustive=True) if sequential else []
+    reduced = {"sequential_matcher": "sequential", "matches_importer": config.pairs}.get(commands[1][2][0])
+    recover = _matcher(str(work / "database.db"), config, exhaustive=True) if reduced else []
     # A sequential solve may fall back on all pairs: when that fallback is the batched matcher (its network and
     # weights), it belongs to the identity; COLMAP's own fallback was always implied, so older stamps stay valid.
     fingerprint = _fingerprint(work, kept, size, K, segment, config, obs.revision,
@@ -606,9 +838,19 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
         """One COLMAP step. The mapper of COLMAP 4 exits with an error when it builds no model at all
         ("Failed to create any sparse model"; measured 2026-11-14 on suite case feature_covered, where it
         stopped the run); that is a result here, no model, and the refusal below says why."""
+        nonlocal expanded
         if args[0] == BATCHED:
             run_batched(args, log, cancel)
             return
+        if args[0] == EXPAND:
+            expanded = anchor_expansion(Path(args[1]), plan[1], plan[2], config.anchor_expand, pair_list)
+            _write_pairs(work / MORE_PAIRS_FILE, expanded, names)
+            return
+        if args[0] == "matches_importer" and not Path(args[args.index("--match_list_path") + 1]).read_text().strip():
+            return                                           # an empty list: nothing to match
+        if args[0] == "mapper":                              # each mapper run starts from no model
+            shutil.rmtree(work / "sparse", ignore_errors=True)
+            (work / "sparse").mkdir()
         try:
             run([colmap, *args], log, env=env, cancel=cancel)
         except ToolError as exc:
@@ -630,13 +872,28 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
                 best = result
         return best, models
 
+    kept_first = None
     for fraction, text, args in commands:
+        if args[0] == DIRECTIONS:
+            # The first solve places the views; a poor one goes to the recovery below as it is, and a solve the
+            # direction pairs add nothing to is kept.
+            best, first_models = models_solved()
+            if best is None or len(best.poses) < config.recover_fraction * len(kept):
+                kept_first = best, first_models
+                break
+            by_direction = direction_pairs(best.poses, int(args[2]), int(args[3]), int(args[4]),
+                                           [*pair_list, *(expanded or [])])
+            if not by_direction:
+                kept_first = best, first_models
+                break
+            _write_pairs(work / DIRECTION_PAIRS_FILE, by_direction, names)
+            continue
         if progress:
             progress(fraction, text)
         colmap_run(args)
-    best, models = models_solved()
-    matched = "sequential" if sequential else "exhaustive"
-    if matched == "sequential" and (best is None or len(best.poses) < config.recover_fraction * len(kept)):
+    best, models = kept_first or models_solved()
+    matched = reduced or "exhaustive"
+    if reduced and (best is None or len(best.poses) < config.recover_fraction * len(kept)):
         # Fewer pairs were not enough here (or the capture is a hard one): the pairs already matched stay
         # in the database, the rest are added, and the views are mapped again from all of them.
         first = models
@@ -650,7 +907,7 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
             progress(0.9, "Solving camera poses again")
         colmap_run(commands[-1][2])
         best, models = models_solved()
-        matched = {"first": "sequential", "then": "exhaustive", "models_from_sequential_pairs": first}
+        matched = {"first": reduced, "then": "exhaustive", f"models_from_{reduced}_pairs": first}
     if best is None or len(best.poses) < max(3, config.min_model_fraction * len(kept)):
         summary = database_summary(work / "database.db", config.min_num_matches)
         (work / "diagnosis.json").write_text(json.dumps(
@@ -663,6 +920,11 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
         "config": asdict(config), "segment": segment, "frames_selected": len(ids), "frames_used": len(kept),
         "frames_registered": len(best.poses), "unregistered": sorted(set(kept) - set(best.poses)),
         "points": int(len(best.points)), "models": models, "pairs": matched,
+        "pairs_requested": requested,
+        "pairs_listed": None if pair_list is None else len(pair_list) + len(expanded or []) + len(by_direction or []),
+        **({"pairs_by_direction": len(by_direction or []), "first_solve_models": first_models}
+           if first_models is not None else {}),
+        **({"anchors": list(plan[1])} if plan is not None else {}),
         "matching": "batched" if any(args[0] == BATCHED for _, _, args in commands)
         or (isinstance(matched, dict) and any(args[0] == BATCHED for args in recover)) else "colmap",
         "mean_reprojection_px": float(best.point_error_px.mean()) if len(best.points) else None,
