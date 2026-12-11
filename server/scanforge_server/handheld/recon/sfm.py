@@ -68,6 +68,14 @@ class SfmConfig:
     # the pairs (about 2,000 for 233-264 views), every view registered, poses as close to truth as with all pairs, in
     # three runs of three. Pairs by time alone misplaced 7 views of the duck; the expansion links a stretch of the
     # recording to an earlier pass over the same side.
+    # Then, when ``direction_count`` is not 0, the views are solved once from those pairs and matched again by the
+    # direction they look from (``direction_pairs``): ``direction_count`` views spread over the directions matched
+    # with each other, every view with its ``direction_links`` nearest of them and its ``direction_neighbours``
+    # nearest views, and the views solved again from all pairs. Measured 2026-12-11 (RECONSTRUCTION.md, "Anchor and
+    # direction pairs"): the anchor pairs alone doubled the pose error of the partial turn fixture_b_smoke (ADD
+    # median 0.25-0.28 against 0.12-0.16 mm with all pairs, three runs each; two suite rebuilds failed on surface)
+    # and gave the hand-turned duck one bad solve in three; with the direction pairs 0.12-0.17 mm and no bad solve,
+    # equal on fixture_b and turn_a, for about 1,500 more pairs and a second mapper run.
     pairs: str = "exhaustive"
     overlap: int = 10
     recover_fraction: float = 0.9
@@ -77,6 +85,9 @@ class SfmConfig:
     anchor_count: int = 40
     anchor_links: int = 2
     anchor_expand: int = 3
+    direction_count: int = 40
+    direction_links: int = 4
+    direction_neighbours: int = 4
     # Longest image side the feature network sees. None leaves COLMAP's own default, which reduces every image to
     # 1600 px for ALIKED (measured 2026-11-18 with COLMAP 4.2.1: a 1920 px frame gives the same 789 features with
     # the default and with 1600, 997 at 1920; a 4032 px frame 802 with the default, 2262 at 4032). Every solve
@@ -104,7 +115,8 @@ def config_identity(config: SfmConfig) -> dict:
         settings.pop("gyro_nearest", None)
         settings.pop("gyro_neighbours", None)
     if settings.get("pairs") != "anchors":        # added 2026-12-11; likewise
-        for name in ("anchor_count", "anchor_links", "anchor_expand"):
+        for name in ("anchor_count", "anchor_links", "anchor_expand", "direction_count", "direction_links",
+                     "direction_neighbours"):
             settings.pop(name, None)
     return settings
 
@@ -362,6 +374,8 @@ def run_batched(args: list[str], log: Path, cancel=None) -> dict:
 PAIRS_FILE = "pairs.txt"                   # the pair list of "gyro" and "anchors" pairs, beside the database
 MORE_PAIRS_FILE = "pairs_more.txt"         # "anchors": the pairs its expansion adds once the first list is matched
 EXPAND = "@anchor_expansion"               # marks that step in a command list
+DIRECTION_PAIRS_FILE = "pairs_direction.txt"   # "anchors": the pairs chosen by direction after the first solve
+DIRECTIONS = "@direction_pairs"            # marks that step: the first solve's model is read and pairs chosen
 REDUCED = ("gyro", "anchors")              # pair modes matched from a list
 
 
@@ -458,6 +472,31 @@ def anchor_expansion(database: Path, anchors: list[int], linked: dict, expand: i
     return sorted(pairs)
 
 
+def direction_pairs(poses: dict, count: int, links: int, neighbours: int, listed) -> list[tuple[int, int]]:
+    """Pairs by the direction each solved view looks from (its optical axis in the solve's frame): ``count`` views
+    spread over the directions by farthest-point sampling, all pairs among them; every view with its ``links``
+    nearest of them and its ``neighbours`` nearest views. Pairs already listed are left out."""
+    ids = sorted(int(i) for i in poses)
+    if len(ids) < 2 or count <= 0:
+        return []
+    dirs = np.array([np.asarray(poses[i], float)[:3, :3].T @ np.array([0.0, 0.0, 1.0]) for i in ids])
+    angle = np.arccos(np.clip(dirs @ dirs.T, -1.0, 1.0))
+    chosen, dist = [0], angle[0].copy()
+    while len(chosen) < min(count, len(ids)):
+        j = int(np.argmax(dist))
+        if dist[j] <= 0:                                   # every other view looks from a chosen direction
+            break
+        chosen.append(j)
+        dist = np.minimum(dist, angle[j])
+    pairs = {(ids[a], ids[b]) for x, a in enumerate(chosen) for b in chosen[x + 1:]}
+    for v in range(len(ids)):
+        near = sorted((a for a in chosen if a != v), key=lambda a: (angle[v, a], a))[:links]
+        close = [int(u) for u in np.argsort(angle[v], kind="stable") if u != v][:neighbours]
+        pairs.update((ids[min(v, u)], ids[max(v, u)]) for u in [*near, *close])
+    done = {(min(a, b), max(a, b)) for a, b in listed}
+    return sorted(p for p in pairs if p not in done)
+
+
 def _write_pairs(path: Path, pairs, names: dict) -> None:
     path.write_text("".join(f"{names[a]} {names[b]}\n" for a, b in pairs), encoding="utf-8")
 
@@ -489,9 +528,21 @@ def _matcher(database: str, config: SfmConfig, *, exhaustive: bool = False) -> l
 
 
 def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[str]]]:
-    """(progress, text, COLMAP arguments) of the pose solve, in order."""
+    """(progress, text, COLMAP arguments) of the pose solve, in order. The last is always the mapper."""
     database, seed = str(work / "database.db"), str(config.seed)
     params = f"{K[0, 0]},{K[1, 1]},{K[0, 2] + 0.5},{K[1, 2] + 0.5}"
+    mapper = ["mapper", "--database_path", database, "--image_path", str(work / "images"),
+              "--output_path", str(work / "sparse"), "--Mapper.ba_refine_focal_length", "0",
+              "--Mapper.ba_refine_principal_point", "0", "--Mapper.ba_refine_extra_params", "0",
+              "--Mapper.min_num_matches", str(config.min_num_matches),
+              "--Mapper.init_min_tri_angle", str(config.init_min_tri_angle), "--Mapper.multiple_models", "1",
+              "--default_random_seed", seed]
+    directions = []
+    if config.pairs == "anchors" and config.direction_count > 0:
+        directions = [(0.55, "Choosing views by direction",
+                       [DIRECTIONS, database, str(config.direction_count), str(config.direction_links),
+                        str(config.direction_neighbours)]),
+                      (0.6, "Matching views by direction", _importer(database, config, DIRECTION_PAIRS_FILE))]
     return [
         (0.05, "Finding surface features",
          ["feature_extractor", "--database_path", database, "--image_path", str(work / "images"),
@@ -500,15 +551,11 @@ def _commands(work: Path, K, config: SfmConfig) -> list[tuple[float, str, list[s
           "--FeatureExtraction.type", config.feature, "--AlikedExtraction.max_num_features", str(config.max_features),
           "--AlikedExtraction.min_score", str(config.min_score), "--default_random_seed", seed,
           *(["--FeatureExtraction.max_image_size", str(config.max_image_side)] if config.max_image_side else [])]),
-        *[(0.2 if n == 0 else 0.6, "Matching views" if n == 0 else "Checking matches", args)
+        *[(0.2 if n == 0 else (0.3 if directions else 0.6), "Matching views" if n == 0 else "Checking matches", args)
           for n, args in enumerate(_matcher(database, config))],
-        (0.7, "Solving camera poses",
-         ["mapper", "--database_path", database, "--image_path", str(work / "images"),
-          "--output_path", str(work / "sparse"), "--Mapper.ba_refine_focal_length", "0",
-          "--Mapper.ba_refine_principal_point", "0", "--Mapper.ba_refine_extra_params", "0",
-          "--Mapper.min_num_matches", str(config.min_num_matches),
-          "--Mapper.init_min_tri_angle", str(config.init_min_tri_angle), "--Mapper.multiple_models", "1",
-          "--default_random_seed", seed]),
+        *([(0.4, "Solving camera poses from the first pairs", mapper)] if directions else []),
+        *directions,
+        (0.7, "Solving camera poses" if not directions else "Solving camera poses again", mapper),
     ]
 
 
@@ -746,9 +793,10 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
     ids = list(frame_ids) if frame_ids is not None else select_frames(obs, segment, config)
     kept, size = prepare(obs, ids, segment, work, config)
     K = obs.K_for(size)
-    pair_list, requested, plan, expanded = None, config.pairs, None, None
+    pair_list, requested, plan, expanded, by_direction, first_models = None, config.pairs, None, None, None, None
     (work / PAIRS_FILE).unlink(missing_ok=True)
     (work / MORE_PAIRS_FILE).unlink(missing_ok=True)
+    (work / DIRECTION_PAIRS_FILE).unlink(missing_ok=True)
     names = {int(p.stem.split("_")[1]): p.name for p in (work / "images").iterdir()}      # as prepare wrote them
     if config.pairs == "gyro":
         pair_list = gyro_pairs(obs, kept, config.gyro_max_angle_deg, config.gyro_nearest, config.gyro_neighbours)
@@ -792,6 +840,9 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
             return
         if args[0] == "matches_importer" and not Path(args[args.index("--match_list_path") + 1]).read_text().strip():
             return                                           # an empty list: nothing to match
+        if args[0] == "mapper":                              # each mapper run starts from no model
+            shutil.rmtree(work / "sparse", ignore_errors=True)
+            (work / "sparse").mkdir()
         try:
             run([colmap, *args], log, env=env, cancel=cancel)
         except ToolError as exc:
@@ -813,11 +864,26 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
                 best = result
         return best, models
 
+    kept_first = None
     for fraction, text, args in commands:
+        if args[0] == DIRECTIONS:
+            # The first solve places the views; a poor one goes to the recovery below as it is, and a solve the
+            # direction pairs add nothing to is kept.
+            best, first_models = models_solved()
+            if best is None or len(best.poses) < config.recover_fraction * len(kept):
+                kept_first = best, first_models
+                break
+            by_direction = direction_pairs(best.poses, int(args[2]), int(args[3]), int(args[4]),
+                                           [*pair_list, *(expanded or [])])
+            if not by_direction:
+                kept_first = best, first_models
+                break
+            _write_pairs(work / DIRECTION_PAIRS_FILE, by_direction, names)
+            continue
         if progress:
             progress(fraction, text)
         colmap_run(args)
-    best, models = models_solved()
+    best, models = kept_first or models_solved()
     matched = reduced or "exhaustive"
     if reduced and (best is None or len(best.poses) < config.recover_fraction * len(kept)):
         # Fewer pairs were not enough here (or the capture is a hard one): the pairs already matched stay
@@ -847,7 +913,9 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
         "frames_registered": len(best.poses), "unregistered": sorted(set(kept) - set(best.poses)),
         "points": int(len(best.points)), "models": models, "pairs": matched,
         "pairs_requested": requested,
-        "pairs_listed": None if pair_list is None else len(pair_list) + len(expanded or []),
+        "pairs_listed": None if pair_list is None else len(pair_list) + len(expanded or []) + len(by_direction or []),
+        **({"pairs_by_direction": len(by_direction or []), "first_solve_models": first_models}
+           if first_models is not None else {}),
         **({"anchors": list(plan[1])} if plan is not None else {}),
         "matching": "batched" if any(args[0] == BATCHED for _, _, args in commands)
         or (isinstance(matched, dict) and any(args[0] == BATCHED for args in recover)) else "colmap",

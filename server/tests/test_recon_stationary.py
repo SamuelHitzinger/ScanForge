@@ -1181,7 +1181,8 @@ def test_anchor_expansion_follows_the_matches_of_the_best_linked_anchor(tmp_path
 
 def test_anchor_pairs_are_matched_in_two_lists_and_all_pairs_when_they_do_not_connect(tmp_path, monkeypatch):
     """COLMAP matches the first list, the expansion reads those matches and writes the second, COLMAP matches that;
-    a model that registers too few views is followed by all pairs and the mapper once more. Unchanged: reused."""
+    the views are solved, matched again by direction and solved once more. A first solve that registers too few
+    views is followed by all pairs and the mapper once more instead. Unchanged: reused."""
     sfm = module("sfm")
     capture = Capture(walk())
     obs = SimpleNamespace(K_for=lambda size: K, revision="r", manifest=capture.manifest)
@@ -1224,12 +1225,15 @@ def test_anchor_pairs_are_matched_in_two_lists_and_all_pairs_when_they_do_not_co
     anchored = sfm.SfmConfig(pairs="anchors", anchor_count=10)
     solved = sfm.run_sfm(obs, 1, tmp_path / "a", config=anchored, frame_ids=ids, reuse=True)
     assert steps == ["feature_extractor", "matches_importer:pairs.txt", "matches_importer:pairs_more.txt", "mapper",
-                     "model_converter"]
+                     "model_converter", "matches_importer:pairs_direction.txt", "mapper", "model_converter"]
     first, anchors, _ = sfm.anchor_pairs(ids, 10, 2)
     assert expansions == [(anchors, 3, len(first))]
     assert (tmp_path / "a" / sfm.MORE_PAIRS_FILE).read_text() == f"f_{ids[1]:06d}.jpg f_{anchors[-1]:06d}.jpg\n"
+    by_direction = sfm.direction_pairs({i: np.eye(4) for i in ids}, 40, 4, 4, [*first, (ids[1], anchors[-1])])
+    assert by_direction and len((tmp_path / "a" / sfm.DIRECTION_PAIRS_FILE).read_text().splitlines()) == len(by_direction)
     assert solved.stats["pairs"] == "anchors" and solved.stats["anchors"] == anchors
-    assert solved.stats["pairs_listed"] == len(first) + 1
+    assert solved.stats["pairs_listed"] == len(first) + 1 + len(by_direction)
+    assert solved.stats["pairs_by_direction"] == len(by_direction)
     steps.clear()
     sfm.run_sfm(obs, 1, tmp_path / "a", config=anchored, frame_ids=ids, reuse=True)
     assert steps == []                                                # the same problem: reused
@@ -1243,6 +1247,29 @@ def test_anchor_pairs_are_matched_in_two_lists_and_all_pairs_when_they_do_not_co
     steps.clear()
     sfm.run_sfm(obs, 1, tmp_path / "c", config=sfm.SfmConfig(pairs="anchors", anchor_count=len(ids)), frame_ids=ids)
     assert steps == ["feature_extractor", "exhaustive_matcher", "mapper", "model_converter"]   # few views: all pairs
+
+
+def test_direction_pairs_spread_anchors_over_the_directions_and_link_each_view_to_its_nearest():
+    """Farthest-point anchors over the viewing directions, all pairs among them; each view with its nearest anchors
+    and nearest views; listed pairs left out; views looking from one direction give no pair of a view with itself."""
+    sfm = module("sfm")
+
+    def looking(deg):                                   # optical axis (R^T z) at deg around the y axis
+        a = np.radians(deg)
+        R = np.array([[np.cos(a), 0, -np.sin(a)], [0, 1, 0], [np.sin(a), 0, np.cos(a)]])
+        T = np.eye(4)
+        T[:3, :3] = R
+        return T
+
+    poses = {0: looking(0), 1: looking(10), 2: looking(20), 3: looking(170), 4: looking(180), 5: looking(90)}
+    pairs = sfm.direction_pairs(poses, 2, 1, 1, [])
+    # anchors 0 (first) and 4 (farthest from it); 1, 2 nearest 0; 3 nearest 4; 5 equally far: the first, 0;
+    # nearest views: 0-1, 1-0, 2-1, 3-4, 4-3, 5-2 (70 deg against 80 to 3)
+    assert pairs == [(0, 1), (0, 2), (0, 4), (0, 5), (1, 2), (2, 5), (3, 4)]
+    assert sfm.direction_pairs(poses, 2, 1, 1, [(1, 0), (4, 3)]) == [(0, 2), (0, 4), (0, 5), (1, 2), (2, 5)]
+    same = sfm.direction_pairs({i: np.eye(4) for i in range(4)}, 40, 4, 4, [])
+    assert same and all(a < b for a, b in same)
+    assert sfm.direction_pairs(poses, 0, 1, 1, []) == []
 
 
 def test_second_pass_after_anchor_pairs_matches_the_removed_views_with_every_anchor(tmp_path, monkeypatch):
