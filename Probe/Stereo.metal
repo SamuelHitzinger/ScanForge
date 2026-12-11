@@ -30,6 +30,7 @@ struct StereoParams {
     float fy;
     float cx;
     float cy;
+    uint originY;      // first image row of this dispatch (the work is cut into bands of rows)
 };
 
 // Per source: plane-induced homography H = A + b * m^T with A = K R K^-1, b = K t and
@@ -107,8 +108,9 @@ kernel void stereo_eval(texture2d<float, access::read> ref [[texture(0)]],
                         texture2d<half, access::write> hyp [[texture(4)]],
                         constant StereoParams& P [[buffer(0)]],
                         constant SourceCam* cams [[buffer(1)]],
-                        uint2 gid [[thread_position_in_grid]])
+                        uint2 tid [[thread_position_in_grid]])
 {
+    const uint2 gid = uint2(tid.x, tid.y + P.originY);   // the dispatch covers one band of rows
     if (gid.x >= P.width || gid.y >= P.height) return;
     if (mask.read(gid).r < 0.5) return;   // only pixels on the object do work
 

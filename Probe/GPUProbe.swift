@@ -27,6 +27,7 @@ struct StereoParams {
     var fy: Float
     var cx: Float
     var cy: Float
+    var originY: UInt32
 }
 
 struct SourceCam {
@@ -38,12 +39,12 @@ struct SourceCam {
 struct RunResult {
     var label = ""
     var seconds = 0.0
-    var evalsPerBuffer = 0.0
+    var evalsPerBuffer = 0.0   // mean over the completed buffers
     var buffers = 0
     var errors = 0
     var gpuSeconds = 0.0
     var wallSeconds = 0.0
-    var evals: Double { Double(buffers) * evalsPerBuffer }
+    var evals = 0.0            // sum over the completed buffers
     /// Evaluations per second of GPU busy time (sum of gpuEndTime - gpuStartTime).
     var gpuRate: Double { gpuSeconds > 0 ? evals / gpuSeconds : .nan }
     /// Evaluations per second of wall-clock time (includes gaps between command buffers).
@@ -69,7 +70,31 @@ struct RunResult {
 struct DoneBuffer {
     var wallEnd: Double
     var gpu: Double
+    var evals: Double
     var ok: Bool
+}
+
+/// Hands out bands of image rows, top to bottom over the masked rows, again and again.
+final class BandCursor {
+    let top: Int
+    let bottom: Int
+    let rows: Int
+    private var y: Int
+
+    init(top: Int, bottom: Int, rows: Int) {
+        self.top = top
+        self.bottom = max(bottom, top + 1)
+        self.rows = max(1, rows)
+        y = top
+    }
+
+    func next() -> (originY: Int, rows: Int) {
+        if y >= bottom { y = top }
+        let origin = y
+        let n = min(rows, bottom - y)
+        y += n
+        return (origin, n)
+    }
 }
 
 /// Completed command buffers, appended from Metal's completion handlers under a lock.
@@ -97,6 +122,11 @@ final class GPUProbe {
     private let camBuffer: MTLBuffer
     private let base: StereoParams
     private(set) var maskedPixels = 0
+    /// maskedPrefix[y] = masked pixels in rows 0 ..< y.
+    private(set) var maskedPrefix: [Int] = []
+    /// First masked row, and one past the last masked row.
+    private(set) var maskTop = 0
+    private(set) var maskBottom = GPUProbe.height
 
     var cancelled = false
 
@@ -167,7 +197,7 @@ final class GPUProbe {
         base = StereoParams(width: UInt32(w), height: UInt32(h), hypotheses: 8, iteration: 0,
                             radius: Self.radius, step: 2, numSources: UInt32(Self.numSources),
                             sigmaSpatial: Float(Self.radius), sigmaColor: 0.2,
-                            depthMin: 0.35, depthMax: 0.65, fx: fx, fy: fx, cx: cx, cy: cy)
+                            depthMin: 0.35, depthMax: 0.65, fx: fx, fy: fx, cx: cx, cy: cy, originY: 0)
 
         // Generate the images on the GPU. Ellipse with 40 % of the image area:
         // pi * a * b = 0.4 * w * h with a = s * w / 2, b = s * h / 2 -> s = sqrt(1.6 / pi).
@@ -182,8 +212,10 @@ final class GPUProbe {
         enc.setTexture(cost, index: 3)
         enc.setBytes(&g, length: MemoryLayout<GenParams>.stride, index: 0)
         enc.setBytes(srcToRef, length: MemoryLayout<simd_float3x3>.stride * srcToRef.count, index: 1)
+        let genW = genPSO.threadExecutionWidth
+        let genH = max(1, min(8, genPSO.maxTotalThreadsPerThreadgroup / genW))
         enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1 + Self.numSources),
-                            threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+                            threadsPerThreadgroup: MTLSize(width: genW, height: genH, depth: 1))
         enc.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
@@ -191,7 +223,50 @@ final class GPUProbe {
 
         var bytes = [UInt8](repeating: 0, count: w * h)
         mask.getBytes(&bytes, bytesPerRow: w, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        maskedPixels = bytes.reduce(0) { $0 + ($1 > 127 ? 1 : 0) }
+        var prefix = [Int](repeating: 0, count: h + 1)
+        var top = -1, bottom = 0
+        for y in 0..<h {
+            var n = 0
+            let row = y * w
+            for x in 0..<w where bytes[row + x] > 127 { n += 1 }
+            prefix[y + 1] = prefix[y] + n
+            if n > 0 {
+                if top < 0 { top = y }
+                bottom = y + 1
+            }
+        }
+        maskedPrefix = prefix
+        maskedPixels = prefix[h]
+        maskTop = max(0, top)
+        maskBottom = bottom > maskTop ? bottom : h
+    }
+
+    /// Masked pixels in the band of `rows` rows starting at `originY`.
+    func maskedPixels(originY: Int, rows: Int) -> Int {
+        let y0 = max(0, min(Self.height, originY))
+        let y1 = max(y0, min(Self.height, originY + rows))
+        return maskedPrefix[y1] - maskedPrefix[y0]
+    }
+
+    /// Rows per command buffer so that one buffer takes about `target` seconds of GPU time.
+    /// A command buffer that runs for seconds can be aborted by the system and gives coarse
+    /// timing, so the image is worked through in bands. Measured on 32 rows at the mask's
+    /// widest part (the second of two runs, so pipeline warm-up is not counted).
+    func calibrateRows(hypotheses: Int, step: Int32, target: Double = 0.15) -> (rows: Int, probeSeconds: Double) {
+        let span = max(8, maskBottom - maskTop)
+        let probeRows = min(32, span)
+        let y = max(maskTop, (maskTop + maskBottom) / 2 - probeRows / 2)
+        var t = 0.0
+        for i in 0..<2 {
+            guard let cb = queue.makeCommandBuffer() else { break }
+            encodeStereo(cb, hypotheses: hypotheses, step: step, iteration: UInt32(1_000_000 + i), originY: y, rows: probeRows)
+            cb.commit()
+            cb.waitUntilCompleted()
+            t = cb.status == .completed ? cb.gpuEndTime - cb.gpuStartTime : 0
+        }
+        guard t > 0 else { return (min(8, span), t) }
+        let wanted = Int((Double(probeRows) * target / t).rounded())
+        return (max(4, min(span, wanted)), t)
     }
 
     private func threadgroup(_ pso: MTLComputePipelineState) -> MTLSize {
@@ -199,20 +274,18 @@ final class GPUProbe {
         return MTLSize(width: tw, height: max(1, min(8, pso.maxTotalThreadsPerThreadgroup / tw)), depth: 1)
     }
 
-    func stereoEvalsPerDispatch(hypotheses: Int) -> Double {
-        Double(maskedPixels * hypotheses * Self.numSources)
-    }
-
     func taps(step: Int32) -> Int {
         let n = Int(2 * Self.radius / step) + 1
         return n * n
     }
 
-    func encodeStereo(_ cb: MTLCommandBuffer, hypotheses: Int, step: Int32, iteration: UInt32) {
+    func encodeStereo(_ cb: MTLCommandBuffer, hypotheses: Int, step: Int32, iteration: UInt32,
+                      originY: Int, rows: Int) {
         var p = base
         p.hypotheses = UInt32(hypotheses)
         p.step = step
         p.iteration = iteration
+        p.originY = UInt32(originY)
         let enc = cb.makeComputeCommandEncoder()!
         enc.setComputePipelineState(stereoPSO)
         enc.setTexture(ref, index: 0)
@@ -222,7 +295,7 @@ final class GPUProbe {
         enc.setTexture(hyp, index: 4)
         enc.setBytes(&p, length: MemoryLayout<StereoParams>.stride, index: 0)
         enc.setBuffer(camBuffer, offset: 0, index: 1)
-        enc.dispatchThreads(MTLSize(width: Self.width, height: Self.height, depth: 1),
+        enc.dispatchThreads(MTLSize(width: Self.width, height: max(1, rows), depth: 1),
                             threadsPerThreadgroup: threadgroup(stereoPSO))
         enc.endEncoding()
     }
@@ -242,18 +315,18 @@ final class GPUProbe {
     }
 
     /// Commits command buffers back to back (two in flight) for `seconds`, timing each with
-    /// gpuStartTime / gpuEndTime. Every `sampleInterval` seconds it records the window's rates
-    /// and the thermal state and calls `tick(elapsed, sample)`.
-    func run(label: String, seconds: Double, evalsPerBuffer: Double, sampleInterval: Double,
+    /// gpuStartTime / gpuEndTime. `encode` fills one buffer and returns the evaluations in it.
+    /// Every `sampleInterval` seconds it records the window's rates and the thermal state and
+    /// calls `tick(elapsed, sample)`.
+    func run(label: String, seconds: Double, sampleInterval: Double,
              tick: (Double, [String: Any]) -> Void,
-             encode: (MTLCommandBuffer, UInt32) -> Void) -> RunResult {
+             encode: (MTLCommandBuffer, UInt32) -> Double) -> RunResult {
         let lock = NSLock()
         let box = DoneBox()
         let inflight = DispatchSemaphore(value: 2)
         var r = RunResult()
         r.label = label
         r.seconds = seconds
-        r.evalsPerBuffer = evalsPerBuffer
         r.worstThermal = ProcessInfo.processInfo.thermalState
 
         let start = CACurrentMediaTime()
@@ -268,11 +341,13 @@ final class GPUProbe {
             let fresh = Array(box.items[consumed...])
             consumed = box.items.count
             lock.unlock()
-            let n = Double(fresh.filter { $0.ok }.count)
-            let gpu = fresh.reduce(0) { $0 + $1.gpu }
-            let span = now - lastSampleT
-            let wallRate = n * evalsPerBuffer / span
-            let gpuRate = gpu > 0 ? n * evalsPerBuffer / gpu : Double.nan
+            let good = fresh.filter { $0.ok }
+            let n = Double(good.count)
+            let ev = good.reduce(0) { $0 + $1.evals }
+            let gpu = good.reduce(0) { $0 + $1.gpu }
+            let span = max(now - lastSampleT, 1e-6)
+            let wallRate = ev / span
+            let gpuRate = gpu > 0 ? ev / gpu : Double.nan
             let thermal = ProcessInfo.processInfo.thermalState
             if thermal.rawValue > r.worstThermal.rawValue { r.worstThermal = thermal }
             if span >= sampleInterval * 0.9 { windowWallRates.append(wallRate) }
@@ -286,11 +361,11 @@ final class GPUProbe {
         while CACurrentMediaTime() - start < seconds && !cancelled {
             inflight.wait()
             guard let cb = queue.makeCommandBuffer() else { inflight.signal(); break }
-            encode(cb, iteration)
+            let bufferEvals = encode(cb, iteration)
             iteration &+= 1
             cb.addCompletedHandler { cb in
                 let d = DoneBuffer(wallEnd: CACurrentMediaTime() - start, gpu: cb.gpuEndTime - cb.gpuStartTime,
-                                   ok: cb.status == .completed)
+                                   evals: bufferEvals, ok: cb.status == .completed)
                 lock.lock()
                 box.items.append(d)
                 lock.unlock()
@@ -316,15 +391,18 @@ final class GPUProbe {
         r.buffers = ok.count
         r.errors = all.count - ok.count
         r.gpuSeconds = ok.reduce(0) { $0 + $1.gpu }
+        r.evals = ok.reduce(0) { $0 + $1.evals }
+        r.evalsPerBuffer = ok.isEmpty ? 0 : r.evals / Double(ok.count)
         r.wallSeconds = end
         if end >= 60 {
             let first = ok.filter { $0.wallEnd <= 30 }
             let last = ok.filter { $0.wallEnd >= end - 30 }
-            r.first30Wall = Double(first.count) * evalsPerBuffer / 30
-            r.last30Wall = Double(last.count) * evalsPerBuffer / 30
+            let fe = first.reduce(0) { $0 + $1.evals }, le = last.reduce(0) { $0 + $1.evals }
+            r.first30Wall = fe / 30
+            r.last30Wall = le / 30
             let fg = first.reduce(0) { $0 + $1.gpu }, lg = last.reduce(0) { $0 + $1.gpu }
-            r.first30Gpu = fg > 0 ? Double(first.count) * evalsPerBuffer / fg : .nan
-            r.last30Gpu = lg > 0 ? Double(last.count) * evalsPerBuffer / lg : .nan
+            r.first30Gpu = fg > 0 ? fe / fg : .nan
+            r.last30Gpu = lg > 0 ? le / lg : .nan
         }
         r.minWindowWall = windowWallRates.min() ?? .nan
         return r

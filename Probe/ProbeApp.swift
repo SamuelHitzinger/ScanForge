@@ -193,13 +193,21 @@ final class ProbeModel: ObservableObject {
     private func stereoRun(_ g: GPUProbe, label: String, hypotheses: Int, step: Int32, seconds: Double,
                            sampleInterval: Double) -> RunResult {
         let taps = g.taps(step: step)
-        let r = g.run(label: label, seconds: seconds, evalsPerBuffer: g.stereoEvalsPerDispatch(hypotheses: hypotheses),
-                      sampleInterval: sampleInterval, tick: liveTick(label, seconds)) { cb, it in
-            g.encodeStereo(cb, hypotheses: hypotheses, step: step, iteration: it)
+        // Bands of rows sized so that one command buffer takes about 0.15 s of GPU time.
+        let cal = g.calibrateRows(hypotheses: hypotheses, step: step)
+        let cursor = BandCursor(top: g.maskTop, bottom: g.maskBottom, rows: cal.rows)
+        let r = g.run(label: label, seconds: seconds, sampleInterval: sampleInterval,
+                      tick: liveTick(label, seconds)) { cb, it in
+            let band = cursor.next()
+            g.encodeStereo(cb, hypotheses: hypotheses, step: step, iteration: it,
+                           originY: band.originY, rows: band.rows)
+            return Double(g.maskedPixels(originY: band.originY, rows: band.rows) * hypotheses * GPUProbe.numSources)
         }
         var j = r.json
         j["hypotheses"] = hypotheses
         j["taps"] = taps
+        j["rows_per_buffer"] = cal.rows
+        j["calibration_gpu_s_32_rows"] = cal.probeSeconds
         j["gpu_taps_per_s"] = r.gpuRate * Double(taps)
         ProbeLog.shared.add("stereo_run", j)
         onMain {
@@ -223,8 +231,11 @@ final class ProbeModel: ObservableObject {
             if g.cancelled { return }
             // Reference point: pure bilinear sampling, full image, 5 sources x 36 taps per pixel.
             let tapsPerBuffer = Double(GPUProbe.width * GPUProbe.height * GPUProbe.numSources * g.taps(step: 2))
-            let r = g.run(label: "pure sampling", seconds: 10, evalsPerBuffer: tapsPerBuffer, sampleInterval: 1,
-                          tick: self.liveTick("pure sampling (taps)", 10)) { cb, _ in g.encodeSampling(cb) }
+            let r = g.run(label: "pure sampling", seconds: 10, sampleInterval: 1,
+                          tick: self.liveTick("pure sampling (taps)", 10)) { cb, _ in
+                g.encodeSampling(cb)
+                return tapsPerBuffer
+            }
             var j = r.json
             j["unit"] = "bilinear taps"
             ProbeLog.shared.add("sampling_run", j)
