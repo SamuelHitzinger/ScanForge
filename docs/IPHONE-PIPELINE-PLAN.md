@@ -48,7 +48,7 @@ those, the PC pipeline itself has no result yet to be on par with. No scan kind 
 the phone. Two screens on saved PC data (P0 and D0 in section 7) ran on 2026-12-11 and did not reject
 the in-hand design (section 7.1): about 5 % of today's image pairs carried the poses when the pairs
 were chosen with knowledge of each view's direction, failed on the real duck when chosen by time
-alone, and held again at about 8 % of the pairs when chosen from match counts with no poses; stereo
+alone, and held again at 6 to 8 % of the pairs when chosen from match counts with no poses; stereo
 kept its accuracy at 48 reference views and lost measured surface below that.
 
 | Scan kind | Can it reach par 6 minutes after recording? | What decides it |
