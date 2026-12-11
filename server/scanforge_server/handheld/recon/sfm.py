@@ -68,7 +68,7 @@ class SfmConfig:
     # the pairs (about 2,000 for 233-264 views), every view registered, poses as close to truth as with all pairs, in
     # three runs of three. Pairs by time alone misplaced 7 views of the duck; the expansion links a stretch of the
     # recording to an earlier pass over the same side.
-    # Then, when ``direction_count`` is not 0, the views are solved once from those pairs and matched again by the
+    # When ``direction_count`` is not 0 (off by default), the views are solved once from those pairs and matched by the
     # direction they look from (``direction_pairs``): ``direction_count`` views spread over the directions matched
     # with each other, every view with its ``direction_links`` nearest of them and its ``direction_neighbours``
     # nearest views, and the views solved again from all pairs. Measured 2026-12-11 (RECONSTRUCTION.md, "Anchor and
@@ -79,7 +79,10 @@ class SfmConfig:
     # With ``anchor_min_views`` views or fewer every pair is matched. In the pipeline the direction pairs did not
     # carry over to fixture_b_smoke (100 views, a partial turn): its solve stayed at ADD 0.24 mm against truth
     # (all pairs 0.13-0.17), 0.19-0.31 in five more mapper runs on that database, and the case failed again; all
-    # pairs cost about 30 s more there. The saving is on the long scans (230-260 views: 7 -> about 3 minutes).
+    # pairs cost about 30 s more there. The saving is on the long scans (230-260 views: 7 -> 1.5 minutes).
+    # The direction step is off: in one pipeline build each, fixture_b passed with it (pose solve 148 s against 87 s)
+    # and the duck failed (reference-to-model p90 3.99 mm), where both passed on anchor pairs alone; the mapper
+    # differs from run to run, and no reliable gain was seen for the second solve's cost.
     pairs: str = "exhaustive"
     overlap: int = 10
     recover_fraction: float = 0.9
@@ -90,7 +93,7 @@ class SfmConfig:
     anchor_links: int = 2
     anchor_expand: int = 3
     anchor_min_views: int = 150
-    direction_count: int = 40
+    direction_count: int = 0                    # 40 with the step on
     direction_links: int = 4
     direction_neighbours: int = 4
     # Longest image side the feature network sees. None leaves COLMAP's own default, which reduces every image to
