@@ -96,7 +96,7 @@ final class GPUProbe {
     private let sampleOut: MTLTexture
     private let camBuffer: MTLBuffer
     private let base: StereoParams
-    let maskedPixels: Int
+    private(set) var maskedPixels = 0
 
     var cancelled = false
 

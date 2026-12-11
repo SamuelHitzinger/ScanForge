@@ -16,6 +16,7 @@ struct BurstLine {
     var label: String
     var gpuRate: Double
     var wallRate: Double
+    var errors = 0
 }
 
 struct ProbeSummary {
@@ -26,6 +27,10 @@ struct ProbeSummary {
     var memWarnings = 0
     var bursts: [BurstLine] = []
     var samplingGTaps: Double?
+    /// Plan's matching estimate per reference view: object pixels x 8 hypotheses x 5 sources x
+    /// 4 iterations (docs/IPHONE-PIPELINE-PLAN.md 5.5; 8 candidates per pixel per iteration is
+    /// an assumption, checkerboard-style).
+    var evalsPerView = Double.nan
     var rounds: [RunResult] = []
     var worstThermal = ProcessInfo.ThermalState.nominal
 
@@ -36,11 +41,17 @@ struct ProbeSummary {
             l.append("Tested: allocated \(fmt(t, 0)) MB, peak footprint \(fmt(peakFootprintMB ?? .nan, 0)) MB, warnings \(memWarnings)")
         }
         for b in bursts {
-            l.append("\(b.label): \(fmt(b.gpuRate / 1e6, 0)) M eval/s GPU, \(fmt(b.wallRate / 1e6, 0)) wall")
+            l.append("\(b.label): \(fmt(b.gpuRate / 1e6, 0)) M eval/s GPU, \(fmt(b.wallRate / 1e6, 0)) wall" + (b.errors > 0 ? ", \(b.errors) FAILED buffers" : ""))
         }
         if let s = samplingGTaps { l.append("Pure sampling: \(fmt(s, 2)) G bilinear taps/s GPU") }
         for (i, r) in rounds.enumerated() {
             l.append("Sustained \(i + 1): first30 \(fmt(r.first30Wall / 1e6, 0)), last30 \(fmt(r.last30Wall / 1e6, 0)), min5s \(fmt(r.minWindowWall / 1e6, 0)) M/s wall; GPU \(fmt(r.first30Gpu / 1e6, 0))->\(fmt(r.last30Gpu / 1e6, 0)); \(thermalName(r.worstThermal))")
+        }
+        if evalsPerView.isFinite, let b = bursts.first(where: { $0.label == "H=8 36 taps" }) {
+            var s = "Per view (\(fmt(evalsPerView / 1e6, 0)) M evals = 8 hyp x 5 src x 4 iter): burst \(fmt(evalsPerView / b.wallRate, 2)) s"
+            let worst = rounds.map { $0.minWindowWall }.filter { $0.isFinite }.min()
+            if let w = worst { s += ", sustained worst \(fmt(evalsPerView / w, 2)) s" }
+            l.append(s)
         }
         l.append("Worst thermal state: \(thermalName(worstThermal))")
         return l
@@ -159,6 +170,8 @@ final class ProbeModel: ObservableObject {
             ProbeLog.shared.add("gpu_init", ["device": g.device.name, "width": GPUProbe.width, "height": GPUProbe.height,
                                              "sources": GPUProbe.numSources, "masked_pixels": g.maskedPixels,
                                              "masked_fraction": Double(g.maskedPixels) / Double(GPUProbe.width * GPUProbe.height)])
+            let perView = Double(g.maskedPixels * 8 * GPUProbe.numSources * 4)
+            onMain { self.summary.evalsPerView = perView }
             return g
         } catch {
             ProbeLog.shared.add("gpu_init_failed", ["error": "\(error)"])
@@ -205,7 +218,7 @@ final class ProbeModel: ObservableObject {
             let runs: [(String, Int, Int32)] = [("H=1 36 taps", 1, 2), ("H=8 36 taps", 8, 2), ("H=8 121 taps", 8, 1)]
             for (label, h, step) in runs where !g.cancelled {
                 let r = self.stereoRun(g, label: label, hypotheses: h, step: step, seconds: 10, sampleInterval: 1)
-                self.onMain { self.summary.bursts.append(BurstLine(label: label, gpuRate: r.gpuRate, wallRate: r.wallRate)) }
+                self.onMain { self.summary.bursts.append(BurstLine(label: label, gpuRate: r.gpuRate, wallRate: r.wallRate, errors: r.errors)) }
             }
             if g.cancelled { return }
             // Reference point: pure bilinear sampling, full image, 5 sources x 36 taps per pixel.
@@ -234,7 +247,7 @@ final class ProbeModel: ObservableObject {
                 if round == 3 { break }
                 for k in 0..<12 where !g.cancelled {
                     let th = thermalName(ProcessInfo.processInfo.thermalState)
-                    ProbeLog.shared.add("pause", ["round": round, "t_s": Double(k * 5), "thermal": th])
+                    ProbeLog.shared.add("pause", ["round": round, "pause_s": Double(k * 5), "thermal": th])
                     self.onMain { self.live = "Pause after round \(round): \(60 - k * 5) s left, thermal \(th)" }
                     Thread.sleep(forTimeInterval: 5)
                 }
