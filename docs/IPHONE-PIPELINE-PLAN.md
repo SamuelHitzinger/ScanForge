@@ -673,6 +673,19 @@ matched every saved `stereo_agreement.json`.
 - Limit: the saved maps were computed with the full pool of source views. This shows what the fusion
   loses with fewer reference views, not what maps computed on the phone from fewer sources look like.
 
+### 7.2 Phone test app for X (built 2026-12-11, not yet run on a phone)
+
+The first slice of X is a separate app, "SF Probe" (`Probe/`, bundle id `com.scanforge.probe`,
+installed next to ScanForge by `scripts/install-probe.sh`; `Probe/README.md` has the details). It
+measures the per-app memory limit, with and without the increased-memory-limit entitlement, and the
+GPU rate of the stereo inner loop in bursts and over three sustained rounds of 6 minutes with the
+thermal state. Its unit is one evaluation = one (pixel, plane hypothesis, source image) triple with a
+36-tap window; a reference view of the plan needs about 123 million of them under the assumption of
+8 hypotheses per pixel per iteration, 5 sources and 4 iterations, so 2.0 to 2.5 s per view needs
+about 50 to 60 million evaluations per second, sustained. It compiles in CI (`probe-build.yml`) and
+was reviewed once across providers. It does not yet time the networks (EdgeTAM, ALIKED, LightGlue),
+which need their Core ML conversions first (H).
+
 ## 8. Roadmap
 
 Effort is weeks of focused agent-led work with one human tester; calendar time will be longer. All
