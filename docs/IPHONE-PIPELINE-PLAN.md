@@ -47,8 +47,9 @@ shown for standing and in-hand objects, and unproven for flip, small and large o
 those, the PC pipeline itself has no result yet to be on par with. No scan kind has a measured time on
 the phone. Two screens on saved PC data (P0 and D0 in section 7) ran on 2026-12-11 and did not reject
 the in-hand design (section 7.1): about 5 % of today's image pairs carried the poses when the pairs
-were chosen with knowledge of each view's direction, and failed on the real duck when chosen by time
-alone; stereo kept its accuracy at 48 reference views and lost measured surface below that.
+were chosen with knowledge of each view's direction, failed on the real duck when chosen by time
+alone, and held again at about 8 % of the pairs when chosen from match counts with no poses; stereo
+kept its accuracy at 48 reference views and lost measured surface below that.
 
 | Scan kind | Can it reach par 6 minutes after recording? | What decides it |
 |---|---|---|
@@ -238,6 +239,18 @@ The design is a skeleton and a fill:
    kept in reserve on both sides of the break. If the answers still cannot be told apart and the user
    is still scanning, ask for the one view where their predicted outlines differ most; otherwise
    refuse. A 180 degree alternative is never averaged in. Each alternative is another solve.
+
+P0 and its follow-up tested the fill on saved data (7.1, Measured). Picking by time alone failed on
+the real duck. Picking by the match graph, with no poses at all, held on all three cases at 2,025 to
+2,098 pairs for 233 to 264 views: 40 anchors evenly spaced in time with all pairs among them; every
+other keyframe to the two anchors before and the two after it and to its two time neighbours; then to
+the three anchors that share the most matches with its best-linked anchor. Anchors picked by
+appearance change instead of time broke the duck. So the fill's first rule is the match graph, and
+viewing direction from live poses is an addition to test, not a requirement. By this rule only the
+last step (249 to 329 pairs here) waits for the finished anchor graph; the rest can be matched while
+recording if the live budget allows (X). At 300 keyframes the rule comes to about 2,300 pairs
+(Estimated). It does not make the solver safe: a slightly larger pair set gave one wholly wrong solve
+in three on `fixture_b` with every view registered, so steps 3 and 4 stay.
 
 Pair accounting for 300 keyframes, at the 30 to 80 ms per pair estimated for the 17 Pro Max (the one
 embedded figure found is 21.6 ms at 1,024 keypoints on a Jetson Orin Nano in half precision; the
@@ -591,8 +604,9 @@ time neighbours. Three runs per arm.
   into several models.
 - Time-only picking is not enough on real data. It matched A on both synthetic cases and failed on
   the duck in every run. The design therefore depends on knowing roughly where each view looks before
-  the pairs are picked. A and A2 took that from the finished solve, which the phone does not have; a
-  follow-up on the same data tests picking from match counts alone (result to be added here).
+  the pairs are picked, or on another source of links that leave a view's own stretch of the
+  recording. A and A2 took the direction from the finished solve, which the phone does not have; the
+  follow-up below tests picking from match counts alone.
 - The duck figures leave out the 18 views the pipeline itself rejects after its first pass (frames 923
   to 1039, 1459, 1956): every first solve, E included, places that group differently.
 - The three runs of E scored identically on every case, so the mapper's known non-repeatability
@@ -601,6 +615,35 @@ time neighbours. Three runs per arm.
 - Limits: one real object, scored against a solve of the same database and not against truth; the
   pruned pairs carry matches made by the PC's features, so the phone's own features and tracker are
   untested.
+
+**P0 follow-up, pairs picked without poses** (same day, same data, 10 minutes of running, three runs
+per arm). A rule may use a pair's match count only if that pair counts as matched. CX = C plus
+expansion: each view's best-linked anchor, then the 3 anchors with the most matches to that anchor.
+K = anchors picked when the match count to the latest anchor falls below a threshold (40 anchors),
+otherwise as C. KX = K plus expansion; KX6 = the same with 6.
+
+| Arm | Pairs matched (duck / `fixture_b` / `turn_a`) | `fixture_b` rotation median, position p90 | Real duck, views more than 20 degrees off |
+|---|---|---|---|
+| E, all pairs | 27,028 / 34,716 / 7,140 | 0.44 deg, 5.4 mm | 2 in 3 of 3 runs |
+| C | 1,696 / 1,849 / 1,137 | 0.46 deg, 3.4 mm | 7 in 3 of 3 |
+| **CX** | 2,025 / 2,098 / 1,202 | 0.40 deg, 3.8 mm | **none in 3 of 3** |
+| K | 1,687 / 1,837 / 1,126 | 0.70 deg, 4.7 mm | about 90 in 3 of 3 |
+| KX | 2,066 / 2,099 / 1,176 | 0.42 deg, 3.7 mm | 2 in two runs, 5 in one |
+| KX6 | 2,500 / 2,621 / 1,395 | 0.40 deg, 3.9 mm in two runs; **104 deg in the third** | 1 or 2 in every run |
+
+- Passed, by CX only: on the duck all 233 views registered and none more than 20 degrees off in
+  3 of 3 runs; on `fixture_b` and `turn_a` (0.59 to 0.60 deg, 7.1 to 7.3 mm) it is at or better than
+  all pairs. A comparison of relative rotations, which needs no alignment, confirms the duck result
+  and the broken runs.
+- Why C failed and CX did not: the 7 views C placed wrong were linked almost only to each other and
+  their neighbours. A linked them to the earlier pass over the same side of the duck (frames 1637 to
+  1691, 65 to 112 matches). CX contains none of A's 18 such links, but twice as many strong links out
+  of that stretch as C (22 against 11), and that was enough.
+- Anchors by appearance change (K) are worse than anchors by time on every case and break the duck.
+- The mapper stays fragile. KX6 on `fixture_b`, the easiest case, gave one wholly wrong solve in
+  three, with all 264 views registered in one model. Three runs cannot say how often CX would do the
+  same, and the pass on the duck rests on two views (815, 822) that all pairs get wrong.
+- Limits as above: one real object without truth, first solve only, matches from the PC's features.
 
 **D0, fewer reference depth maps, and a probe before the gate.** The pipeline's own fusion, gate,
 outline guard and pose alarm on saved depth maps, shape prior off. The control reproduced the
