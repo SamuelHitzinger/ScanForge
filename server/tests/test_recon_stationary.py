@@ -1222,7 +1222,7 @@ def test_anchor_pairs_are_matched_in_two_lists_and_all_pairs_when_they_do_not_co
     monkeypatch.setattr(sfm, "run", run)
     monkeypatch.setattr(sfm, "_read", read)
     monkeypatch.setattr(sfm, "anchor_expansion", expansion)
-    anchored = sfm.SfmConfig(pairs="anchors", anchor_count=10)
+    anchored = sfm.SfmConfig(pairs="anchors", anchor_count=10, anchor_min_views=10)
     solved = sfm.run_sfm(obs, 1, tmp_path / "a", config=anchored, frame_ids=ids, reuse=True)
     assert steps == ["feature_extractor", "matches_importer:pairs.txt", "matches_importer:pairs_more.txt", "mapper",
                      "model_converter", "matches_importer:pairs_direction.txt", "mapper", "model_converter"]
@@ -1245,8 +1245,13 @@ def test_anchor_pairs_are_matched_in_two_lists_and_all_pairs_when_they_do_not_co
     assert solved.stats["pairs"]["first"] == "anchors" and solved.stats["pairs"]["then"] == "exhaustive"
     registered["count"] = len(ids)
     steps.clear()
-    sfm.run_sfm(obs, 1, tmp_path / "c", config=sfm.SfmConfig(pairs="anchors", anchor_count=len(ids)), frame_ids=ids)
+    sfm.run_sfm(obs, 1, tmp_path / "c", config=sfm.SfmConfig(pairs="anchors", anchor_count=len(ids),
+                                                              anchor_min_views=10), frame_ids=ids)
     assert steps == ["feature_extractor", "exhaustive_matcher", "mapper", "model_converter"]   # few views: all pairs
+    steps.clear()
+    solved = sfm.run_sfm(obs, 1, tmp_path / "d", config=sfm.SfmConfig(pairs="anchors", anchor_count=10), frame_ids=ids)
+    assert steps == ["feature_extractor", "exhaustive_matcher", "mapper", "model_converter"]   # under 150 views too
+    assert solved.stats["pairs"] == "exhaustive" and solved.stats["pairs_requested"] == "anchors"
 
 
 def test_direction_pairs_spread_anchors_over_the_directions_and_link_each_view_to_its_nearest():

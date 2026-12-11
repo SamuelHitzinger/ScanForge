@@ -76,6 +76,10 @@ class SfmConfig:
     # median 0.25-0.28 against 0.12-0.16 mm with all pairs, three runs each; two suite rebuilds failed on surface)
     # and gave the hand-turned duck one bad solve in three; with the direction pairs 0.12-0.17 mm and no bad solve,
     # equal on fixture_b and turn_a, for about 1,500 more pairs and a second mapper run.
+    # With ``anchor_min_views`` views or fewer every pair is matched. In the pipeline the direction pairs did not
+    # carry over to fixture_b_smoke (100 views, a partial turn): its solve stayed at ADD 0.24 mm against truth
+    # (all pairs 0.13-0.17), 0.19-0.31 in five more mapper runs on that database, and the case failed again; all
+    # pairs cost about 30 s more there. The saving is on the long scans (230-260 views: 7 -> about 3 minutes).
     pairs: str = "exhaustive"
     overlap: int = 10
     recover_fraction: float = 0.9
@@ -85,6 +89,7 @@ class SfmConfig:
     anchor_count: int = 40
     anchor_links: int = 2
     anchor_expand: int = 3
+    anchor_min_views: int = 150
     direction_count: int = 40
     direction_links: int = 4
     direction_neighbours: int = 4
@@ -115,8 +120,8 @@ def config_identity(config: SfmConfig) -> dict:
         settings.pop("gyro_nearest", None)
         settings.pop("gyro_neighbours", None)
     if settings.get("pairs") != "anchors":        # added 2026-12-11; likewise
-        for name in ("anchor_count", "anchor_links", "anchor_expand", "direction_count", "direction_links",
-                     "direction_neighbours"):
+        for name in ("anchor_count", "anchor_links", "anchor_expand", "anchor_min_views", "direction_count",
+                     "direction_links", "direction_neighbours"):
             settings.pop(name, None)
     return settings
 
@@ -801,7 +806,7 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
     if config.pairs == "gyro":
         pair_list = gyro_pairs(obs, kept, config.gyro_max_angle_deg, config.gyro_nearest, config.gyro_neighbours)
     elif config.pairs == "anchors":
-        plan = anchor_pairs(kept, config.anchor_count, config.anchor_links)
+        plan = anchor_pairs(kept, config.anchor_count, config.anchor_links) if len(kept) > config.anchor_min_views else None
         pair_list = None if plan is None else plan[0]
     if config.pairs in REDUCED:
         if pair_list is None:
