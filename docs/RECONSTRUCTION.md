@@ -398,7 +398,8 @@ outline consensus, is solved again from the object's own pixels before the refus
   to 175 deg from the exhaustive solve (median 5.8 deg), on the toy 269 of 275 at a median 2.5
   deg; with loop closures for every view and 29 % of all pairs the toy is still up to 38 deg
   off. Registered is not right, again. Sequential pairs are not used; the object's own solve matches
-  all pairs, a standing object's scene solve the pairs under 45 deg by its gyro (above).
+  all pairs up to 150 views and anchor pairs above (2026-12-11, "Anchor and direction pairs"), a standing
+  object's scene solve the pairs under 45 deg by its gyro (above).
 - **Feature detection on object crops.** On 36 consecutive in-hand views of the toy, a crop
   enlarged 2.1 times gives 936 instead of 475 features on the object and 499 instead of 291
   verified matches between neighbours (1,664 and 674 with local contrast equalisation); 34 to 36
@@ -1855,8 +1856,9 @@ the pose source in the order of cost:
    view (all pairs when fewer than two views carry one), and when the model registers fewer than
    90 % of the views (`recover_fraction`) the remaining pairs are matched and the views mapped
    again, as the sequential option did. The run's `stats["pairs"]`, `pairs_requested` and
-   `pairs_listed` say which happened. The object's own solve matches every pair: there the
-   phone's rotation is not the camera's against the object.
+   `pairs_listed` say which happened. The object's own solve cannot use the gyro: there the
+   phone's rotation is not the camera's against the object. It matches every pair up to 150 views and
+   anchor pairs above (see "Anchor and direction pairs for the object solve").
 3. The scene's poses with the sparse points that lie on the object are handed on in the shape
    of an object-only solve; scale, outline consensus, hull, stereo with its guard, the sensor
    check, colour and export run unchanged. If the object's outlines (or its depth, for the
@@ -2237,6 +2239,57 @@ solve's pairs chosen by the gyro (ae3ec8d, below):
   717 s; see "Measured and not adopted", the gyro.
 - Stereo was refused on both standing ducks in every run on the frames current code selects (0.75–1.10 mm
   against the 0.70 mm limit); the earlier report of a stereo regression on cap8 came from an old solve.
+
+### Anchor and direction pairs for the object solve (2026-12-11)
+
+The object solve of an object turned in the hand matched all pairs: 7 minutes on fixture_b (34,716 pairs).
+Two changes taken over from the iPhone branch's measurements (IPHONE-PIPELINE-PLAN.md 7.1) and one found
+here; data in `data/experiments/suite-20261211` and `data/experiments/dirpairs-20261211`.
+
+- **Anchor pairs** (`SfmConfig.pairs="anchors"`, `ReconConfig.object_pairs`): 40 views evenly spaced in time
+  matched with each other, every view with the next and with the two anchors on either side, then with the
+  three anchors that share the most verified matches with its best-matched anchor. With 40 views or fewer, all
+  pairs. 6–8 % of the pairs on the big cases. The second pass matches the views it takes out with every anchor
+  first. A refused build after reduced pairs is built again from all pairs (`pose_source.all_pairs_retry`), so
+  a refused capture costs twice: fixture_smoke 490 s instead of 234 s, fixture_a 823 s instead of 369 s.
+- **The suite on anchor pairs alone** (d058999): eight of nine passed; fixture_b solved in 87 s instead of
+  422 s (ADD 0.45 / 1.70 mm against 0.66 / 2.70), the duck in 86 s (size −0.87 %, F@2 0.817). fixture_b_smoke
+  failed twice on fresh solves (surface p90 7.52 and 7.87 mm against 6.43, F@1 0.433 / 0.434 against 0.440,
+  best-fit median 0.92 / 0.94 against 0.90). A fresh all-pairs rebuild on the same code passed (5.02 mm,
+  0.474, 0.68 mm; ADD 0.42 / 0.89).
+- **Why, and what was tried**, measured with the mapper alone on pruned copies of the saved all-pairs databases,
+  three seeds per arm, every view registered in every run (pose ADD median / p90 against truth; the duck's
+  rotation against the pipeline's own solve):
+
+  | Case | All pairs | Anchor pairs | Anchor + direction pairs |
+  |---|---|---|---|
+  | fixture_b_smoke (100 views, partial turn) | 0.12–0.16 / 0.23–0.32 mm | 0.25–0.28 / 0.41–0.44 mm | 0.12–0.17 / 0.25–0.38 mm |
+  | fixture_b (264) | 0.50–0.58 / 1.66–2.52 mm | 0.49 / 1.55–1.67 mm | 0.53–0.56 / 1.52–1.59 mm |
+  | turn_a (120) | 1.53–1.59 / 2.82–3.06 mm | 1.44–1.53 / 2.29–2.48 mm | 1.46–1.54 / 2.36–2.58 mm |
+  | duck (233), rotation median / p90 | 1.0 / 4.9–9.0 deg | 1.8–4.7 / 5.0–65.8 deg | 1.4–1.7 / 6.7–8.6 deg |
+  | pairs (fixture_b / duck) | 34,716 / 27,028 | 2,098 / 2,025 | 3,770 / 3,536 |
+
+  On the partial turn the anchor pairs doubled the pose error. Direction pairs (`direction_pairs`): solve once
+  from the anchor pairs, take 40 views spread over the solved viewing directions (farthest-point sampling), all
+  pairs among them, every view with its 4 nearest of those and its 4 nearest views, then solve again. They looked
+  like the fix, but did not carry over to the pipeline. Built in (fee7281), fixture_b_smoke failed a third time:
+  ADD 0.59 / 1.16 mm, surface p90 8.55 mm. Its solve scored 0.24 mm against truth, like the anchor-only solves,
+  and 0.19–0.31 mm in five more mapper runs on that database, whose matches are identical to the all-pairs
+  database's. The test's 0.12–0.17 came from one favourable pair set; three seeds do not show the mapper's spread.
+  The duck failed on them (reference-to-model p90 3.99 mm, F@2 0.792) and fixture_b passed (pose solve 148 s).
+- **What is kept** (822aa8f, 83e2cc1): scans of 150 views or fewer match all pairs (`anchor_min_views`; about
+  30 s more on fixture_b_smoke, and the retry of a refused build is not needed there); longer scans match anchor
+  pairs alone. The direction step stays as an option (`direction_count=40`), off. With these rules
+  fixture_b_smoke passed (ADD 0.40 / 0.88 mm, surface p90 5.95 mm, F@1 0.464), turn_a passed, fixture_smoke was
+  refused in 349 s, and a fresh duck build on anchor pairs passed again (232 / 233 trusted, size −0.71 %, F@2
+  0.829, reference-to-model p90 2.76 mm). A refused long scan is still built twice: fixture_a 1064 s, full stereo each time.
+- **Scoring note**: `gt_eval.pose_gauge` searches the scale only between 0.3 and 3, so an unscaled COLMAP solve
+  (about 18 times truth here) has to be brought near truth size first, or ADD comes out near 1 m.
+- **Stereo first-views stop, off on the PC** (`MvsConfig.probe_views=0`): the geometric pass ran first on 24
+  spread views and stopped there when they were refused. It halved cap8's stereo (441 → 278 s), but the pose
+  alarm "stereo contradicts the outlines" reads the stereo: with 24 views it no longer fired on cap8
+  (outline-loss p90 0.060 → 0.014), and on stationary_baseline it dropped from 0.050 to 0.007. On the PC the
+  full stereo is kept so the alarm keeps its strength; the trial stays available for the phone.
 
 ### Where the numbers come from
 
