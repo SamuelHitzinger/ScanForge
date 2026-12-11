@@ -1,7 +1,8 @@
 # ScanForge on the iPhone: plan for an on-device pipeline, finished 6 minutes after recording
 
 Status: **plan, 2026-12-10, revised after a challenge round by two planning partners and, on
-2026-12-11, with the user's answers (section 13). Nothing in it has been built or run.** It answers
+2026-12-11, with the user's answers (section 13). Nothing in it has been built. The first two checks on
+saved PC data ran on 2026-12-11; their results are in section 7.1.** It answers
 one request: turn the whole repo and process into a pipeline that runs on the iPhone and is as good as
 or better than today's PC pipeline for small detailed objects, stationary scans, in-hand scans and
 scene scans. The request named an iPhone 17 Pro Max and 7 minutes from start to finish. The user has
@@ -44,8 +45,10 @@ carry more of the work, and a long walk costs nothing. The verdicts below did no
 A straight port cannot work. A redesigned pipeline is plausible for a scene walk, possible but not
 shown for standing and in-hand objects, and unproven for flip, small and large objects. For several of
 those, the PC pipeline itself has no result yet to be on par with. No scan kind has a measured time on
-the phone. Two screens on saved PC data (P0 and D0 in section 7, a day or two each, no GPU) can
-reject the in-hand design before anything else is spent.
+the phone. Two screens on saved PC data (P0 and D0 in section 7) ran on 2026-12-11 and did not reject
+the in-hand design (section 7.1): about 5 % of today's image pairs carried the poses when the pairs
+were chosen with knowledge of each view's direction, and failed on the real duck when chosen by time
+alone; stereo kept its accuracy at 48 reference views and lost measured surface below that.
 
 | Scan kind | Can it reach par 6 minutes after recording? | What decides it |
 |---|---|---|
@@ -107,7 +110,7 @@ Measured on the RTX 5080 (C1; `suite-20261210`, `speedup-20261203`):
 | Matching: 27,000 to 45,000 pairs | 250 to 460 s | A small, chosen set of pairs; as much of it as fits while recording | 80 s |
 | Incremental mapper + second pass | 75 to 210 s | One deterministic global solve started from tracked poses | 35 s |
 | Scale, consensus, hull | 13 to 21 s | Same rules as GPU kernels | 15 s |
-| PatchMatch stereo, 80 to 120 views | 292 to 450 s | Stereo that starts at the hull, on object pixels, on 30 to 48 reference views | 120 s |
+| PatchMatch stereo, 80 to 120 views | 292 to 450 s | Stereo that starts at the hull, on object pixels, on 48 or more reference views (7.1) | 120 s |
 | Shape prior (Hunyuan3D-Omni, 14.7 GB, 8.6 GB VRAM) | 91 to 121 s | Not on the phone (section 5.7) | 0 |
 | Fusion, guards, pose alarm | about 25 s | Same rules | 20 s |
 | Mesh, support, colour, export, reopen | 17 to 24 s | Same logic in C++ | 20 s |
@@ -298,17 +301,23 @@ What the project has measured about its own stereo sets the design:
 - Cheap levers have measured costs: 8 instead of 12 source views kept 88 % of the consistent pixels,
   2 geometric iterations 90 %.
 - The 0.7 mm gate separates sound cases (up to 0.58 mm) from refused ones (from 0.68 mm). A probe on
-  6 to 8 views could spare a stage that would be thrown away, as it is today on the real standing
-  ducks, but it must reproduce the full-set figure to about 0.05 mm. It also must not skip the pose
-  alarm, which is judged from stereo even when the depth is refused. So the probe has three outcomes
-  (continue, skip, inconclusive and expand), the skip path still runs the alarm, and D0 replays saved
-  runs to show that no accept, refuse or alarm verdict changes.
+  a few views could spare a stage that would be thrown away, as it is today on the real standing
+  ducks. It must not skip the pose alarm, which is judged from stereo even when the depth is refused,
+  so the probe has three outcomes (continue, skip, inconclusive and expand) and the skip path still
+  runs the alarm. D0 replayed saved runs (7.1): a probe of 6 to 8 views is too small. On the two
+  refused standing ducks it usually collects fewer than the 200 distinct points the gate needs, and
+  today's rule then uses the depth; every probe that reached 200 points decided as the full set does.
+  Subsets of 24 views (one per case) decided as the full set on all six cases. So the probe is the first 24
+  reference views, fewer than 200 points means "inconclusive, expand" and never "accept", and a
+  refused scan saves about half of the stereo stage, not most of it.
 
-Further candidates for the reduction: only object pixels, and only textured ones can pass; 30 to 48
-reference views instead of 80 to 120 (D0 tests what that loses); checkerboard propagation, reported 3
+Further candidates for the reduction: only object pixels, and only textured ones can pass; fewer
+reference views than today's 80 to 120, with 48 as the floor: D0 found accuracy unchanged at 48 and
+the stereo-measured share of the surface down by 2.5 to 5.4 points, at and beyond the 3 points
+section 6 allows, and 36 or 30 views lose 3.5 to 12 points (7.1); checkerboard propagation, reported 3
 to 6 times faster than COLMAP's sweeps as a whole method (R4), unmeasured on our crops.
 
-The 120 s buy 2.5 to 4.0 s per reference view for 48 to 30 views, everything included. The research
+The 120 s buy 2.5 s per reference view at 48 views and 2.0 s at 60, everything included. The research
 estimate for the 17 Pro Max is 1 to 3 s per view for the matching alone (1600 x 1200, 40 % object
 pixels, 5 source views, 4 iterations) plus about a minute for a geometric pass over 80 views; on the
 16 Pro Max that is about 1.5 to 4.5 s per view. The estimate straddles the allocation; nothing
@@ -452,7 +461,7 @@ The object rows hold only if three unmeasured rates hold. H and X measure them f
 |---|---|---|
 | LightGlue, per pair, single precision | about 60 ms or less with the skeleton matched while recording; 38 ms or less without | 30 to 80 ms |
 | Live front end (masks, features, live matching) | caught up by the end of a capture of at most about two minutes, at most 20 s left over | 40 to 87 s of GPU work per scan |
-| Dense stereo, per reference view, all included | 2.5 to 4.0 s | 1 to 3 s for matching alone, plus a geometric pass |
+| Dense stereo, per reference view, all included | 2.0 to 2.5 s (60 to 48 views; 48 is the floor, 7.1) | 1 to 3 s for matching alone, plus a geometric pass |
 
 **Standing with a flip is a longer scan**, which the user accepted. Two passes at about 245 s each
 from poses to fusion, 30 s for the join and its checks and 40 s for drain and export come to about
@@ -523,8 +532,8 @@ brought to the user; nothing is reverted on a failed check alone.
 
 | ID | Question | Method | Fails if | Where, effort |
 |---|---|---|---|---|
-| **P0** | Can any small pair set carry in-hand poses? | On the saved exhaustive match databases (duck and `fixture_b` are on disk): (a) best case: keep 40 anchors all-pairs plus the nearest fill pairs chosen from the known-good poses, run COLMAP's mapper five times per arm and five times on the full database; (b) what the phone would know: anchors picked causally, the live track assumed broken at each regrip, count independent, spread-out tracks across each regrip | (a) best-case selection at 1,200 to 2,300 pairs breaks more often than exhaustive, or leaves `fixture_b`'s rotation and ADD outside the exhaustive spread; (b) no in-budget arm bridges every regrip, or a wrong half-turn is accepted. A pass proves nothing yet | PC, CPU only, day 1 |
-| **D0** | Do 30 to 48 reference views lose surface? Does a probe change any verdict? | Decimate saved depth-map sets (`fixture_b`, `turn_a`, duck, cap8, statbase) to 30 / 36 / 48 by angle and visibility and rerun today's fusion, gate and alarm; compute the gate from 6- and 8-view probe subsets | Outside the margins or a lost fine feature at 48 views; any probe decision that differs from the full-set decision | PC, CPU only, days 1 to 2 |
+| **P0** | Can any small pair set carry in-hand poses? | On the saved exhaustive match databases (duck and `fixture_b` are on disk): (a) best case: keep 40 anchors all-pairs plus the nearest fill pairs chosen from the known-good poses, run COLMAP's mapper five times per arm and five times on the full database; (b) what the phone would know: anchors picked causally, the live track assumed broken at each regrip, count independent, spread-out tracks across each regrip | (a) best-case selection at 1,200 to 2,300 pairs breaks more often than exhaustive, or leaves `fixture_b`'s rotation and ADD outside the exhaustive spread; (b) no in-budget arm bridges every regrip, or a wrong half-turn is accepted. A pass proves nothing yet | **Done 2026-12-11 (7.1)**, three runs per arm, 15 minutes of running. Part (a) not refuted; time-only picking failed on the duck |
+| **D0** | Do 30 to 48 reference views lose surface? Does a probe change any verdict? | Decimate saved depth-map sets (`fixture_b`, `turn_a`, duck, cap8, statbase) to 30 / 36 / 48 by angle and visibility and rerun today's fusion, gate and alarm; compute the gate from 6- and 8-view probe subsets | Outside the margins or a lost fine feature at 48 views; any probe decision that differs from the full-set decision | **Done 2026-12-11 (7.1)**, 17 minutes. Accuracy holds at 48 views, stereo share falls; the 6- to 8-view probe failed |
 | B0 | What is the baseline, as a distribution? | Freeze; case dispositions; five fresh solves per case (pose-only reruns first, on the CPU); cold end-to-end time; per-stage time and memory; one 4032 recording through the PC | (measurement) | PC, 3 to 4 days of mostly unattended GPU time |
 | B1 | How good is today's pipeline on real objects? | The five PETG prints and three textured objects: in hand, standing, flip; a few caliper dimensions each; one take at 4032 | (measurement) | **User**, about 2 hours, when there is time (2026-12-11: later); PC scores. Until then real-object parity stays open and Phase 0 runs on the truth suites and existing recordings |
 | P | Do in-hand poses hold with few pairs and a repeatable solver? | Arms A, B, C of 5.4 and COLMAP's global mapper through the deterministic solver, on re-extracted crop features; whole arcs and asymmetric features withheld; 90 and 180 degree alternatives injected; every used view and the final surface scored | At the pair count the budget buys at the measured latency: rotation median or ADD p90 outside the baseline spread on `fixture_b` and `turn_a`, a draw more than 10 degrees from the good cluster on duck or toy, or an injected alternative accepted | PC, 3 to 5 days |
@@ -539,19 +548,94 @@ brought to the user; nothing is reverted on a failed check alone.
 | F | Can two passes be joined at all? | 5.4's flip design in its two-body form on the PC with real pipeline poses, on the synthetic flip and one real flipped duck; cross-pass verified matches per pair reported | No asymmetric join within 0.5 degrees and 0.5 mm with a gain on the underside, or the symmetric case or `flip_second` accepted | PC, 3 to 4 days, after PS |
 | N | Which pose source for scenes, and does ARKit help a standing object? | A measured room loop with ARKit and with today's capture; a standing duck at 3840 x 2160 with the PC pipeline started from ARKit's poses against an AVFoundation take; a 300 s outdoor loop to find the envelope | Scene: taped distances off by more than 1 %, or a loop seam worse than the PC route's (then AVFoundation stays) | **Phone** + PC, 3 to 4 days |
 
-Order, by how cheaply each can stop the plan: P0 and D0 on saved data; then the pose-only part of B0;
-then D, H and X; then P, PS, S1, S2, G, F; B1, O and N whenever the user has time. The efforts add up
-to about 31 working days on one GPU with one tester, so Phase 0 is four to five weeks, not two.
+Order, by how cheaply each can stop the plan: P0 and D0 on saved data (done); then the pose-only part
+of B0; then D, H and X; then P, PS, S1, S2, G, F; B1, O and N whenever the user has time.
+
+**The effort column is not to be trusted.** It was written as working days of a person and adds up to
+about 31 days. P0 and D0 were listed as two days and took 17 minutes of running on 2026-12-11, with an
+agent writing the scripts in the same sitting. Most other PC-only rows are the same kind of work
+(scripts on saved data plus compute), so each is sized from its run time before it starts, in hours.
+Rows that need new code are larger: the stereo prototypes of D and the two-body solve of F. What sets
+the calendar is the rows that need the phone, the Mac or the user: X, O, N, S2, B1 and the pictures
+of G. The week counts of section 8 were built from the same column and are too long by an amount
+nobody has worked out.
 
 **Gate G0** (end of Phase 0), per scan kind: the PC lab profile is non-inferior on both suites, and its
 predicted time from the end of the recording to the viewer, from the rates and the conversion table
 measured in X, is at most 320 s. G0 is provisional: a prediction is not a device result, and only Phase 2 and 3 close it. A kind
 that fails enters the fallback ladder (section 9) now, not at the end.
 
+### 7.1 Results of P0 and D0 (2026-12-11)
+
+Both ran on saved PC data, CPU only, one round each. Reports, scripts and raw results:
+`%USERPROFILE%/ScanForgeServer/data/experiments/iphone-phase0-20261211/p0` and `/d0` (`REPORT.md`).
+Cut against the rows above: three mapper runs per arm instead of five; no count of tracks across each
+regrip; no feature-by-feature look at fine details, only the overall figures.
+
+**P0, in-hand poses from few pairs.** COLMAP's mapper with the pipeline's own options on pruned copies
+of the saved exhaustive match databases; first solve only, no second pass. Arms: E = all pairs; A = 40
+anchors spread over viewing direction (chosen from the finished solve), all 780 anchor pairs, and per
+other view its 3 nearest anchors by direction and 2 time neighbours; A2 = the same with 6 and 4; C = 40
+anchors evenly spaced in time, each other view to the 2 anchors before and after it in time and its 2
+time neighbours. Three runs per arm.
+
+| Case | E, all pairs | A | A2 | C, time only |
+|---|---|---|---|---|
+| Pairs kept (duck / `fixture_b` / `turn_a`) | 27,028 / 34,716 / 7,140 | 1,514 / 1,638 / 1,062 | 2,253 / 2,497 / 1,355 | 1,696 / 1,849 / 1,137 |
+| `fixture_b` (truth): rotation median, position p90 | 0.44 deg, 5.4 mm | 0.53 deg, 3.4 to 3.6 mm | 0.38 deg, 4.8 mm | 0.46 deg, 3.4 mm |
+| `turn_a` (truth): rotation median, position p90 | 0.68 deg, 7.4 mm | 0.57 deg, 6.2 mm | 0.72 deg, 7.6 mm | 0.56 to 0.66 deg, 7.1 to 7.6 mm |
+| Real duck, views more than 20 degrees from the pipeline's solve | 2 views in 3 of 3 runs | none in 3 of 3 | 3 views in 2 of 3 runs | a group of 7 about 88 degrees off in 3 of 3; 6 views unregistered in 2 of 3 |
+
+- Not refuted: with pairs chosen by known viewing direction, about 5 % of the pairs (15 % on
+  `turn_a`, which has only 120 views) solved all three cases as well as all pairs did. No run split
+  into several models.
+- Time-only picking is not enough on real data. It matched A on both synthetic cases and failed on
+  the duck in every run. The design therefore depends on knowing roughly where each view looks before
+  the pairs are picked. A and A2 took that from the finished solve, which the phone does not have; a
+  follow-up on the same data tests picking from match counts alone (result to be added here).
+- The duck figures leave out the 18 views the pipeline itself rejects after its first pass (frames 923
+  to 1039, 1459, 1956): every first solve, E included, places that group differently.
+- The three runs of E scored identically on every case, so the mapper's known non-repeatability
+  (section 2: one of three `fixture_b` runs 130 degrees off) did not occur, and there was no spread to
+  compare against. Three runs cannot show a rare failure.
+- Limits: one real object, scored against a solve of the same database and not against truth; the
+  pruned pairs carry matches made by the PC's features, so the phone's own features and tracker are
+  untested.
+
+**D0, fewer reference depth maps, and a probe before the gate.** The pipeline's own fusion, gate,
+outline guard and pose alarm on saved depth maps, shape prior off. The control reproduced the
+documented `fixture_b` result (F@1 0.762 and 0.386 mm against 0.764 and 0.38), and the gate replay
+matched every saved `stereo_agreement.json`.
+
+| Reference views | `fixture_b` F@1 | accuracy median / p90 | completeness p90 | stereo share | Duck stereo share |
+|---|---|---|---|---|---|
+| 80 (today) | 0.762 | 0.386 / 1.62 mm | 2.07 mm | 46.9 % | 14.9 % |
+| 48 | 0.758 | 0.380 / 1.64 mm | 2.19 mm | 41.5 % | 12.4 % |
+| 36 | 0.751 | 0.378 / 1.63 mm | 2.40 mm | 37.7 % | 11.4 % |
+| 30 | 0.742 | 0.392 / 1.66 mm | 2.49 mm | 34.6 % | 9.6 % |
+
+- Accuracy holds at 48 views. The stereo-measured share does not: minus 5.4 points on `fixture_b`,
+  beyond the 3 points section 6 allows, and minus 2.5 on the duck. The rule written for this check
+  applied the share limit to the duck only, so the check's own verdict was "pass at 48"; by section 6
+  it is a pass on accuracy and a fail on share for `fixture_b`. 48 is the floor. `turn_a` has only 40
+  views and did not change at 30 or 24 (F@1 0.646, 0.647, 0.651).
+- No arm lost its stereo to the outline guard or raised the pose alarm, and every subset of 48, 36, 30
+  and 24 views gave the full set's decision at the gate.
+- The probe of 6 or 8 views failed. Share of 20 draws whose decision differed from the full set's:
+  `fixture_b`, `turn_a`, the in-hand duck and `camera_orbit` 0 %; `focus_cap8` (refused at 0.805 mm)
+  15 to 95 %; `stationary_baseline` (refused at 1.143 mm) 100 %. The cause is the 200-point minimum:
+  on those two cases such a probe has a median of 72 to 234 distinct points, and below 200 the rule
+  uses the depth. All 33 probes of
+  `focus_cap8` that reached 200 points refused. 5.5 now sets the probe at 24 views.
+- Limit: the saved maps were computed with the full pool of source views. This shows what the fusion
+  loses with fewer reference views, not what maps computed on the phone from fewer sources look like.
+
 ## 8. Roadmap
 
 Effort is weeks of focused agent-led work with one human tester; calendar time will be longer. All
-durations are allocations. The total is about 18 to 24 weeks if the gates pass.
+durations are allocations. The total is about 18 to 24 weeks if the gates pass. These week counts are
+too long (2026-12-11, note on effort in section 7): the first two checks took minutes where the table
+said days. Each phase is sized again from real run times before it starts.
 
 | Phase | Work | Gate | Effort |
 |---|---|---|---|
@@ -704,7 +788,6 @@ Still open:
    where too few views pinned the shape down. The model is far too large for the phone. Nothing needs
    deciding now: experiment G produces side-by-side pictures of scans with and without it, and the
    choice is made on those pictures.
-2. **Whether to start.** The first step is two checks on the PC, on scans it has already processed,
-   with no new scanning and no GPU: P0 asks whether in-hand poses survive with a small fraction of
-   today's matched image pairs, and D0 asks whether fewer stereo views lose surface. They take a day
-   or two and can stop the in-hand design before any iPhone work is done.
+2. **Started.** The user had the first two checks run on 2026-12-11 with a limit of a couple of
+   hours; they took 17 minutes of running and their results are in section 7.1. From 2026-12-11 the
+   iPhone work lives on the branch `main-iphone`, which takes in `main` from time to time.
