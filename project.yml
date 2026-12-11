@@ -25,6 +25,14 @@ schemes:
       targets:
         - CapturePolicyTests
         - RecordingWriterTests
+  ScanForgeProbe:
+    build:
+      targets:
+        ScanForgeProbe: all
+  ScanForgeProbeBig:
+    build:
+      targets:
+        ScanForgeProbeBig: all
 targets:
   RecordingWriterTests:
     type: bundle.unit-test
@@ -94,3 +102,63 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_OBJC_BRIDGING_HEADER: ScanForge/Handheld/Live/ScanForge-Bridging-Header.h
         CLANG_CXX_LANGUAGE_STANDARD: c++17
+  # SF Probe: separate test app measuring the per-app memory limit and the GPU stereo rate
+  # (Probe/README.md). Installs next to ScanForge, never over it.
+  ScanForgeProbe:
+    type: application
+    platform: iOS
+    sources:
+      - path: Probe
+        excludes:
+          - "Support/**"
+          - "README.md"
+          - ".gitignore"
+    info:
+      path: Probe/Support/Probe-Info.plist
+      properties:
+        CFBundleDisplayName: SF Probe
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.scanforge.probe
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: 7A8T369F52
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+  ScanForgeProbeBig:
+    type: application
+    platform: iOS
+    sources:
+      - path: Probe
+        excludes:
+          - "Support/**"
+          - "README.md"
+          - ".gitignore"
+    info:
+      path: Probe/Support/ProbeBig-Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDisplayName: SF Probe Big
+    entitlements:
+      path: Probe/Support/ProbeBig.entitlements
+      properties:
+        com.apple.developer.kernel.increased-memory-limit: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.scanforge.probe.big
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: 7A8T369F52
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
