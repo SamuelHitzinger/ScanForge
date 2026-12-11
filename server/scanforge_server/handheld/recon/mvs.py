@@ -63,7 +63,11 @@ class MvsConfig:
     # on skips them. Measured 2026-12-11 on saved depth maps (IPHONE-PIPELINE-PLAN.md 7.1): 24 spread views gave the
     # full set's decision at the depth check on all six cases replayed, with 329-2,048 points against the 200 it
     # needs. On a refused capture (the standing ducks) the geometric pass of the other views is spared. 0: off.
-    probe_views: int = 24
+    # Off on the PC (2026-12-11 suite): on cap8 it saved 2.7 min, but the pose alarm judged from 24 views no longer
+    # fired (paired outline loss p90 0.060 -> 0.014 against 0.05): fewer views carve less, so the alarm, one of the
+    # objections that refuse a capture, loses its strength. Kept for the phone pipeline (main-iphone), where the time
+    # counts more.
+    probe_views: int = 0
     # Each view is compared with COLMAP's choice among all views (shared surface points and angle). Partners
     # in time existed for dense stereo and went with it on 2026-11-16 (docs/RECONSTRUCTION.md).
 
