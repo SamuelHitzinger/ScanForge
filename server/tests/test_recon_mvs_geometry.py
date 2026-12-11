@@ -332,6 +332,13 @@ def test_stereo_of_a_first_set_of_views_can_stop_the_rest(tmp_path, monkeypatch)
     assert sorted(v.id for v in M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config, stop_early=refuse)) == probe
     assert calls == []                                               # the same inputs and verdict: nothing computed
 
+    # A larger first set after a stop: its other views are computed and it is asked again, not the old set.
+    calls.clear(); asked.clear()
+    bigger = M.MvsConfig(probe_views=5)
+    views = M.run_mvs(obs, sfm, poses, 1, tmp_path, config=bigger, stop_early=refuse)
+    assert len(asked[0]) == 5 and set(probe) <= set(asked[0]) and len(views) == 5
+    assert sorted(calls) == sorted(f"g:{names[i]}" for i in asked[0] if i not in probe)
+    probe = asked[0]
     calls.clear()
     views = M.run_mvs(obs, sfm, poses, 1, tmp_path, config=config, stop_early=lambda views: False)
     assert len(views) == 8 and calls == [f"g:{n}" for i, n in enumerate(names) if i not in probe]

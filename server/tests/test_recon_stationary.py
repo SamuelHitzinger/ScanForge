@@ -1295,16 +1295,18 @@ def test_a_capture_refused_after_anchor_pairs_is_built_again_from_all_pairs(tmp_
         state["pose_source"] = {"used": "object"}
         if config.object_pairs == "anchors":
             seen["reduced_pairs"] = True
+            obs.labels_hook = "cleaned with the refused solve"
             raise errors.NotReconstructable("Only 9 of 36 views agree on the object's outline")
+        assert obs.labels_hook == "as they came"
         return {"pose_source": {**state["pose_source"], "all_pairs_retry": pairs_retry}}
 
     monkeypatch.setattr(pipeline, "_reconstruct", attempt)
-    report = pipeline.reconstruct(None, tmp_path, config())
+    report = pipeline.reconstruct(SimpleNamespace(labels_hook="as they came"), tmp_path, config())
     assert [a[0] for a in attempts] == ["anchors", "exhaustive"]
     assert report["pose_source"]["all_pairs_retry"]["pairs"] == "anchors"
     assert "9 of 36" in report["pose_source"]["all_pairs_retry"]["refused"]
     attempts.clear()
-    pipeline.reconstruct(None, tmp_path, config(object_pairs="exhaustive"))
+    pipeline.reconstruct(SimpleNamespace(labels_hook="as they came"), tmp_path, config(object_pairs="exhaustive"))
     assert attempts == [("exhaustive", None)]                         # asked for all pairs: built once
 
     def refuse_plain(obs, out, config, *, state=None, seen=None, **kwargs):

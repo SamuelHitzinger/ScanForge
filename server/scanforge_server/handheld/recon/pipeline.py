@@ -387,6 +387,7 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
     config = config or ReconConfig()
     seen: dict = {}
     began = time.monotonic()
+    hook = getattr(obs, "labels_hook", None)               # the labels as they came, before any solve cleaned them
     try:
         return _with_scene_retry(obs, out, config, progress=progress, cancel=cancel, reuse_sfm=reuse_sfm, seen=seen)
     except NotReconstructable as exc:
@@ -396,6 +397,8 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
         # give a wrong solve (measured 2026-12-11: one wholly wrong solve in three runs on fixture_b with slightly
         # more pairs than the default, every view registered) that all pairs would not: build once more from all.
         retry = {"pairs": config.object_pairs, "refused": str(exc), "attempt_s": round(time.monotonic() - began, 1)}
+        if obs is not None:
+            obs.labels_hook = hook                           # a cleaning judged with the refused solve goes with it
         return _with_scene_retry(obs, out, replace(config, object_pairs="exhaustive"), progress=progress,
                                  cancel=cancel, reuse_sfm=reuse_sfm, seen={}, pairs_retry=retry)
 
@@ -572,7 +575,10 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             raise
         # The scene's poses agree with the gyro, and the object's outlines (or its depth) do not fit
         # them: the object moved in the room after all. Its own pixels are the only pose source left.
-        pose_source = state["pose_source"] = stationary.outlines_rejected(pose_source, exc)
+        pose_source = stationary.outlines_rejected(pose_source, exc)
+        if pairs_retry is not None:                          # the record of this whole attempt, not of the scene's
+            pose_source["all_pairs_retry"] = pairs_retry
+        state["pose_source"] = pose_source
         try:
             sfm = stationary.object_poses(obs, segment, out / "sfm", config, **solve)
             sfm = stationary.clean_focus(obs, segment, sfm, out / "sfm", config, pose_source, **solve)

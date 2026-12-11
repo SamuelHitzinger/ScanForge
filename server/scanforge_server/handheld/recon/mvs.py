@@ -528,7 +528,8 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
             and not _single_run(config) and config.processes <= 1):
         centre_ = np.median(sfm.points, axis=0)
         probe = set(select_views({v[0]: poses[v[0]] for v in views}, config.probe_views, centre_))
-    if not reuse and probe is not None and probed.is_file() and probed.read_text() == fingerprint:
+    probe_stamp = None if probe is None else f"{fingerprint}\n" + " ".join(str(i) for i in sorted(probe))
+    if not reuse and probe is not None and probed.is_file() and probed.read_text() == probe_stamp:
         first = [v for v in _read_views(dense, views, poses, probe) if (v.depth > 0).any()]
         if first and stop_early(first):                  # stopped here before, and nothing it read has changed
             if progress:
@@ -558,7 +559,7 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
                 _run_step(colmap, [[*args[0], "--config_path", str(config_path)]], log, env, cancel)
                 first = [v for v in _read_views(dense, views, poses, probe) if (v.depth > 0).any()]
                 if first and stop_early(first):
-                    probed.write_text(fingerprint)
+                    probed.write_text(probe_stamp)             # these inputs, and this set of views
                     if progress:
                         progress(1.0, "Surface depth measured on a first set of views")
                     return first
