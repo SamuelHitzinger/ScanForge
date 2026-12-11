@@ -1,9 +1,12 @@
-# ScanForge on the iPhone: plan for a 7-minute on-device pipeline
+# ScanForge on the iPhone: plan for an on-device pipeline, finished 6 minutes after recording
 
-Status: **plan, 2026-12-10, revised after a challenge round by two planning partners. Nothing in it
-has been built or run.** It answers one request: turn the whole repo and process into a pipeline that
-runs on an iPhone 17 Pro Max, finishes a scan 7 minutes after it starts, and is as good as or better
-than today's PC pipeline for small detailed objects, stationary scans, in-hand scans and scene scans.
+Status: **plan, 2026-12-10, revised after a challenge round by two planning partners and, on
+2026-12-11, with the user's answers (section 13). Nothing in it has been built or run.** It answers
+one request: turn the whole repo and process into a pipeline that runs on the iPhone and is as good as
+or better than today's PC pipeline for small detailed objects, stationary scans, in-hand scans and
+scene scans. The request named an iPhone 17 Pro Max and 7 minutes from start to finish. The user has
+since set the target: the iPhone 16 Pro Max first, and the model finished 6 minutes after the
+recording ends, with the recording time free for any amount of work.
 
 How to read the numbers:
 
@@ -25,31 +28,33 @@ asked too and could not run (quota).
 
 | Question | Assumption used here |
 |---|---|
-| What are the 7 minutes? | 420 s of wall clock from pressing Record to a finished model that is saved on the phone and reopened from disk in an in-app viewer. Capture, flipping the object and all processing are inside it. |
+| What is the clock? | 360 s from the end of the recording to a finished model that is saved on the phone and reopened from disk in an in-app viewer. The recording itself is not counted, and any amount of work may run during it (user, 2026-12-11). |
 | Where does it run? | Entirely on the phone, no PC, no network, app in the foreground (section 3 says why foreground). |
-| Which phone? | iPhone 17 Pro Max (A19 Pro, 12 GB). The iPhone 16 Pro Max used so far (A18 Pro, 8 GB) can develop, compare and run the first device probes, but cannot prove the time or memory target. |
+| Which phone? | iPhone 16 Pro Max first (A18 Pro, 8 GB): it is the phone in hand, and the plan is tuned for it (user, 2026-12-11). The 17 Pro Max (A19 Pro, 12 GB) is faster and has more memory; what fits the 16 fits it. |
 | What is "on par or better"? | Per scan kind, against the frozen PC pipeline: first on the same recordings, then on live scans paired with a PC run of the same recording (section 6). A good room cannot offset a worse small object. |
 | Which rules stay? | Output is what was measured; support classes on every vertex; stereo may only carve; unobserved surface is cut, not invented; a refusal with a reason is fine and a wrong model is not; ungated weights only; no boards or markers. |
 
-If the 7 minutes were meant as processing time after capture, every budget below gains its capture
-time: 60 to 180 s.
+Against the first draft (7 minutes including capture, on a 17 Pro Max) this gives slightly more
+processing time on a phone with about two thirds of the GPU, so the budgets after recording are
+tighter by about a third. What offsets it: recording time is free, so a capture can run longer and
+carry more of the work, and a long walk costs nothing. The verdicts below did not move.
 
 ## 2. Verdict
 
-A straight port cannot work. A redesigned pipeline is plausible for a room loop, possible but not
+A straight port cannot work. A redesigned pipeline is plausible for a scene walk, possible but not
 shown for standing and in-hand objects, and unproven for flip, small and large objects. For several of
 those, the PC pipeline itself has no result yet to be on par with. No scan kind has a measured time on
-the target phone. Two screens on saved PC data (P0 and D0 in section 7, a day or two each, no GPU) can
+the phone. Two screens on saved PC data (P0 and D0 in section 7, a day or two each, no GPU) can
 reject the in-hand design before anything else is spent.
 
-| Scan kind | Can it reach par in 7 minutes? | What decides it |
+| Scan kind | Can it reach par 6 minutes after recording? | What decides it |
 |---|---|---|
-| Scene: one indoor room loop | Plausible | Today's bar is modest: 1 cm blocks; the synthetic room scored 9.0 / 20.9 mm with 32 % of the room within 3 cm; no real room was scored. The phone can fuse depth while walking. Open: drift, the correction at loop closure, and how to show parity at all (section 6). |
-| Scene: facade, street, long walk, people in view | Unverified | The PC result stops at 2 m range and one synthetic passer-by. A walk much longer than three minutes cannot finish at seven. |
-| Standing object, one pass | Possible, not shown | It looks like the easy case and is not proven to be: the cheaper pair rule on trial (gyro-chosen pairs) failed one suite case by size on 2026-12-10, and the standing route once trusted wrong poses and delivered a model (synthetic flip pass). Parity needs dense stereo: on the synthetic orbit the outline shape alone scores F@1 0.446, with stereo 0.793. The two real standing recordings are dark; their stereo is refused and their model today is outline shape plus prior. |
-| In-hand object | Possible, not shown | Whether a small set of matched pairs keeps the evidence that ties two grips together (P0, P), whether dense stereo fits about 110 s (D0, D), whether a phone-sized tracker keeps the object's identity (S), and three latencies nobody has measured (5.10). |
-| Standing object with a flip pass | Unproven, and unlikely inside 7 minutes | The PC has never produced a correct join from real pipeline output. Two passes cost about twice one pass; the plan treats flip as a 9 to 10 minute tier from the start. |
-| Small detailed object | Unknown until its capture test (O) | Today's bar is one synthetic case at 11 cm, closer than the lens focuses, without defocus; there the Small settings improved accuracy (0.35 / 0.80 to 0.25 / 0.61 mm) and worsened completeness (p90 1.08 to 3.11 mm). Limits: depth of field, scale from LiDAR at close range, and the join of several orientations. Compute is not the limit. |
+| Scene: indoor walk | Plausible | Today's bar is modest: 1 cm blocks; the synthetic room scored 9.0 / 20.9 mm with 32 % of the room within 3 cm; no real room was scored. The phone fuses depth while walking, and the walk is free time. Open: drift, the correction at loop closure, how fast stored depth can be fused again, and how to show parity at all (section 6). |
+| Scene: facade, street, people in view | Unverified | Time is no longer the limit. Quality is: the PC result stops at 2 m range and one synthetic passer-by. |
+| Standing object, one pass | Possible, not shown | It looks like the easy case and is not proven to be. The PC's standing default since 2026-12-10 (every pair under 45 degrees of gyro viewing direction) needs about 3 times fewer pairs at unchanged accuracy; the phone needs about 10 times fewer, which is also the open goal on the PC, and an earlier, tighter rule failed the suite by size. The standing route once trusted wrong poses and delivered a model (synthetic flip pass). Parity needs dense stereo: on the synthetic orbit the outline shape alone scores F@1 0.446, with stereo 0.793. The two real standing recordings are dark; their stereo is refused and their model today is outline shape plus prior. |
+| In-hand object | Possible, not shown | Whether a small set of matched pairs keeps the evidence that ties two grips together (P0, P), whether dense stereo fits about 120 s (D0, D), whether a phone-sized tracker keeps the object's identity (S), and three latencies nobody has measured (5.10). |
+| Standing object with a flip pass | Unproven; a longer scan | The PC has never produced a correct join from real pipeline output. Two passes cost about twice one pass: about 9 minutes of processing in all (5.10), which the user accepted (2026-12-11). |
+| Small detailed object | Unknown until its capture test (O) | Today's bar is one synthetic case at 11 cm, closer than the lens focuses, without defocus; there the Small settings improved accuracy (0.35 / 0.80 to 0.25 / 0.61 mm) and worsened completeness (p90 1.08 to 3.11 mm). Limits: depth of field, scale from LiDAR at close range, and the join of several orientations. Compute is not the limit. The first test object is the printed benchy (user, 2026-12-11). |
 | Large object | Unproven | Synthetic: 5.19 mm median against a 1 to 2 mm target. Today's bar is itself not met. |
 | Part lasso | Qualified | Tap and lasso delivered (1.43 / 2.16 mm, 2 % of the part's back); lasso alone is refused today. |
 | Surface patch | Plausible on its own path | Synthetic steps of 10 and 4 mm measured to about 0.2 mm on the plane-anchored depth route; no stereo involved. |
@@ -59,11 +64,12 @@ Three facts frame all of it:
 1. **Nobody ships this.** The research found no app that builds a small-object model on the phone
    with an independently measured accuracy. Apple Object Capture on iPhone runs only at its `reduced`
    detail level, has no in-hand mode and accepts no poses from the app (Reported, R2).
-2. **The phone has roughly 1/15 to 1/35 of the RTX 5080's sustained GPU throughput and about 6 GB of
-   memory for one app** (Estimated from benchmarks and one developer report, R1). Four to five minutes
-   of phone GPU time are worth 7 to 20 s of the 5080. Today's pipeline takes 20 to 30 minutes of mixed
-   CPU, GPU and disk work and 26.8 GB of memory. The dense stereo stage alone would need 74 to 115
-   times less GPU work (section 5.5).
+2. **The 17 Pro Max has roughly 1/15 to 1/35 of the RTX 5080's sustained GPU throughput and about
+   6 GB of memory for one app; the 16 Pro Max has about two thirds of that GPU and 8 GB in all**
+   (Estimated from benchmarks and one developer report, R1). Six minutes of the 16 Pro Max's GPU are
+   worth roughly 7 to 16 s of the 5080. Today's pipeline takes 20 to 30 minutes of mixed CPU, GPU and
+   disk work and 26.8 GB of memory. The dense stereo stage alone would need about 100 to 150 times
+   less GPU work (section 5.5).
 3. **Poses and masks are the two largest known errors, and poses are also a large cost.** On the
    synthetic full turn, true poses take the median surface error from 0.46 to 0.11 mm; true masks lift
    F@1 from 0.62 to 0.73, true poses to 0.71, both to 0.87 (Measured, RECONSTRUCTION.md). Matching and
@@ -74,16 +80,17 @@ Three facts frame all of it:
 
 ## 3. What the phone gives us
 
-All Reported or Estimated (R1, R3), none measured by us.
+All Reported or Estimated (R1, R3), none measured by us. The research was done for the 17 Pro Max;
+the 16 Pro Max figures are scaled from it and are the first thing probe X replaces.
 
 | Resource | Figure | Consequence |
 |---|---|---|
-| GPU, sustained general compute | 1/15 to 1/35 of the RTX 5080 (estimate from benchmarks; stress tests hold 65 to 72 % of peak after 20 min) | Allocation: GPU stages are budgeted at 1/28 |
-| Neural networks | EdgeTAM 35 to 60 ms per frame, ALIKED 25 to 50 ms per frame, LightGlue 30 to 80 ms per pair (estimates; LightGlue has no published iPhone figure and needs single precision) | These three latencies decide the in-hand budget (5.10); today's SAM2.1-L does not fit (the smallest SAM 2 runs video at about 1 fps on an iPhone 15 Pro Max) |
-| CPU | single thread about equal to the PC in benchmarks; multi-thread about 1/2 | Bundle adjustment and geometry on the CPU look affordable; no iOS timing exists |
-| Memory | about 6 GB per app with the increased-memory-limit entitlement (one developer's report on a 17 Pro Max; 12 GB physical); GPU memory counts inside it | Allocation: 3 GB peak, 4.5 GB hard limit while the camera runs |
-| Background | no GPU in the background on any iPhone | The 7 minutes hold only in the foreground: auto-lock off during a scan, every stage checkpointed |
-| Heat | up to 11.5 W in stress tests; a second scan starts already warm | Cap GPU duty during capture; test the third scan in a row |
+| GPU, sustained general compute | 17 Pro Max: 1/15 to 1/35 of the RTX 5080 (estimate from benchmarks; stress tests hold 65 to 72 % of peak after 20 min). 16 Pro Max: about two thirds of that (memory bandwidth 60 against 76 GB/s; 55 to 65 % of peak under stress, no vapour chamber) | Allocation: GPU stages are budgeted at 1/40 of the 5080 |
+| Neural networks | Estimates for the 17 Pro Max: EdgeTAM 35 to 60 ms per frame, ALIKED 25 to 50 ms per frame, LightGlue 30 to 80 ms per pair (no published iPhone figure; needs single precision). EdgeTAM's one measurement, 16 fps, is from an iPhone 15 Pro Max, so it holds for the 16 | These three latencies decide the in-hand budget (5.10); today's SAM2.1-L does not fit (the smallest SAM 2 runs video at about 1 fps on an iPhone 15 Pro Max) |
+| CPU | single thread about equal to the PC in benchmarks; multi-thread about 1/2 (17 Pro Max; the 16 is a little slower) | Bundle adjustment and geometry on the CPU look affordable; no iOS timing exists |
+| Memory | 17 Pro Max: about 6 GB per app with the increased-memory-limit entitlement (one developer's report; 12 GB physical). 16 Pro Max: 8 GB physical, per-app limit not researched. GPU memory counts inside it | Allocation: 2.5 GB peak on the 16 Pro Max until X has measured the limit |
+| Background | no GPU in the background on any iPhone | The 6 minutes hold only in the foreground: auto-lock off during a scan, every stage checkpointed |
+| Heat | up to 11.5 W in stress tests (17 Pro Max); a second scan starts already warm | Cap GPU duty during capture; test the third scan in a row |
 | Camera | main 48 MP 1/1.28" f/1.78, rolling shutter under 3 ms; 48 MP is stills only; LiDAR depth up to 320 x 240 (AVFoundation) or 256 x 192 at up to 60 Hz (ARKit, which also offers 3840 x 2160 video); the sensor-shift stabiliser moves the principal point, and no public off switch for video was found | Object capture moves from today's 1920 x 1440 to 4032 x 3024 video (5.2) |
 | Frameworks | Core ML today; iOS 27 adds Core AI as its successor; Ceres builds for iOS with Accelerate's sparse solvers; CPU COLMAP runs on iPhone in one open-source app (Cross3DGS, AGPL); no Core ML port of ALIKED + LightGlue and no Metal PatchMatch was found | The dense kernels are ours to write; COLMAP on the phone can serve as a reference solver |
 
@@ -91,20 +98,20 @@ All Reported or Estimated (R1, R3), none measured by us.
 
 Measured on the RTX 5080 (C1; `suite-20261210`, `speedup-20261203`):
 
-| Stage | Today on the PC | What the phone does instead | Phone, after capture (Allocation, in-hand) |
+| Stage | Today on the PC | What the phone does instead | Phone, after recording (Allocation, in-hand, 16 Pro Max) |
 |---|---:|---|---:|
 | Ingest: decode twice, pick 1,200 + 300 frames | 122 s | Gone. Frames come straight from the camera | 0 |
-| Segmentation: SAM2.1-L on 1,200 frames + GroundingDINO | 213 s | EdgeTAM and Apple Vision, while recording | 10 s to drain what the live front end left unfinished |
+| Segmentation: SAM2.1-L on 1,200 frames + GroundingDINO | 213 s | EdgeTAM and Apple Vision, while recording | 20 s to drain what the live front end left unfinished |
 | Dataset publication | 49 s | Gone as a pass; the recording is still written during capture | 0 |
 | Features | 13 to 17 s | While recording | 0 |
-| Matching: 27,000 to 45,000 pairs | 250 to 460 s | A small, chosen set of pairs; part of it while recording | 70 s |
+| Matching: 27,000 to 45,000 pairs | 250 to 460 s | A small, chosen set of pairs; as much of it as fits while recording | 80 s |
 | Incremental mapper + second pass | 75 to 210 s | One deterministic global solve started from tracked poses | 35 s |
 | Scale, consensus, hull | 13 to 21 s | Same rules as GPU kernels | 15 s |
-| PatchMatch stereo, 80 to 120 views | 292 to 450 s | Stereo that starts at the hull, on object pixels, on 30 to 48 reference views | 110 s |
+| PatchMatch stereo, 80 to 120 views | 292 to 450 s | Stereo that starts at the hull, on object pixels, on 30 to 48 reference views | 120 s |
 | Shape prior (Hunyuan3D-Omni, 14.7 GB, 8.6 GB VRAM) | 91 to 121 s | Not on the phone (section 5.7) | 0 |
 | Fusion, guards, pose alarm | about 25 s | Same rules | 20 s |
 | Mesh, support, colour, export, reopen | 17 to 24 s | Same logic in C++ | 20 s |
-| **Total** | **about 1,250 s composite; 20 to 30 min inferred for real 300-view scans** | | **280 s + 80 s capture + 60 s reserve = 420 s** |
+| **Total** | **about 1,250 s composite; 20 to 30 min inferred for real 300-view scans** | | **310 s + 50 s reserve = 360 s** |
 
 The PC total is a composite: ingest, segmentation and publication from a real recording (384 s) plus a
 cold synthetic reconstruction (869 s). No run has been timed from upload to export on current code.
@@ -157,11 +164,13 @@ loaded before Record.
 | Tracking | LightGlue to the previous keyframe and the nearest anchor keyframe, pose by PnP against a local map, windowed bundle adjustment | Core ML + CPU |
 | Coverage | Which directions were seen, which surface was never seen free of the hand, which views are connected into one graph | Metal + CPU |
 
-This is the least certain part of the time budget. At the estimated latencies, an 80 s in-hand capture
-asks for 14 to 24 s of mask inference, 8 to 15 s of features and 18 to 48 s of matching: 40 to 87 s of
-GPU work, where a half-duty cap leaves about 40 s. So nothing later depends on the live work having
-finished. What was skipped is queued and done after Record-stop; the budgets carry 10 s for that, which
-holds only at the fast end, and at the slow end the drain is about 45 s. Probe X measures it.
+This is the least certain part of the time budget. At the latencies estimated for the 17 Pro Max, an
+80 s in-hand capture asks for 14 to 24 s of mask inference, 8 to 15 s of features and 18 to 48 s of
+matching: 40 to 87 s of GPU work, where a half-duty cap leaves about 40 s, and the 16 Pro Max is
+slower. Two things absorb that. Recording time is free, so the capture may run longer (up to about two
+minutes in hand) and the screen shows when the live work has caught up. And nothing later depends on
+the live work having finished: what was skipped is queued and done after Record-stop, with 20 s in the
+budgets for it. Heat is the limit on both, and probe X measures it.
 
 The live solve is also the main thing the PC pipeline cannot do. It is meant to say "that side never
 connected, show it again" at second 40 instead of refusing after half an hour, to show the mask so a
@@ -170,7 +179,7 @@ feature-based live tracker, with verified revisits, still ended 1.9 cm and 8.7 d
 in-hand duck and found no revisit on `fixture_b` (Measured, LIVE-SURFACE-MESH.md). That is good enough
 to choose pairs and not good enough to promise guidance. Until experiment L (section 8) shows that the
 live stop, continue and refuse decisions predict the final result, guidance is advice, the user's Stop
-button decides, and each mode has a capture limit shown as a countdown.
+button decides, and each mode keeps a capture limit (for heat and storage) shown as a countdown.
 
 ### 5.3 After recording
 
@@ -227,29 +236,34 @@ The design is a skeleton and a fill:
    is still scanning, ask for the one view where their predicted outlines differ most; otherwise
    refuse. A 180 degree alternative is never averaged in. Each alternative is another solve.
 
-Pair accounting for 300 keyframes, at the estimated 30 to 80 ms per pair (the one embedded figure
-found is 21.6 ms at 1,024 keypoints on a Jetson Orin Nano in half precision):
+Pair accounting for 300 keyframes, at the 30 to 80 ms per pair estimated for the 17 Pro Max (the one
+embedded figure found is 21.6 ms at 1,024 keypoints on a Jetson Orin Nano in half precision; the
+16 Pro Max will sit in the slower half):
 
-| Arm | LightGlue calls after capture | At 30 ms | At 80 ms |
+| Arm | LightGlue calls | At 30 ms | At 80 ms |
 |---|---:|---:|---:|
 | Today: exhaustive, 44,850 pairs | 44,850 | 1,346 s | 3,588 s |
 | A: anchors only, the rest attached by PnP (Astra) | about 1,180 | 35 s | 94 s |
-| B: skeleton and fill (this plan) | about 2,100 | 63 s | 168 s |
+| B: skeleton and fill (this plan) | about 2,100, of which the 780 skeleton pairs can run while recording | 63 s | 168 s |
 | C: 25 % of all pairs by provisional geometry (Fable) | about 6,000 after a prefilter | 180 s | 480 s |
 
-The 70 s allocation buys about 2,330 calls at 30 ms and 875 at 80 ms. If the phone is at the slow end,
-the options are fewer keypoints, a lighter matcher (XFeat with LighterGlue, estimated 10 to 25 ms,
-less accurate), or the longer tier. The 35 s for everything after matching (verification, tracks, one
-global adjustment, consensus, re-registration) is an allocation too; the research estimates 10 to 40 s
-for one full adjustment alone.
+The 80 s allocation after recording buys about 2,670 calls at 30 ms and 1,000 at 80 ms. With the
+skeleton matched during a longer capture, arm B needs about 1,300 calls afterwards and fits up to
+about 60 ms per pair. Beyond that the options are fewer keypoints, a lighter matcher (XFeat with
+LighterGlue, estimated 10 to 25 ms, less accurate), or more recording time. The 35 s for everything
+after matching (verification, tracks, one global adjustment, consensus, re-registration) is an
+allocation too; the research estimates 10 to 40 s for one full adjustment alone.
 
-**Standing.** Background and object features together, pairs from time neighbours and gyro viewing
-direction, the same solver, and today's checks (gyro agreement, track spans, fallback to an
-object-only solve). This is not yet shown to work: that pair rule is what failed `stationary_baseline`
-by size on 2026-12-10 (-1.41 % against a bound of 1.01 %), exhaustive standing matching is the PC's
-most expensive solve (about 445 s of matching plus 200 s of mapping) against 70 s here, and the
-standing route's checks once passed poses that were up to about 147 degrees wrong (`flip_second`,
-58 of 60 views trusted, a model delivered). Standing therefore gets its own pose experiment (PS).
+**Standing.** Background and object features together, pairs chosen by gyro viewing direction and
+time, the same solver, and today's checks (gyro agreement, track spans, fallback to an object-only
+solve). The PC is on the same road: since 2026-12-10 its standing default matches every pair under
+45 degrees of gyro viewing direction, about 3 times fewer pairs at all-pairs accuracy in two runs per
+recording, and the user's goal there is about 10 times. The phone needs that 10 times, so one
+experiment (PS) serves both. What it has to respect: an earlier, tighter rule (the 30 nearest views)
+dropped the wide pairs and failed `stationary_baseline` by size (-1.41 % against a bound of 1.01 %);
+exhaustive standing matching is the PC's most expensive solve (about 445 s of matching plus 200 s of
+mapping) against 90 s here; and the standing route's checks once passed poses that were up to about
+147 degrees wrong (`flip_second`, 58 of 60 views trusted, a model delivered).
 AVFoundation stays the default for objects because ARKit owns the camera. ARKit does offer
 3840 x 2160 video and metric poses without matching, so experiment N includes a matched comparison on
 a standing object.
@@ -267,8 +281,8 @@ The PC's flip failure was the second pass's own solve, not the join, so PS comes
 
 Today: COLMAP PatchMatch on 80 to 120 crops, 292 to 450 s, and it helps on every truth case
 (F@1 +0.05 to +0.35 over the outline shape; Measured, RECONSTRUCTION.md). On the phone the same job
-would take hours. At the 1/28 allocation, 110 s of phone GPU are 3.9 s of the 5080: the stage needs 74
-to 115 times less GPU work at equal quality.
+would take hours. At the 1/40 allocation, 120 s of the 16 Pro Max's GPU are 3.0 s of the 5080: the
+stage needs about 100 to 150 times less GPU work at equal quality.
 
 What the project has measured about its own stereo sets the design:
 
@@ -294,10 +308,11 @@ Further candidates for the reduction: only object pixels, and only textured ones
 reference views instead of 80 to 120 (D0 tests what that loses); checkerboard propagation, reported 3
 to 6 times faster than COLMAP's sweeps as a whole method (R4), unmeasured on our crops.
 
-The 110 s buy 2.3 to 3.7 s per reference view for 48 to 30 views, everything included. The research
-estimate is 1 to 3 s per view for the matching alone (1600 x 1200, 40 % object pixels, 5 source views,
-4 iterations) plus about a minute for a geometric pass over 80 views. The estimate straddles the
-allocation; nothing narrower can be said before D and X.
+The 120 s buy 2.5 to 4.0 s per reference view for 48 to 30 views, everything included. The research
+estimate for the 17 Pro Max is 1 to 3 s per view for the matching alone (1600 x 1200, 40 % object
+pixels, 5 source views, 4 iterations) plus about a minute for a geometric pass over 80 views; on the
+16 Pro Max that is about 1.5 to 4.5 s per view. The estimate straddles the allocation; nothing
+narrower can be said before D and X.
 
 Two candidates, decided by experiment D on the PC on the same poses and masks:
 
@@ -309,11 +324,13 @@ Two candidates, decided by experiment D on the PC on the same poses and masks:
   into three maps is one hypothesis, not three agreeing measurements, so each patch must carry
   independent support from the images.
 
-Dense work during a single-pass capture is off by default (heat, and a later pose correction
-invalidates it), with one exception worth testing: on a standing scan a small probe at second 20 can
-tell the user that the scene is too dark for stereo while the object still stands there. Both real
-standing ducks lost their stereo in a dark recording (median grey 20 of 255 inside the mask). Gaussian
-splats and neural surfaces are not in the 7-minute path: the accurate ones take 36 to 48 minutes on a
+Dense work during capture starts off (heat, and a later pose correction invalidates it), with one
+exception worth testing from the beginning: on a standing scan a small probe at second 20 can tell the
+user that the scene is too dark for stereo while the object still stands there. Both real standing
+ducks lost their stereo in a dark recording (median grey 20 of 255 inside the mask). Because recording
+time is free, stereo tiles on arcs whose poses have settled are the first thing to try if the stage
+misses its 120 s, compared A/B on a warm phone. Gaussian
+splats and neural surfaces are not in the 6-minute path: the accurate ones take 36 to 48 minutes on a
 desktop GPU, the fast ones are less accurate, and their surface is modelled, not measured (R4).
 
 ### 5.6 Segmentation
@@ -364,7 +381,7 @@ a comparison of guided against unguided scans, and it cannot repair a recording 
 
 | | In hand | Standing (+ flip) | Small detailed | Scene |
 |---|---|---|---|---|
-| Capture | 60 to 80 s, phone nearly still | 50 to 60 s per pass, 15 to 20 s flip | 2 orientations of 35 to 40 s with 15 to 20 s between, or in hand | a walk of up to about 3 min |
+| Capture (typical; not counted) | 60 to 120 s, phone nearly still | 50 to 60 s per pass, 15 to 20 s flip | one pass in hand or standing; more orientations make it a longer scan, like a flip | a walk up to today's 300 s limit |
 | Camera | main, 4032 video | main, 4032 video | main, at the distance O chooses between 20 and 35 cm; native-resolution crops | ARKit world tracking, or AVFoundation as today (experiment N) |
 | Poses | object pixels, skeleton and fill | scene + object, gyro-guided pairs; passes solved separately, then joined | as standing, per orientation, joined on object pixels | ARKit poses as the start, corrected on keyframes and at loop closure |
 | Shape | hull + hull-seeded stereo | same; the underside stays open unless a flip pass measures it | same with the Small settings (0.1 mm minimum voxel); stereo weighted by measured sharpness | LiDAR depth fused into 1 cm blocks while walking; far depth only in range bands that agree with triangulated points; blocks rebuilt from stored depth after pose correction; people excluded from features, depth and colour |
@@ -386,12 +403,14 @@ Notes:
   careful capture and desktop processing (Reported, R2), so the camera can do it. The binding limits
   are elsewhere. Depth of field: at 20 cm a slab of 7.6 to 15 mm is sharp, at 30 cm 17 to 34 mm
   (Estimated, R2), so minimum focus is the wrong default for anything deep. Scale: see the table.
-  And several orientations need the join that has not yet worked. Three orientations take 135 to
-  160 s of capture and do not fit 7 minutes with a reserve; two do.
-- **Scene means what can be walked in about three minutes.** At 6 selected depth keyframes per second
-  a 180 s walk holds about 1,080 of them; rebuilding all of them after a late loop correction in the
-  60 s allocated needs 18 per second, where the PC's Python fusion did 3.6 to 9 (Estimated). Today's
-  300 s scan limit leaves 120 s to finish and is not promised at 7 minutes.
+  And several orientations need the join that has not yet worked, and each one adds a pass of
+  processing. The first test object is the printed benchy (60 x 31 x 48 mm; its 3 mm chimney hole,
+  4 mm hawsepipes and name plate are the detail checks). It is larger than the mode's own 40 mm
+  limit, so it tests detail, not the smallest size.
+- **A scene walk is free time; what counts is the 6 minutes after it.** At 6 selected depth keyframes
+  per second a 300 s walk holds about 1,800 of them; rebuilding all of them after a late loop
+  correction in the 120 s allocated needs 15 per second, where the PC's Python fusion did 3.6 to 9
+  (Estimated). That rate is a device number for probe X.
 - **A plane under a standing object is the table, not the object's underside.** The underside closes
   only where a flip pass measured it.
 
@@ -416,32 +435,36 @@ and thermal logging, a Low Power Mode check, and a storage check before Record (
 
 ### 5.10 Budgets
 
-Time, in seconds (Allocation; the last column gives the partners' own round-1 estimates):
+Time after the recording ends, in seconds, on the 16 Pro Max (Allocation):
 
-| Scan | Capture | Drain live queue | Poses | Scale, hull | Stereo or re-fusion | Fusion, gates | Mesh, colour, export, reopen | Reserve | Total | Partners, after capture |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| In hand | 80 | 10 | 105 | 15 | 110 | 20 | 20 | 60 | 420 | Astra 260; Fable 235 to 330 |
-| Standing, one pass | 60 | 10 | 70 | 15 | 110 | 20 | 20 | 115 | 420 | Astra 210; Fable 250 to 330 |
-| Small, 2 orientations | 100 | 10 | 85 | 20 | 100 | 20 | 20 | 65 | 420 | Astra 265 (one or two passes); Fable 200 to 280 |
-| Scene, room loop | 180 | 10 | 40 | 30 | 60 | 15 | 25 | 60 | 420 | Astra 165; Fable 90 to 180 |
+| Scan | Drain live queue | Poses | Scale, hull | Stereo or re-fusion | Fusion, gates | Mesh, colour, export, reopen | Reserve | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| In hand | 20 | 115 | 15 | 120 | 20 | 20 | 50 | 360 |
+| Standing, one pass | 20 | 90 | 15 | 120 | 20 | 20 | 75 | 360 |
+| Small (benchy), one pass | 20 | 115 | 20 | 120 | 20 | 20 | 45 | 360 |
+| Scene, walk up to 300 s | 20 | 60 | 30 | 120 | 20 | 40 | 70 | 360 |
+
+The partners' own estimates for one object pass after capture were 200 to 330 s, on the 17 Pro Max.
 
 The object rows hold only if three unmeasured rates hold. H and X measure them first:
 
-| Rate | The budget needs | Estimated today |
+| Rate | The budget needs | Estimated (17 Pro Max; the 16 is slower) |
 |---|---|---|
-| LightGlue, per pair, single precision | 30 ms or less (2,100 calls in 70 s) | 30 to 80 ms |
-| Live front end (masks, features, live matching) | fits a half-duty GPU during capture, at most 10 s left over | 0 to 45 s left over |
-| Dense stereo, per reference view, all included | 2.3 to 3.7 s | 1 to 3 s for matching alone, plus a geometric pass |
+| LightGlue, per pair, single precision | about 60 ms or less with the skeleton matched while recording; 38 ms or less without | 30 to 80 ms |
+| Live front end (masks, features, live matching) | caught up by the end of a capture of at most about two minutes, at most 20 s left over | 40 to 87 s of GPU work per scan |
+| Dense stereo, per reference view, all included | 2.5 to 4.0 s | 1 to 3 s for matching alone, plus a geometric pass |
 
-**Standing with a flip is a 9 to 10 minute tier.** Two passes at about 215 s each from poses to
-fusion, 30 s for the join and its checks, 30 s for drain and export, and 130 s of capture come to
-about 620 s; whatever of pass 1 runs during the flip and pass 2 comes off that, perhaps 35 s.
+**Standing with a flip is a longer scan**, which the user accepted. Two passes at about 245 s each
+from poses to fusion, 30 s for the join and its checks and 40 s for drain and export come to about
+560 s of processing. If pass 1 is processed while the object waits, before pass 2 is recorded, the
+model is ready about 6 minutes after the second recording; otherwise about 9. More orientations of a
+small object cost the same again per orientation.
 
-Memory (Allocation): 3 GB peak, 4.5 GB hard limit, against a reported ceiling near 6 GB. The PC's
-26.8 GB is the process-tree peak of one 100-view run; which stage peaks was not recorded. The phone
-design keeps crops on disk, holds one reference view in flight and uses narrow-band volumes; the
-partners estimate 2.0 to 2.6 GB (Fable) and allocate up to 3.2 GB (Astra). Probe X measures peak
-footprint per stage.
+Memory (Allocation): 2.5 GB peak on the 16 Pro Max until its per-app limit is measured; the
+17 Pro Max is reported near 6 GB. The PC's 26.8 GB is the process-tree peak of one 100-view run; which
+stage peaks was not recorded. The phone design keeps crops on disk, holds one reference view in flight
+and uses narrow-band volumes; the partners estimate 2.0 to 2.6 GB (Fable) and allocate up to 3.2 GB
+(Astra). Probe X measures the limit first, then peak footprint per stage.
 
 ## 6. Proving "on par or better"
 
@@ -458,7 +481,7 @@ Mac" will meet it.
 - *Same recording* (estimator against estimator): the PC pipeline and the candidate on identical
   frames. Every stage swap is judged end to end against the frozen baseline, with one total margin.
 - *Guided against unguided capture* (does guidance help): alternating scans of the same objects by the
-  same person under the same 420 s clock, each recording processed by both pipelines, every attempt
+  same person under the same clock, each recording processed by both pipelines, every attempt
   counted.
 - *Device*: time, heat and memory on live scans, cold and warm.
 
@@ -471,7 +494,7 @@ Mac" will meet it.
 | Dispositions | Every case that must be delivered is delivered; every case that must be refused is refused for the same kind of reason; no case known to produce a wrong model is accepted, including ones the PC accepts today (`flip_second`, `same_depth_distractor`). Ambiguity, timeout, tool failure and refusal are counted separately; a refusal on a scan the PC delivers is a lost delivery |
 | Support honesty | Support classes are audited on a fixed surface against the source views. The stereo-measured share may not fall by more than 3 points (today's suite rule) and may not rise by cutting other surface |
 | Immediate fail | A newly invented region, a lost critical feature, a wrong unit or support label |
-| Device | Ten consecutive replays inside 420 s with peak memory under 4.5 GB and thermal state never above "serious", then live scans with the capture limit as a countdown, the third in a row included. These are engineering screens: ten of ten only bounds the on-time rate above 74 % at 95 % confidence, and 59 scans without a miss are needed to claim 95 %. Zero wrong models in 20 scans bounds the wrong-model rate below 14 %. The plan reports counts and bounds, not rates |
+| Device | Ten consecutive replays finished inside 360 s after the recording ends, with peak memory at least 1 GB under the measured limit and thermal state never above "serious", then live scans, the third in a row included. These are engineering screens: ten of ten only bounds the on-time rate above 74 % at 95 % confidence, and 59 scans without a miss are needed to claim 95 %. Zero wrong models in 20 scans bounds the wrong-model rate below 14 %. The plan reports counts and bounds, not rates |
 
 **Per kind.** Objects: the truth suites before the port, then real objects scanned on the phone and
 scored for both pipelines. Scene: the synthetic room cannot be fed to ARKit and an ARKit take is not
@@ -494,23 +517,25 @@ shown for any pipeline. That benchmark has limits, and the plan adds to it:
 
 These run before the port. PC = Windows PC, agents can run it unattended; the PC has one GPU, so
 experiments whose timing matters run one at a time. X, O and N need a small probe build on the phone,
-and X's network timings need H's conversions first.
+and X's network timings need H's conversions first. Each experiment is one round whose decision is
+stated here beforehand. If a check fails on something the user asked for, the cause is found and
+brought to the user; nothing is reverted on a failed check alone.
 
 | ID | Question | Method | Fails if | Where, effort |
 |---|---|---|---|---|
 | **P0** | Can any small pair set carry in-hand poses? | On the saved exhaustive match databases (duck and `fixture_b` are on disk): (a) best case: keep 40 anchors all-pairs plus the nearest fill pairs chosen from the known-good poses, run COLMAP's mapper five times per arm and five times on the full database; (b) what the phone would know: anchors picked causally, the live track assumed broken at each regrip, count independent, spread-out tracks across each regrip | (a) best-case selection at 1,200 to 2,300 pairs breaks more often than exhaustive, or leaves `fixture_b`'s rotation and ADD outside the exhaustive spread; (b) no in-budget arm bridges every regrip, or a wrong half-turn is accepted. A pass proves nothing yet | PC, CPU only, day 1 |
 | **D0** | Do 30 to 48 reference views lose surface? Does a probe change any verdict? | Decimate saved depth-map sets (`fixture_b`, `turn_a`, duck, cap8, statbase) to 30 / 36 / 48 by angle and visibility and rerun today's fusion, gate and alarm; compute the gate from 6- and 8-view probe subsets | Outside the margins or a lost fine feature at 48 views; any probe decision that differs from the full-set decision | PC, CPU only, days 1 to 2 |
 | B0 | What is the baseline, as a distribution? | Freeze; case dispositions; five fresh solves per case (pose-only reruns first, on the CPU); cold end-to-end time; per-stage time and memory; one 4032 recording through the PC | (measurement) | PC, 3 to 4 days of mostly unattended GPU time |
-| B1 | How good is today's pipeline on real objects? | The five PETG prints and three textured objects: in hand, standing, flip; a few caliper dimensions each; one take at 4032 | (measurement) | **User**, about 2 hours; PC scores |
-| P | Do in-hand poses hold with few pairs and a repeatable solver? | Arms A, B, C of 5.4 and COLMAP's global mapper through the deterministic solver, on re-extracted crop features; whole arcs and asymmetric features withheld; 90 and 180 degree alternatives injected; every used view and the final surface scored | At the pair count 70 s buys at the measured latency: rotation median or ADD p90 outside the baseline spread on `fixture_b` and `turn_a`, a draw more than 10 degrees from the good cluster on duck or toy, or an injected alternative accepted | PC, 3 to 5 days |
-| PS | Do standing poses hold with the cheap pair rule? | The standing rule through the deterministic solver on the cap8, statbase and `camera_orbit` databases against five exhaustive solves each | Size or either surface distance outside the suite bounds on any of the three, or `flip_second` not refused | PC, 2 to 3 days |
-| D | Does dense stereo fit about 110 phone-seconds at parity? | Sweep today's stage down (reference views, source spacing and count, iterations, object pixels, search range); ACMH; prototypes of D-A and D-B in `scripts/lab.py` on the same poses and masks; a rendered concave truth case; kernel-seconds on the 5080, and a profile of every non-stereo stage | No arm with F@1 within the margin, stereo share within 3 points and the named fine features kept on `fixture_b`, `turn_a`, `camera_orbit` and the concave case, whose kernel time scaled by X's rate fits 110 s | PC, 1 week |
+| B1 | How good is today's pipeline on real objects? | The five PETG prints and three textured objects: in hand, standing, flip; a few caliper dimensions each; one take at 4032 | (measurement) | **User**, about 2 hours, when there is time (2026-12-11: later); PC scores. Until then real-object parity stays open and Phase 0 runs on the truth suites and existing recordings |
+| P | Do in-hand poses hold with few pairs and a repeatable solver? | Arms A, B, C of 5.4 and COLMAP's global mapper through the deterministic solver, on re-extracted crop features; whole arcs and asymmetric features withheld; 90 and 180 degree alternatives injected; every used view and the final surface scored | At the pair count the budget buys at the measured latency: rotation median or ADD p90 outside the baseline spread on `fixture_b` and `turn_a`, a draw more than 10 degrees from the good cluster on duck or toy, or an injected alternative accepted | PC, 3 to 5 days |
+| PS | Do standing poses hold with about 10 times fewer pairs? | Pair rules beyond today's "under 45 degrees" (gyro direction, time, a few wide pairs kept on purpose) on the cap8, statbase and `camera_orbit` databases against five exhaustive solves each. This is also the PC's open speed goal | Size or either surface distance outside the suite bounds on any of the three, or `flip_second` not refused | PC, 2 to 3 days |
+| D | Does dense stereo fit about 120 phone-seconds at parity? | Sweep today's stage down (reference views, source spacing and count, iterations, object pixels, search range); ACMH; prototypes of D-A and D-B in `scripts/lab.py` on the same poses and masks; a rendered concave truth case; kernel-seconds on the 5080, and a profile of every non-stereo stage | No arm with F@1 within the margin, stereo share within 3 points and the named fine features kept on `fixture_b`, `turn_a`, `camera_orbit` and the concave case, whose kernel time scaled by X's rate fits 120 s | PC, 1 week |
 | S1 | Does EdgeTAM keep identities? | EdgeTAM with the PC's hand logic on the 15 generality cases | Any outcome class worsens, or hull volume and F@1 leave the margins | PC, 2 to 3 days |
 | S2 | Do Vision's hands and people replace GroundingDINO? | Vision hand pose and person masks on the real in-hand recordings against the PC tracker's occluder label, in the shipping model format | Hand pixels in the focus label, or occluder recall below the PC's | Mac, 2 to 3 days |
 | G | What replaces the prior on stored scans? | The four arms of 5.7, prior-off on the real ducks first; frozen partial recordings and the `thin_parts` print (rendered, or its B1 scan); the user's fixed renders | (ranks the arms; pass lines in 5.7) | PC, 3 to 4 days + **user's eye** |
 | H | Does half precision or conversion change the result, and how fast is it? | Half- and single-precision ALIKED and LightGlue through the deterministic solver to final geometry; then the Core ML conversions on the Mac | Pose medians outside the perturbation spread of section 6 | PC 1 day, Mac 3 to 4 days |
-| X | What does the phone really deliver? | Signed release build, on the 16 Pro Max now (with a stated scaling rule; memory stays open) and on a 17 Pro Max when there is one. Capture at 4032 alone; capture with EdgeTAM, ALIKED and LightGlue at the planned rates for 80 s; a 7-minute full load three times in a row. Kernels timed against the 5080 with the conversion table fixed beforehand: stereo sample-and-correlate, silhouette vote, depth fusion (18 keyframes per second needed for Scene), visibility, Ceres on an exported 300-view problem. Also: model load time, writer drops, queue age at Record-stop, peak memory, thermal state, 24 and 48 MP still cadence, an Object Capture run on the prints | Stereo kernel below 1/35 of the 5080; writer drops with the front end on; under 5 GB usable; thermal state "critical". Otherwise it outputs the three rates of 5.10 and the conversion table | **Phone + Mac**, 4 to 5 days |
-| O | Where can a small part be captured well enough? | An object under 40 mm with caliper lengths, and the prints' 0.6 mm rib and groove, in hand and standing at 20 / 25 / 30 / 35 cm; locked 12 MP video against paused 24 and 48 MP stills; LiDAR scale error and refusal rate against object size; full-quality reconstruction on the PC | No distance at which the 0.6 mm rib and groove are resolved while a 30 mm deep part is sharp front to back. That would rule out the capture protocol, not the phone | **Phone** + PC, 2 to 3 days |
+| X | What does the phone really deliver? | Signed release build on the 16 Pro Max. First the per-app memory limit. Then capture at 4032 alone; capture with EdgeTAM, ALIKED and LightGlue at the planned rates for 80 and 120 s; a 6-minute full load three times in a row. Kernels timed against the 5080 with the conversion table fixed beforehand: stereo sample-and-correlate, silhouette vote, depth fusion (15 keyframes per second needed for Scene), visibility, Ceres on an exported 300-view problem. Also: model load time, writer drops, queue age at Record-stop, peak memory, thermal state, 24 and 48 MP still cadence, an Object Capture run on the prints | Stereo kernel below 1/50 of the 5080; writer drops with the front end on; under 3.5 GB usable; thermal state "critical". Otherwise it outputs the three rates of 5.10 and the conversion table | **Phone + Mac**, 4 to 5 days |
+| O | Where can a small part be captured well enough? | The printed benchy (chimney hole, hawsepipes, name plate) and the prints' 0.6 mm rib and groove, in hand and standing at 20 / 25 / 30 / 35 cm; locked 12 MP video against paused 24 and 48 MP stills; LiDAR scale error and refusal rate against object size; full-quality reconstruction on the PC. An object under 40 mm follows later | No distance at which the 0.6 mm rib and groove are resolved while a 30 mm deep part is sharp front to back. That would rule out the capture protocol, not the phone | **Phone** + PC, 2 to 3 days |
 | F | Can two passes be joined at all? | 5.4's flip design in its two-body form on the PC with real pipeline poses, on the synthetic flip and one real flipped duck; cross-pass verified matches per pair reported | No asymmetric join within 0.5 degrees and 0.5 mm with a gain on the underside, or the symmetric case or `flip_second` accepted | PC, 3 to 4 days, after PS |
 | N | Which pose source for scenes, and does ARKit help a standing object? | A measured room loop with ARKit and with today's capture; a standing duck at 3840 x 2160 with the PC pipeline started from ARKit's poses against an AVFoundation take; a 300 s outdoor loop to find the envelope | Scene: taped distances off by more than 1 %, or a loop seam worse than the PC route's (then AVFoundation stays) | **Phone** + PC, 3 to 4 days |
 
@@ -519,8 +544,8 @@ then D, H and X; then P, PS, S1, S2, G, F; B1, O and N whenever the user has tim
 to about 31 working days on one GPU with one tester, so Phase 0 is four to five weeks, not two.
 
 **Gate G0** (end of Phase 0), per scan kind: the PC lab profile is non-inferior on both suites, and its
-predicted Record-to-viewer time, from the rates and the conversion table measured in X, is at most
-380 s. G0 is provisional: a prediction is not a device result, and only Phase 2 and 3 close it. A kind
+predicted time from the end of the recording to the viewer, from the rates and the conversion table
+measured in X, is at most 320 s. G0 is provisional: a prediction is not a device result, and only Phase 2 and 3 close it. A kind
 that fails enters the fallback ladder (section 9) now, not at the end.
 
 ## 8. Roadmap
@@ -533,7 +558,7 @@ durations are allocations. The total is about 18 to 24 weeks if the gates pass.
 | **0. Decide** | Section 7 | G0 per scan kind, provisional | 4 to 5 weeks |
 | **1A. Portable core on the Mac** | Deterministic solver, Core ML models, Metal kernels for hull, stereo, fusion; command-line tool on recordings; golden-vector tests | G1: Mac results equal the lab profile within the margins on both suites | 4 to 5 weeks |
 | **1B. App shell and two thin slices on the phone** (parallel to 1A) | The app changes of 5.9. Slice 1: a standing object, hull only (capture, masks, poses, consensus, hull, mesh, support classes, viewer). It exercises most of the object core and pairs with the PC. Slice 2: a room scan from Record to offline viewer | G1B: the hull-only model within the margins of the PC's outline shape on the same recording, recorded without drops; the room's taped distances within 1 %; time, peak memory and heat logged. First end-to-end times on the device | 3 to 4 weeks |
-| **2. Object core on the phone, replay** | iOS build of the core; replays of stored recordings at capture rate | G2: ten replays inside 420 s, under 4.5 GB, output equal to the Mac's | 3 to 4 weeks |
+| **2. Object core on the phone, replay** | iOS build of the core; replays of stored recordings at capture rate | G2: ten replays finished inside 360 s after the recording, inside the memory limit, output equal to the Mac's | 3 to 4 weeks |
 | **3. Live in hand and standing** | Streaming front end, guidance, early refusal. Experiment L: replay prefixes of real scans through the live tracker, freeze each stop / continue / refuse decision, compare with the full scan (premature stops, false early refusals, missed regrips). Guided against unguided scans | G3: real objects paired with the PC, non-inferior per feature, no wrong model in 20 scans; guidance decisions validated by L before "scan until covered" replaces the user's Stop | 3 to 4 weeks |
 | **4. Flip, Small, Large, Part, Surface, longer scenes** | Multi-pass join; small-object capture policy; open-surface modes; loop correction at length | The per-kind gates of section 6 and the tests of 5.8 | 4 to 6 weeks |
 | **5. Beyond parity** | Section 11 | Each item must beat the suite to be adopted | open |
@@ -544,30 +569,30 @@ early, on the object path, while the hard solver is still on the Mac.
 
 ## 9. Fallback ladder
 
-When a scan kind cannot reach par in 7 minutes, take the first rung that passes the gates and say in
-the report which rung ran.
+When a scan kind cannot reach par 6 minutes after recording, take the first rung that passes the gates
+and say in the report which rung ran.
 
-1. **Give processing the capture's slack.** A scan that reaches coverage in 45 s leaves 30 s more.
+1. **Use the recording.** It is free time: a longer, guided capture lets more of the matching, and
+   then stereo on settled arcs, finish before Record-stop.
 2. **Trim measured redundancy only** (stereo references, keyframes), each step validated non-inferior.
-3. **Par quality, more time**: a 9 to 10 minute tier with the same output. A missed time target is
-   better than a missed quality target.
-4. **Two-stage result**: a labelled preview at 7 minutes with honest support classes, the full model
+3. **Par quality, more time**: the same output a few minutes later. A missed time target is better
+   than a missed quality target.
+4. **Two-stage result**: a labelled preview at 6 minutes with honest support classes, the full model
    when the remaining work finishes in the foreground.
 5. **Finish elsewhere**: the same recording on the Mac core or the PC pipeline.
 
-Never: a silently weaker model, a relaxed gate reported as a pass, or a new timer after a flip.
-Planned on rung 3 from the start: flip scans. Expected to need the ladder: three-orientation Small
-scans, in-hand if the matcher is at the slow end or P forces a large pair count, scene walks beyond
-three minutes.
+Never: a silently weaker model or a relaxed gate reported as a pass.
+Planned on rung 3 from the start: flip scans and several orientations of a small object. Expected to
+need the ladder: in-hand if the matcher is at the slow end or P forces a large pair count.
 
 ## 10. Risks
 
 | # | Risk | Why it matters | Resolved by |
 |---|---|---|---|
 | 1 | A small pair set loses the link across a regrip, and the solver repeats the wrong answer | Largest error, and the mode no product offers | P0, P |
-| 2 | Stereo at parity does not fit about 110 s | Needs 74 to 115 times less GPU work; estimates straddle the budget | D0, D, X |
-| 3 | The matcher and the live front end are at the slow end of their estimates | In-hand then misses 7 minutes by one to two minutes | H, X |
-| 4 | The phone is slower, hotter or tighter on memory than reported | Every budget scales with it; nobody has measured capture plus four minutes of full load | X |
+| 2 | Stereo at parity does not fit about 120 s | Needs about 100 to 150 times less GPU work; estimates straddle the budget | D0, D, X |
+| 3 | The matcher and the live front end are at the slow end of their estimates | In-hand then needs a longer capture, or misses the 6 minutes by one to two | H, X |
+| 4 | The 16 Pro Max is slower, hotter or tighter on memory than scaled from the 17 | Every budget scales with it; its per-app memory limit is not even known; nobody has measured capture plus six minutes of full load | X |
 | 5 | Standing poses fail with the cheap pair rule, or wrong poses pass the checks | Already seen once each on the PC | PS |
 | 6 | EdgeTAM lets the hand or a look-alike into the focus label | Masks weigh as much as poses; two wrong models came from labels | S1, S2 |
 | 7 | Removing the prior changes the real standing models and brings back partial-turn junk | The user chose it by eye; real standing models are outline plus prior | G |
@@ -660,17 +685,26 @@ What the challenge round corrected in the draft of this plan:
   so the stabiliser idea was rewritten as a test for unlogged motion. Capture "as it is" is 1920, not
   4032. A table plane does not measure an underside.
 
-## 13. Decisions needed from the user
+## 13. Decisions
 
-1. Is the 7 minutes Record-to-finished (assumed here), or processing after capture?
-2. Is an iPhone 17 Pro Max available for testing? The first probes can run on the 16 Pro Max; time
-   and memory gates cannot close on it.
-3. The benchmark scans (B1): five prints and three textured objects, in hand, standing and flipped,
-   with a few caliper dimensions each. Nothing real can be called "on par" without them.
-4. A small test object (under 40 mm, dimensions measured) for the Small mode.
-5. Is a 9 to 10 minute flip scan acceptable, with single-pass scans at 7?
-6. The prior: is it acceptable to leave it off the phone if experiment G shows no loss in the suites
-   and in the fixed renders?
-7. Scene: is "one room, walked in about three minutes, finished at 7" the right meaning, with facades
-   and longer walks finishing later?
-8. Start Phase 0? P0 and D0 need nothing from the user and take a day or two.
+Decided by the user on 2026-12-11:
+
+| Question | Answer |
+|---|---|
+| What does the clock measure? | 6 minutes from the end of the recording to the finished model. The recording is not counted, and any amount of work may run during it. This holds for scenes too |
+| Which phone? | The iPhone 16 Pro Max first; the plan is tuned for it |
+| Benchmark scans (B1) | Later. Until then real-object parity stays open |
+| Small test object | The printed benchy, for now |
+| A longer flip scan | Accepted |
+
+Still open:
+
+1. **The shape guess.** Today's PC pipeline runs a large AI model that guesses the object's overall
+   shape from the photos. The pipeline uses that guess for one thing: trimming blobs of false material
+   where too few views pinned the shape down. The model is far too large for the phone. Nothing needs
+   deciding now: experiment G produces side-by-side pictures of scans with and without it, and the
+   choice is made on those pictures.
+2. **Whether to start.** The first step is two checks on the PC, on scans it has already processed,
+   with no new scanning and no GPU: P0 asks whether in-hand poses survive with a small fraction of
+   today's matched image pairs, and D0 asks whether fewer stereo views lose surface. They take a day
+   or two and can stop the in-hand design before any iPhone work is done.
