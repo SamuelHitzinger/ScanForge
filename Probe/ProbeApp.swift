@@ -67,18 +67,18 @@ struct ProbeSummary {
 }
 
 /// Tests named at launch, so that a run can be started from the Mac (`devicectl device process
-/// launch`) without anyone touching the phone: the launch arguments `-autorun memory` or the
-/// environment variable `PROBE_AUTORUN=memory`. Several steps are separated by commas and run
-/// one after the other: `memory`, `burst`, `sustained`, and `idle` (does nothing). With any
+/// launch`) without anyone touching the phone: the launch arguments `-autorun <steps>` or the
+/// environment variable `PROBE_AUTORUN=<steps>`, and optionally `-runid <id>`. Steps are
+/// separated by commas and run one after the other; a step may take arguments,
+/// `name:key=value:key=value` (StepSpec in Probe/Core/Steps.swift). Steps: `memory`, `burst`,
+/// `sustained`, `idle`, and the shared ones (`edgetam`, `models`, `sleep`, `fail`). With any
 /// step the screen stays on for as long as the app is open.
 enum Autorun {
-    static func steps() -> [String] {
-        let raw = UserDefaults.standard.string(forKey: "autorun")
-            ?? ProcessInfo.processInfo.environment["PROBE_AUTORUN"] ?? ""
-        return raw.split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-            .filter { !$0.isEmpty }
+    static func raw() -> String {
+        UserDefaults.standard.string(forKey: "autorun") ?? ProcessInfo.processInfo.environment["PROBE_AUTORUN"] ?? ""
     }
+
+    static func steps() -> [StepSpec] { StepSpec.parse(raw()) }
 }
 
 /// State and actions of the one screen. Work runs on a background thread; every published
@@ -90,16 +90,19 @@ final class ProbeModel: ObservableObject {
     @Published var live = ""
     @Published var busy = false
     @Published var summary = ProbeSummary()
+    /// One line per launch step that ended.
+    @Published var stepLines: [String] = []
 
     private let memTest = MemoryTest()
     private let stopToken = StopToken()
     private var gpu: GPUProbe?
     private var observers: [NSObjectProtocol] = []
     private let work = DispatchQueue(label: "probe.work", qos: .userInitiated)
-    /// Launch steps still to run, and whether the sequence has started or ended (main thread).
-    private var autorunSteps: [String]
+    /// Launch steps, and whether the sequence has started or ended (main thread).
+    private let autorunSteps: [StepSpec]
     private var autorunStarted = false
     private var autorunDone = false
+    private lazy var runner: StepRunner = makeRunner()
     /// Started from the Mac: keep the screen on so the phone cannot lock between steps.
     private let keepAwake: Bool
 
@@ -122,11 +125,14 @@ final class ProbeModel: ObservableObject {
             "Device \(model), iOS \(os), physical \(fmt(phys, 0)) MB",
             "Available \(fmt(avail, 0)) MB + footprint \(fmt(fp, 0)) MB = limit estimate \(fmt(avail + fp, 0)) MB",
         ]
-        if !steps.isEmpty { infoLines.append("Started from the Mac: \(steps.joined(separator: ", "))") }
+        if !steps.isEmpty { infoLines.append("Started from the Mac: \(steps.map { $0.raw }.joined(separator: ", ")) (run \(log.runID))") }
+        Documents.makeFolders()
+        MemorySampler.shared.start()
         log.add("launch", ["bundle_id": bundle, "model": model, "ios": os, "physical_mb": phys,
                            "available_mb": avail, "footprint_mb": fp, "limit_estimate_mb": avail + fp,
                            "thermal": thermalName(ProcessInfo.processInfo.thermalState),
-                           "autorun": steps.joined(separator: ",")])
+                           "autorun": steps.map { $0.raw }.joined(separator: ","),
+                           "low_power_mode": ProcessInfo.processInfo.isLowPowerModeEnabled])
         if let prev = MemoryTest.previousUnfinishedRun() {
             previousRun = prev.message
             log.add("previous_memtest_unfinished", ["message": prev.message, "log": prev.text])
@@ -141,6 +147,7 @@ final class ProbeModel: ObservableObject {
             let fp = Double(Mem.footprint()) / Mem.mb
             memTest.note("memory_warning avail_mb=\(fmt(avail)) footprint_mb=\(fmt(fp))")
             ProbeLog.shared.add("memory_warning", ["available_mb": avail, "footprint_mb": fp])
+            MemorySampler.shared.noteWarning()
             self?.summary.memWarnings += 1
         })
         observers.append(NotificationCenter.default.addObserver(
@@ -156,8 +163,9 @@ final class ProbeModel: ObservableObject {
         let stopToken = self.stopToken
         observers.append(NotificationCenter.default.addObserver(
             forName: Notification.Name("UIApplicationDidEnterBackgroundNotification"), object: nil, queue: .main
-        ) { _ in
+        ) { [weak self] _ in
             stopToken.set("the app left the foreground")
+            if let self, self.autorunStarted { self.runner.invalidate("the app left the foreground") }
             ProbeLog.shared.add("app_background")
             ProbeLog.shared.save()
         })
@@ -187,40 +195,57 @@ final class ProbeModel: ObservableObject {
         guard !autorunStarted, !autorunSteps.isEmpty else { return }
         autorunStarted = true
         setScreenAwake(true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.nextAutorunStep() }
-    }
-
-    private func nextAutorunStep() {
-        guard autorunStarted, !autorunDone, !busy else { return }
-        guard !autorunSteps.isEmpty else {
-            autorunDone = true
-            ProbeLog.shared.add("autorun_done")
-            ProbeLog.shared.save()
-            status += " | all steps from the Mac are done"
-            return
-        }
-        let step = autorunSteps.removeFirst()
-        ProbeLog.shared.add("autorun_step", ["step": step])
-        ProbeLog.shared.save()
-        switch step {
-        case "memory": testMemory()
-        case "burst": runBurst()
-        case "sustained": runSustained()
-        case "idle":
-            status = "Idle (started from the Mac)"
-            autorunStepEnded("idle")
-        default:
-            status = "Unknown step from the Mac: \(step)"
-            autorunStepEnded("unknown step \(step)")
+        let specs = autorunSteps
+        let runner = self.runner
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            DispatchQueue.global(qos: .userInitiated).async {
+                DataStore.unpackPending()
+                runner.run(specs)
+                self.onMain {
+                    self.autorunDone = true
+                    self.busy = false
+                    self.status += " | all steps from the Mac are done"
+                }
+            }
         }
     }
 
-    /// Called on the main thread when a test ends, whoever started it.
-    private func autorunStepEnded(_ outcome: String) {
-        guard autorunStarted, !autorunDone else { return }
-        ProbeLog.shared.add("autorun_step_end", ["outcome": outcome])
-        ProbeLog.shared.save()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.nextAutorunStep() }
+    /// The step runner with the app's own steps (memory, burst, sustained) and the shared
+    /// ones. The app's steps run their test bodies directly on the runner's thread.
+    private func makeRunner() -> StepRunner {
+        let mine: [StepDef] = [
+            StepDef(name: "memory", limit: { _ in 300 }) { [unowned self] _ in
+                StepResult(message: self.memoryBody())
+            },
+            StepDef(name: "burst", limit: { _ in 300 }) { [unowned self] _ in
+                let o = self.burstBody()
+                return StepResult(message: o, failures: o.contains("NOT VALID") || o.contains("failed") ? 1 : 0)
+            },
+            StepDef(name: "sustained", limit: { _ in 1500 }) { [unowned self] _ in
+                let o = self.sustainedBody()
+                return StepResult(message: o, failures: o.contains("NOT VALID") || o.contains("failed") ? 1 : 0)
+            },
+        ]
+        let shared = CommonSteps.defs().filter { d in !mine.contains { $0.name == d.name } }
+        let r = StepRunner(defs: mine + shared, stop: stopToken)
+        r.status = { [weak self] text in self?.onMain { self?.status = text } }
+        r.live = { [weak self] text in self?.onMain { self?.live = text } }
+        r.willRun = { [weak self] spec, i, n in
+            self?.setScreenAwake(true)
+            self?.onMain {
+                self?.busy = true
+                self?.live = ""
+                self?.status = "Step \(i + 1)/\(n): \(spec.raw)"
+            }
+        }
+        r.didRun = { [weak self] spec, end in
+            let outcome = (end["outcome"] as? String) ?? "?"
+            self?.onMain {
+                self?.status = "\(spec.raw): \(outcome)"
+                self?.stepLines.append("\(spec.raw): \(end["status"] ?? "?")" + ((end["valid"] as? Bool) == true ? "" : " NOT VALID"))
+            }
+        }
+        return r
     }
 
     private func onMain(_ f: @escaping () -> Void) { DispatchQueue.main.async(execute: f) }
@@ -247,7 +272,6 @@ final class ProbeModel: ObservableObject {
         onMain {
             self.busy = false
             self.status = what
-            self.autorunStepEnded(what)
         }
     }
 
@@ -257,15 +281,18 @@ final class ProbeModel: ObservableObject {
 
     func testMemory() {
         guard begin("Memory test running (do not leave the app)") else { return }
-        let test = memTest
-        work.async {
-            let r = test.run { line in self.onMain { self.live = line } }
-            self.onMain {
-                self.summary.testedMaxMB = r.allocatedMB
-                self.summary.peakFootprintMB = r.peakFootprintMB
-            }
-            self.end("Memory test finished: \(fmt(r.allocatedMB, 0)) MB allocated and freed (\(r.stopReason))")
+        work.async { self.end(self.memoryBody()) }
+    }
+
+    /// Runs on the calling (background) thread; returns the outcome.
+    private func memoryBody() -> String {
+        onMain { self.status = "Memory test running (do not leave the app)" }
+        let r = memTest.run { line in self.onMain { self.live = line } }
+        onMain {
+            self.summary.testedMaxMB = r.allocatedMB
+            self.summary.peakFootprintMB = r.peakFootprintMB
         }
+        return "Memory test finished: \(fmt(r.allocatedMB, 0)) MB allocated and freed (\(r.stopReason))"
     }
 
     // MARK: GPU
@@ -335,12 +362,20 @@ final class ProbeModel: ObservableObject {
 
     func runBurst() {
         guard begin("GPU burst running (about 45 s)") else { return }
-        summary.bursts = []          // a new burst replaces the last one in the summary
-        summary.samplingGTaps = nil
+        work.async { self.end(self.burstBody()) }
+    }
+
+    /// Runs on the calling (background) thread; returns the outcome.
+    private func burstBody() -> String {
+        onMain {
+            self.status = "GPU burst running (about 45 s)"
+            self.summary.bursts = []          // a new burst replaces the last one in the summary
+            self.summary.samplingGTaps = nil
+        }
         let stop = stopToken
-        work.async {
-            var outcome = "Burst finished"
-            defer { self.end(outcome) }
+        var outcome = "Burst finished"
+        // A nested function, so that every early `return` below leaves the outcome set.
+        func body() {
             let g: GPUProbe
             do { g = try self.gpuProbe() } catch {
                 outcome = "GPU init failed: \(error)"
@@ -379,15 +414,24 @@ final class ProbeModel: ObservableObject {
             }
             self.onMain { self.summary.samplingGTaps = r.gpuRate / 1e9 }
         }
+        body()
+        return outcome
     }
 
     func runSustained() {
         guard begin("Sustained run: 3 x (6 min + 1 min pause), about 21 min") else { return }
-        summary.rounds = []          // a new sustained run replaces the last one in the summary
+        work.async { self.end(self.sustainedBody()) }
+    }
+
+    /// Runs on the calling (background) thread; returns the outcome.
+    private func sustainedBody() -> String {
+        onMain {
+            self.status = "Sustained run: 3 x (6 min + 1 min pause), about 21 min"
+            self.summary.rounds = []          // a new sustained run replaces the last one in the summary
+        }
         let stop = stopToken
-        work.async {
-            var outcome = "Sustained run finished"
-            defer { self.end(outcome) }
+        var outcome = "Sustained run finished"
+        func body() {
             let g: GPUProbe
             do { g = try self.gpuProbe() } catch {
                 outcome = "GPU init failed: \(error)"
@@ -415,6 +459,8 @@ final class ProbeModel: ObservableObject {
                 }
             }
         }
+        body()
+        return outcome
     }
 }
 
@@ -446,6 +492,13 @@ struct ContentView: View {
                 Text("Summary").bold()
                 ForEach(Array(model.summary.lines.enumerated()), id: \.offset) { _, line in
                     Text(line)
+                }
+                if !model.stepLines.isEmpty {
+                    Divider()
+                    Text("Steps from the Mac").bold()
+                    ForEach(Array(model.stepLines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                    }
                 }
             }
             .font(.system(size: 12, design: .monospaced))

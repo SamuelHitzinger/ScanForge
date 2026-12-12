@@ -33,6 +33,10 @@ schemes:
     build:
       targets:
         ScanForgeProbeBig: all
+  ProbeCLI:
+    build:
+      targets:
+        ProbeCLI: all
 targets:
   RecordingWriterTests:
     type: bundle.unit-test
@@ -113,6 +117,9 @@ targets:
           - "Support/**"
           - "README.md"
           - ".gitignore"
+          - "CLI/**"
+          - "results/**"
+          - "*.py"
     info:
       path: Probe/Support/Probe-Info.plist
       properties:
@@ -140,6 +147,9 @@ targets:
           - "Support/**"
           - "README.md"
           - ".gitignore"
+          - "CLI/**"
+          - "results/**"
+          - "*.py"
     info:
       path: Probe/Support/ProbeBig-Info.plist
       properties:
@@ -162,3 +172,21 @@ targets:
         DEVELOPMENT_TEAM: 7A8T369F52
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
+  # SF Probe dry run for CI: the probe's shared code (Probe/Core: steps, model store, memory
+  # sampler, EdgeTAM timing, log) as a macOS command-line tool, run on a GitHub macOS runner
+  # (.github/workflows/probe-build.yml). arm64 only (Float16).
+  ProbeCLI:
+    type: tool
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Probe/Core
+      - path: Probe/CLI
+    settings:
+      base:
+        PRODUCT_NAME: ProbeCLI
+        PRODUCT_BUNDLE_IDENTIFIER: com.scanforge.probe.cli
+        ARCHS: arm64
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_PREVIEWS: NO
