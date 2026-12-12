@@ -3,7 +3,8 @@
 Status: **plan, 2026-12-10, revised after a challenge round by two planning partners and, on
 2026-12-11, with the user's answers (section 13). Nothing of the pipeline has been built. The first
 two checks on saved PC data ran on 2026-12-11 (section 7.1), and a test app measured the memory limit
-and the stereo rate on the user's iPhone 16 Pro Max on 2026-12-12 (section 7.2).** It answers
+and the stereo rate on the user's iPhone 16 Pro Max on 2026-12-12 (section 7.2); a second partner
+round the same day corrected budgets (section 12).** It answers
 one request: turn the whole repo and process into a pipeline that runs on the iPhone and is as good as
 or better than today's PC pipeline for small detailed objects, stationary scans, in-hand scans and
 scene scans. The request named an iPhone 17 Pro Max and 7 minutes from start to finish. The user has
@@ -95,7 +96,7 @@ the 16 Pro Max figures are scaled from it and are the first thing probe X replac
 | GPU, sustained general compute | 17 Pro Max: 1/15 to 1/35 of the RTX 5080 (estimate from benchmarks; stress tests hold 65 to 72 % of peak after 20 min). 16 Pro Max: about two thirds of that (memory bandwidth 60 against 76 GB/s; 55 to 65 % of peak under stress, no vapour chamber) | Allocation: GPU stages are budgeted at 1/40 of the 5080 |
 | Neural networks | Estimates for the 17 Pro Max: EdgeTAM 35 to 60 ms per frame, ALIKED 25 to 50 ms per frame, LightGlue 30 to 80 ms per pair (no published iPhone figure; needs single precision). EdgeTAM's one measurement, 16 fps, is from an iPhone 15 Pro Max, so it holds for the 16 | These three latencies decide the in-hand budget (5.10); today's SAM2.1-L does not fit (the smallest SAM 2 runs video at about 1 fps on an iPhone 15 Pro Max) |
 | CPU | single thread about equal to the PC in benchmarks; multi-thread about 1/2 (17 Pro Max; the 16 is a little slower) | Bundle adjustment and geometry on the CPU look affordable; no iOS timing exists |
-| Memory | 17 Pro Max: about 6 GB per app with the increased-memory-limit entitlement (one developer's report; 12 GB physical). 16 Pro Max: 8 GB physical, per-app limit not researched. GPU memory counts inside it | Allocation: 2.5 GB peak on the 16 Pro Max until X has measured the limit |
+| Memory | 17 Pro Max: about 6 GB per app with the increased-memory-limit entitlement (one developer's report; 12 GB physical). 16 Pro Max: 8 GB physical, per-app limit not researched. GPU memory counts inside it | Allocation: 2.35 GB peak on the 16 Pro Max without the entitlement, from X's first measurement (5.10, 7.2) |
 | Background | no GPU in the background on any iPhone | The 6 minutes hold only in the foreground: auto-lock off during a scan, every stage checkpointed |
 | Heat | up to 11.5 W in stress tests (17 Pro Max); a second scan starts already warm | Cap GPU duty during capture; test the third scan in a row |
 | Camera | main 48 MP 1/1.28" f/1.78, rolling shutter under 3 ms; 48 MP is stills only; LiDAR depth up to 320 x 240 (AVFoundation) or 256 x 192 at up to 60 Hz (ARKit, which also offers 3840 x 2160 video); the sensor-shift stabiliser moves the principal point, and no public off switch for video was found | Object capture moves from today's 1920 x 1440 to 4032 x 3024 video (5.2) |
@@ -179,6 +180,20 @@ minutes in hand) and the screen shows when the live work has caught up. And noth
 the live work having finished: what was skipped is queued and done after Record-stop, with 20 s in the
 budgets for it. Heat is the limit on both, and probe X measures it.
 
+The first phone results and the second partner round (section 12) add three things:
+
+- The 40 to 87 s count the three networks as one GPU queue. A network that runs on the Neural
+  Engine in half precision is on a separate unit, and whether half precision is admissible is H's
+  question. So H decides the shape of the front end, not only a speed.
+- Shed work is not free. A skipped mask frame changes the tracker's later state and a skipped
+  anchor changes later matching, so X counts dropped frames and the age of the queue at
+  Record-stop, and work matched live is reused only if the frames, masks and anchors it used are
+  the ones the final keyframe selection keeps.
+- The feature network's input size is a budget parameter and a parity parameter. Every keypoint
+  count in this plan comes from 1920 recordings reduced to 1600 px. One 4032 frame gave 802
+  features at 1600 px and 2,262 at full size (Measured on the PC, `sfm.py`), and the matcher pays
+  for keypoints at least in proportion (5.4).
+
 The live solve is also the main thing the PC pipeline cannot do. It is meant to say "that side never
 connected, show it again" at second 40 instead of refusing after half an hour, to show the mask so a
 tap beside the object is seen at once, and to refuse a feature-poor object early. The app's earlier
@@ -190,7 +205,8 @@ button decides, and each mode keeps a capture limit (for heat and storage) shown
 
 ### 5.3 After recording
 
-1. Drain the live queue; complete the matching (5.4).
+1. Drain the live queue; complete the matching (5.4); write the features to disk and unload the
+   tracker and the feature network as soon as nothing queued needs them (memory, 5.10).
 2. Solve poses once, deterministically; today's outline consensus judges them; dropped views are
    re-registered against the trusted model.
 3. Scale from LiDAR as today, with its refusal.
@@ -255,9 +271,10 @@ recording if the live budget allows (X). At 300 keyframes the rule comes to abou
 (Estimated). It does not make the solver safe: a slightly larger pair set gave one wholly wrong solve
 in three on `fixture_b` with every view registered, so steps 3 and 4 stay.
 
-Pair accounting for 300 keyframes, at the 30 to 80 ms per pair estimated for the 17 Pro Max (the one
-embedded figure found is 21.6 ms at 1,024 keypoints on a Jetson Orin Nano in half precision; the
-16 Pro Max will sit in the slower half):
+Pair accounting for 300 keyframes, at the 30 to 80 ms per pair estimated for the 17 Pro Max (the
+research named one embedded figure, 21.6 ms at 1,024 keypoints on a Jetson Orin Nano in half
+precision; its source could not be found again on 2026-12-12, so it is unconfirmed; the 16 Pro Max
+is assumed to sit in the slower half):
 
 | Arm | LightGlue calls | At 30 ms | At 80 ms |
 |---|---:|---:|---:|
@@ -273,6 +290,23 @@ LighterGlue, estimated 10 to 25 ms, less accurate), or more recording time. The 
 after matching (verification, tracks, one global adjustment, consensus, re-registration) is an
 allocation too; the research estimates 10 to 40 s for one full adjustment alone.
 
+"60 ms" is not one number: what a scan can afford follows from its pair count, and what a pair
+costs from its keypoints. With 80 s for matching, a scan of N pairs, of which L are already matched
+when the recording ends, can spend 80,000 / (N - L) ms per pair on average:
+
+| Pairs (case) | None matched while recording | The 780 skeleton pairs matched while recording |
+|---|---:|---:|
+| 2,025 (duck, 233 views) | 39.5 ms | 64.3 ms |
+| 2,098 (`fixture_b`, 264 views) | 38.1 ms | 60.7 ms |
+| 2,300 (300 keyframes, Estimated) | 34.8 ms | 52.6 ms |
+
+On these pair lists a duck view carries a median of 341 keypoints (476 at the 90th percentile) and
+a `fixture_b` view 562 (727) (Measured on P0's databases; 1920 recordings, features at 1600 px). By
+the matcher's layer sizes a `fixture_b` pair is about 1.8 times the arithmetic of a duck pair
+(Estimated), so one phone gives two latencies on the two cases. The matcher is therefore timed on
+whole real pair lists, with the phone warm, not at one keypoint count. A pair matched while
+recording is credited once: to the live front end's time or to this allocation, not to both.
+
 **Standing.** Background and object features together, pairs chosen by gyro viewing direction and
 time, the same solver, and today's checks (gyro agreement, track spans, fallback to an object-only
 solve). The PC is on the same road: since 2026-12-10 its standing default matches every pair under
@@ -283,6 +317,19 @@ dropped the wide pairs and failed `stationary_baseline` by size (-1.41 % against
 exhaustive standing matching is the PC's most expensive solve (about 445 s of matching plus 200 s of
 mapping) against 90 s here; and the standing route's checks once passed poses that were up to about
 147 degrees wrong (`flip_second`, 58 of 60 views trusted, a model delivered).
+
+Standing matching is not priced by the table above, and it is tighter than in hand. A standing view
+carries about as many keypoints as an in-hand view: a median of 406 per view, 702 at the 90th
+percentile and at most 1,520 on `stationary_baseline` (238 views), and 230, 664 and 1,170 on
+`scene_cap8` (300 views) (Measured on the suite's saved background-and-object databases; 1920
+recordings, features at 1600 px). So a pair costs about the same. But a tenth of all pairs of
+300 views is still about 4,500 pairs, and if the 90 s for poses keep 35 s for everything after
+matching, the remaining 55 s buy them only at about 12 ms per pair (Estimated), a third of what in
+hand may spend. Standing therefore needs at least one of: most pairs matched while recording (a
+pair chosen by gyro direction is known as soon as both views exist), a cap on keypoints per frame,
+or fewer keyframes. PS reports the pair count and the keypoint cap at which poses hold, not only
+the rule.
+
 AVFoundation stays the default for objects because ARKit owns the camera. ARKit does offer
 3840 x 2160 video and metric poses without matching, so experiment N includes a matched comparison on
 a standing object.
@@ -484,9 +531,17 @@ The object rows hold only if three unmeasured rates hold. H and X measure them f
 
 | Rate | The budget needs | Estimated (17 Pro Max; the 16 is slower) |
 |---|---|---|
-| LightGlue, per pair, single precision | about 60 ms or less with the skeleton matched while recording; 38 ms or less without | 30 to 80 ms |
+| LightGlue, per pair, single precision, at the scan's own keypoint counts (5.4) | in hand: 53 to 64 ms or less with the skeleton matched while recording, 35 to 40 ms or less without. Standing: about 12 ms unless most pairs are matched while recording | 30 to 80 ms |
 | Live front end (masks, features, live matching) | caught up by the end of a capture of at most about two minutes, at most 20 s left over | 40 to 87 s of GPU work per scan |
 | Dense stereo, per reference view, all included | 2.0 to 2.5 s (60 to 48 views; 48 is the floor, 7.1) | 1 to 3 s for matching alone, plus a geometric pass. Measured on the 16 Pro Max (7.2): 0.36 to 0.45 s for the matching arithmetic alone, hot; the rest of the stage is not measured |
+
+**Rates count hot.** On the phone the thermal state reached "serious" 38 s into full GPU load and
+stayed there, and the stereo kernel settled at 0.68 of its cool rate (7.2). A scan reaches its
+6 minutes after up to two minutes of front-end load, so a rate enters this table only as measured
+after such a warm-up; a cool burst is an upper bound. The factor 0.68 belongs to that kernel on the
+GPU and is not carried over to the networks, the CPU or the Neural Engine. The split between the
+columns of the first table is still the one from before 7.2: if D confirms that stereo needs less
+than its 120 s, 20 to 30 s move to poses, where the matcher needs them.
 
 **Standing with a flip is a longer scan**, which the user accepted. Two passes at about 245 s each
 from poses to fusion, 30 s for the join and its checks and 40 s for drain and export come to about
@@ -494,14 +549,23 @@ from poses to fusion, 30 s for the join and its checks and 40 s for drain and ex
 model is ready about 6 minutes after the second recording; otherwise about 9. More orientations of a
 small object cost the same again per orientation.
 
-Memory (Allocation): 2.5 GB peak on the 16 Pro Max until its per-app limit is measured; the
-17 Pro Max is reported near 6 GB. The PC's 26.8 GB is the process-tree peak of one 100-view run; which
+Memory (Allocation): 2.35 GB peak on the 16 Pro Max without the entitlement (2.5 GB before the
+limit was measured); the 17 Pro Max is reported near 6 GB. The PC's 26.8 GB is the process-tree peak of one 100-view run; which
 stage peaks was not recorded. The phone design keeps crops on disk, holds one reference view in flight
 and uses narrow-band volumes; the partners estimate 2.0 to 2.6 GB (Fable) and allocate up to 3.2 GB
 (Astra). Probe X measures the limit first, then peak footprint per stage. Measured on the
 16 Pro Max without the entitlement (7.2): limit about 3.4 GB, memory warnings from 2.7 GB, 2.9 GB
-allocated without the app being stopped. So the 2.5 GB allocation holds with 0.2 GB to the warning
-level, and Astra's 3.2 GB does not fit without the entitlement, whose effect is not measured yet.
+allocated without the app being stopped. Section 6's device gate asks for a peak at least 1 GB
+under the measured limit, which is 2.35 GB here, so that is the allocation; the earlier 2.5 GB lay
+0.2 GB under the warning level and above that gate. Astra's 3.2 GB does not fit without the
+entitlement, whose effect is not measured yet. The limit is an estimate taken at launch and moves
+with what else the phone holds, so the app reads its remaining headroom at run time as well.
+
+The stage that peaks may be the front end, not stereo. ALIKED's full-resolution feature map alone
+is about 1 GB in single precision at 1600 x 1200 (128 channels; Estimated from the network's
+layout, not measured), next to three loaded models and the recorder's 4032 buffers. So the tracker
+and the feature network are unloaded once the recording has stopped and their queues are empty
+(5.3), and peak footprint is measured per stage, the front end first.
 
 ## 6. Proving "on par or better"
 
@@ -721,7 +785,8 @@ Memory, app without the entitlement:
 - The app was not stopped, so 2.9 GB is usable; it is a tested lower bound, not the point at which
   iOS ends the app.
 - X's line "under 3.5 GB usable" is missed without the entitlement: the limit is 3.4 GB and the
-  warnings start at 2.7 GB. The 2.5 GB allocation of 5.10 lies 0.2 GB below the warning level.
+  warnings start at 2.7 GB. 5.10's allocation was 2.5 GB, 0.2 GB below the warning level; it is
+  now 2.35 GB, 1 GB under the limit, as section 6's device gate asks.
 - With the entitlement ("SF Probe Big"): not measured. The app could not be signed because Xcode on
   the Mac was no longer signed in to the developer account. Open until the user signs in again.
 
@@ -795,8 +860,9 @@ What it changes:
   crops to show.
 - Of the two stereo candidates, D-A (hull-seeded PatchMatch in Metal) no longer needs a large cut
   in work to be affordable; D-B's 20 times fewer samples are not needed for time.
-- Memory is now the tighter constraint. The design has to stay under about 2.7 GB without the
-  entitlement, or the entitlement has to add room; that measurement is the open one.
+- Memory is now the tighter constraint. Without the entitlement the design has to stay under the
+  warning level of about 2.7 GB, and under 2.35 GB to pass section 6's gate, or the entitlement
+  has to add room; that measurement is the open one.
 - The tests were started from the Mac without touching the phone, so further phone measurements
   need the phone plugged in and unlocked, the Mac awake, and nothing else from the user.
   `scripts/run-probe.sh` wraps the commands that were used; the script itself has not run yet.
@@ -939,6 +1005,31 @@ What the challenge round corrected in the draft of this plan:
 - **Facts.** "No iOS port of COLMAP" was wrong. Per-frame intrinsics are already logged and applied,
   so the stabiliser idea was rewritten as a test for unlogged motion. Capture "as it is" is 1920, not
   4032. A table plane does not measure an underside.
+
+A second round on 2026-12-12 took the first phone results (7.2) and the question of how to time the
+three networks on the phone (Astra and Fable; Gemini 4 Neon had no quota; memos in
+`%USERPROFILE%/ScanForgeServer/data/experiments/iphone-phase0-20261211/networks/partners/`):
+
+- **Agreed and adopted.** LightGlue goes to Core ML from the repo's own `lightglue.py`, is timed on
+  whole real pair lists from P0 with the phone warm, and is judged by the spread of the pose solve,
+  not by identical matches: the PC's own batched matcher agrees with COLMAP on 98.2 % of the raw
+  matches and still moved a `fixture_b` solve (5.4). EdgeTAM is timed in the same sitting, because
+  its four Core ML packages already exist. The half-precision question is screened on the PC first,
+  because it decides which phone timings may count.
+- **Settled by documentation.** Running COLMAP's own ONNX files through ONNX Runtime was dropped for
+  timing. Its Core ML provider's operator list lacks operators that both graphs use throughout
+  (Gather, Neg, Selu, TopK; checked by Fable against the provider's documentation), so the graphs
+  would be cut into many pieces with hops to the CPU between them, and the timing would be a bound
+  of unknown looseness.
+- **Settled by data.** One memo put whole-frame views at 800 to 2,300 keypoints, and so a standing
+  pair at 3 to 12 times an in-hand pair. The saved standing databases show medians of 230 and 406
+  (5.4). Standing is still under-priced, by its pair count and not by its keypoints.
+- **Taken into this plan.** The matcher's budget per scan and its dependence on keypoints (5.4,
+  5.10); rates counted hot (5.10); one memory target, 2.35 GB, and the front end as a possible
+  memory peak (5.10); the Jetson figure marked unconfirmed (5.4); the feature network's input size
+  as a budget parameter, and the cost of shed work (5.2).
+- **Left open.** Moving 20 to 30 s from stereo to poses waits for D. ALIKED's conversion is
+  time-boxed and does not hold up the first network timing.
 
 ## 13. Decisions
 
