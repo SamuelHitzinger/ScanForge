@@ -165,6 +165,7 @@ class Capture:
             rows.append({"id": i, "capture_metadata": {"attitude": q, "gravity": g} if has else {}})
         self.manifest = {"frames": rows, "camera": {"camera_position": position}}
         self.calls = []                                               # what the stand-in pose solver was asked
+        self.pairs = []                                               # ... and which pairs it was to match
 
     def usable(self, segment=1):
         return [SimpleNamespace(id=i, rgb_working="working.jpg") for i in self.cameras]
@@ -226,6 +227,7 @@ class Capture:
 
     def run_sfm(self, obs, segment, work, **kwargs):
         self.calls.append((segment, Path(work).name, sorted(kwargs)))
+        self.pairs.append(getattr(kwargs.get("config"), "pairs", None))
         return self.scene_solve() if segment == (0, 1) else self.object_solve()
 
 
@@ -369,6 +371,130 @@ def test_a_mapper_that_builds_no_model_is_a_refusal_not_a_crash(tmp_path, monkey
         sfm.run_sfm(obs, 1, tmp_path / "b", frame_ids=range(12), reuse=False)
 
 
+def test_gyro_pairs_are_the_views_that_look_the_same_way_and_the_views_beside_them_in_time():
+    """Each view is paired with the views whose viewing direction is nearest, also across a loop of the
+    walk, and with its neighbours in time; a view without attitude means every pair."""
+    capture = Capture(walk())                                    # 3 rings of 12 views, 30 deg apart round, ~20 deg up
+    ids = sorted(capture.cameras)
+    pairs = F.gyro_pairs(capture, ids, max_angle_deg=1.0, nearest=2, neighbours=1)
+    assert pairs == sorted(set(pairs)) and all(a < b for a, b in pairs)
+    assert all((i, i + 1) in pairs for i in ids[:-1])                    # neighbours in time, across the rings too
+    assert {(0, 12), (0, 23)} <= set(pairs)                               # the ring above, 11 and 19 deg round: 12 and 23 views later
+    assert len(pairs) < len(ids) * (len(ids) - 1) // 2 // 5
+    everything = F.gyro_pairs(capture, ids, max_angle_deg=1.0, nearest=len(ids), neighbours=0)
+    assert len(everything) == len(ids) * (len(ids) - 1) // 2
+    assert F.gyro_pairs(capture, ids[:12], max_angle_deg=1.0, nearest=30, neighbours=10) == [(a, b) for a in range(12) for b in range(a + 1, 12)]
+    # By angle: exactly the pairs whose viewing directions lie under the limit (here the ring above, 11 deg round,
+    # but not the next view of the same ring, 30 deg round) ...
+    z = {i: R[:, 2] for i, R in A.camera_rotations(capture, ids).items()}
+    angle = {(a, b): np.degrees(np.arccos(np.clip(z[a] @ z[b], -1, 1))) for a in ids for b in ids if a < b}
+    wide = F.gyro_pairs(capture, ids, max_angle_deg=25.0, nearest=0, neighbours=0)
+    assert set(wide) == {p for p, deg in angle.items() if deg < 25.0}
+    assert (0, 12) in wide and (0, 1) not in wide
+    # ... and every pair under 180 deg is every pair.
+    assert len(F.gyro_pairs(capture, ids, max_angle_deg=180.0, nearest=0, neighbours=0)) == len(everything)
+    # A dropped attitude sample: that view is matched with every other, the rest as before.
+    dropped = F.gyro_pairs(Capture(walk(), with_attitude=set(ids) - {5}), ids, max_angle_deg=1.0, nearest=2, neighbours=1)
+    assert {(a, b) for a, b in dropped if 5 not in (a, b)} >= {(a, b) for a, b in pairs if 5 not in (a, b)}
+    assert sorted(b if a == 5 else a for a, b in dropped if 5 in (a, b)) == [i for i in ids if i != 5]
+    assert F.gyro_pairs(Capture(walk(), with_attitude={7}), ids, max_angle_deg=1.0, nearest=2, neighbours=1) is None
+
+
+def test_gyro_pairs_are_matched_from_a_list_and_all_pairs_when_they_do_not_connect(tmp_path, monkeypatch):
+    """COLMAP matches the listed pairs (its matches_importer); a model that registers too few views is
+    followed by all pairs and the mapper once more, and without attitude all pairs are matched at once.
+    The other pair choices are named as before, so their cached solves stay valid."""
+    sfm = module("sfm")
+    errors = module("errors")
+    from scanforge_server.tools import ToolError
+
+    assert sfm.config_identity(sfm.SfmConfig()) == sfm.config_identity(sfm.SfmConfig(gyro_nearest=5))
+    assert "gyro_nearest" not in sfm.config_identity(sfm.SfmConfig())
+    assert "gyro_max_angle_deg" not in sfm.config_identity(sfm.SfmConfig())
+    assert sfm.config_identity(sfm.SfmConfig(pairs="gyro")) != sfm.config_identity(sfm.SfmConfig(pairs="gyro", gyro_nearest=5))
+    [command] = sfm._matcher(str(tmp_path / "db"), sfm.SfmConfig(pairs="gyro"))
+    assert command[:3] == ["matches_importer", "--database_path", str(tmp_path / "db")]
+    assert command[command.index("--match_list_path") + 1] == str(tmp_path / sfm.PAIRS_FILE)
+    assert command[command.index("--match_type") + 1] == "pairs"
+    assert sfm._matcher("db", sfm.SfmConfig(pairs="gyro"), exhaustive=True)[0][0] == "exhaustive_matcher"
+
+    capture = Capture(walk())
+    obs = SimpleNamespace(K_for=lambda size: K, revision="r", manifest=capture.manifest)
+
+    def prepare(obs, ids, segment, work, config):
+        for folder in ("images", "masks"):
+            (Path(work) / folder).mkdir(parents=True, exist_ok=True)
+        for i in ids:
+            (Path(work) / "images" / f"f_{i:06d}.jpg").write_bytes(b"jpg")
+        return list(ids), SIZE
+
+    monkeypatch.setattr(sfm, "prepare", prepare)
+    fake_colmap = tmp_path / "colmap.exe"
+    fake_colmap.write_bytes(b"not a program")
+    monkeypatch.setattr(sfm, "colmap_executable", lambda: fake_colmap)
+    monkeypatch.setattr(sfm, "database_summary", lambda *a, **k: None)
+    steps = []
+
+    def run(command, log, **kwargs):
+        steps.append(command[1])
+        if command[1] == "mapper":
+            raise ToolError("colmap.exe failed (exit 1): Failed to create any sparse model")
+
+    monkeypatch.setattr(sfm, "run", run)
+    gyro = sfm.SfmConfig(pairs="gyro")
+    ids = sorted(capture.cameras)
+    with pytest.raises(errors.NotReconstructable):
+        sfm.run_sfm(obs, (0, 1), tmp_path / "a", config=gyro, frame_ids=ids, reuse=False)
+    assert steps == ["feature_extractor", "matches_importer", "mapper", "exhaustive_matcher", "mapper"]
+    listed = (tmp_path / "a" / sfm.PAIRS_FILE).read_text(encoding="utf-8").splitlines()
+    assert listed[0] == "f_000000.jpg f_000001.jpg"
+    assert [tuple(int(n[2:8]) for n in line.split()) for line in listed] == sfm.gyro_pairs(
+        capture, ids, gyro.gyro_max_angle_deg, gyro.gyro_nearest, gyro.gyro_neighbours)
+    steps.clear()
+    obs.manifest = Capture(walk(), with_attitude={3}).manifest
+    with pytest.raises(errors.NotReconstructable):
+        sfm.run_sfm(obs, (0, 1), tmp_path / "a", config=gyro, frame_ids=ids, reuse=False)
+    assert steps == ["feature_extractor", "exhaustive_matcher", "mapper"]
+    assert not (tmp_path / "a" / sfm.PAIRS_FILE).exists()               # no stale list beside a solve of all pairs
+
+    # A mapper that builds a model: what was matched is recorded, an unchanged problem is reused, and a
+    # changed attitude (another pair list) is solved again. Too small a first model: all pairs, mapped again.
+    registered = {"count": len(ids)}
+
+    def run_ok(command, log, **kwargs):
+        steps.append(command[1])
+        if command[1] == "mapper":
+            (Path(command[command.index("--output_path") + 1]) / "0").mkdir(parents=True)
+
+    def read(text_dir, K_, size):
+        n = registered["count"]
+        return sfm.SfmResult(tuple(size), K, {i: np.eye(4) for i in ids[:n]}, np.zeros((5, 3)), np.ones(5),
+                             {i: (np.zeros((5, 2)), np.arange(5)) for i in ids[:n]})
+
+    monkeypatch.setattr(sfm, "run", run_ok)
+    monkeypatch.setattr(sfm, "_read", read)
+    obs.manifest = capture.manifest
+    steps.clear()
+    solved = sfm.run_sfm(obs, (0, 1), tmp_path / "c", config=gyro, frame_ids=ids, reuse=True)
+    assert steps == ["feature_extractor", "matches_importer", "mapper", "model_converter"]
+    assert solved.stats["pairs"] == "gyro" and solved.stats["pairs_requested"] == "gyro"
+    assert solved.stats["pairs_listed"] == len(listed)
+    steps.clear()
+    sfm.run_sfm(obs, (0, 1), tmp_path / "c", config=gyro, frame_ids=ids, reuse=True)
+    assert steps == []                                                   # reused
+    obs.manifest = Capture(walk(), with_attitude=set(ids) - {4}).manifest
+    sfm.run_sfm(obs, (0, 1), tmp_path / "c", config=gyro, frame_ids=ids, reuse=True)
+    assert steps[:2] == ["feature_extractor", "matches_importer"]       # another list, another problem
+    obs.manifest = capture.manifest
+    registered["count"] = len(ids) // 2
+    steps.clear()
+    solved = sfm.run_sfm(obs, (0, 1), tmp_path / "d", config=gyro, frame_ids=ids, reuse=False)
+    assert steps == ["feature_extractor", "matches_importer", "mapper", "model_converter",
+                     "exhaustive_matcher", "mapper", "model_converter"]
+    assert solved.stats["pairs"] == {"first": "gyro", "then": "exhaustive", "models_from_gyro_pairs": [
+        {"model": "0", "frames": len(ids) // 2, "points": 5}]}
+
+
 # --------------------------------------------------------------------------- the gyro
 
 def test_attitude_conventions_on_a_phone_lying_flat():
@@ -465,7 +591,7 @@ def test_camera_without_known_axes_gives_no_rotations(tmp_path, monkeypatch):
     assert A.camera_axes(capture) is None and A.camera_rotations(capture) == {}
     patch_solver(monkeypatch, capture)
     _, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
-    assert [c[:2] for c in capture.calls] == [(1, "sfm")]
+    assert [c[:2] for c in capture.calls] == [(1, "anchors")]
     assert record["used"] == "object" and "axes are not known" in record["reason"]
     # A dataset that does not name its camera is the phone's back camera.
     unnamed = SimpleNamespace(manifest={"frames": capture.manifest["frames"]})
@@ -494,7 +620,7 @@ def test_gyro_vouches_only_for_poses_that_carry_an_attitude(tmp_path, monkeypatc
     patch_solver(monkeypatch, capture)
     stationary = module("stationary")
     _, record = stationary.solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
-    assert [c[:2] for c in capture.calls] == [(1, "sfm")] and record["phone_turn"] is None
+    assert [c[:2] for c in capture.calls] == [(1, "anchors")] and record["phone_turn"] is None
     assert "only 12 of the 36 working frames carry a phone attitude" in record["reason"]
     # ... and a scene solve of which too few poses can be checked is not used.
     part, scene = stationary.scene_poses(capture, 1, sorted(capture.cameras), rotations, tmp_path / "scene", config())
@@ -534,7 +660,7 @@ def test_in_hand_capture_stays_on_the_object_path(tmp_path, monkeypatch):
     solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), cancel=None,
                                                       reuse=True, progress=None)
     # One solve, of the object's own pixels, asked for exactly as before this decision existed.
-    assert capture.calls == [(1, "sfm", ["cancel", "config", "progress", "reuse"])]
+    assert capture.calls == [(1, "anchors", ["cancel", "config", "progress", "reuse"])]
     assert record["used"] == "object" and record["scene"] is None and record["phone_turn"]["turn_deg"] < 6
     assert "turned in front of it" in record["reason"] and len(solved.points) == 600
 
@@ -544,7 +670,7 @@ def test_dataset_without_attitude_stays_on_the_object_path(tmp_path, monkeypatch
     patch_solver(monkeypatch, capture)
     capture.usable = None                                    # the frames are not even looked at
     _, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
-    assert capture.calls == [(1, "sfm", ["cancel", "config", "progress", "reuse"])]
+    assert capture.calls == [(1, "anchors", ["cancel", "config", "progress", "reuse"])]
     assert record["used"] == "object" and record["phone_turn"] is None and "no phone attitude" in record["reason"]
 
 
@@ -554,6 +680,7 @@ def test_stationary_capture_is_posed_from_the_scene(tmp_path, monkeypatch):
     solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
     # One solve, of background and object together, for the frames the object path would use, in its own folder.
     assert capture.calls == [((0, 1), "scene", ["cancel", "config", "frame_ids", "progress", "reuse"])]
+    assert capture.pairs == ["gyro"]                                     # the phone's attitude chooses the pairs
     assert record["used"] == "scene" and record["phone_turn"]["turn_deg"] > 100
     assert record["scene"]["gyro"]["step_deg"]["median"] < 0.01 and "rejected" not in record["scene"]
     assert record["scene"]["motion"]["baseline_ratio"] > 1.0             # the camera travelled further than it stood away
@@ -593,7 +720,8 @@ def test_scene_that_cannot_pose_the_object_falls_back_to_its_own_pixels(tmp_path
 
     patch_solver(monkeypatch, capture, solver)
     solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
-    assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "sfm")]
+    assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "anchors")]
+    assert capture.pairs == ["gyro", "anchors"]                          # the object turns against the phone: anchor pairs
     assert record["used"] == "object" and len(solved.points) == 600
     expected = {"gyro": "disagree with the phone's gyro", "no solve": "could not be solved",
                 "no object points": "too few surface points on the object"}[fault]
@@ -615,7 +743,7 @@ def test_solve_of_scene_and_object_that_follows_the_object_is_not_reused(tmp_pat
     patch_solver(monkeypatch, capture, solver)
     solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
     assert record["used"] == "object" and "disagree with the phone's gyro" in record["scene"]["rejected"]
-    assert capture.calls == [((0, 1), "scene"), (1, "sfm")] and "posed from its own pixels" in record["reason"]
+    assert capture.calls == [((0, 1), "scene"), (1, "anchors")] and "posed from its own pixels" in record["reason"]
 
 
 def test_tracks_tell_an_object_that_stood_still_from_one_that_moved(tmp_path, monkeypatch):
@@ -669,7 +797,7 @@ def test_scene_poses_refused_at_a_later_step_get_the_objects_own_solve(tmp_path,
     pipeline, errors = module("pipeline"), module("errors")
     attempts = []
 
-    def attempt(obs, out, config, *, progress=None, cancel=None, reuse_sfm=True, state=None, forced=None):
+    def attempt(obs, out, config, *, progress=None, cancel=None, reuse_sfm=True, state=None, forced=None, seen=None, pairs_retry=None):
         attempts.append(forced)
         if forced is None:
             state["pose_source"] = {"used": "scene", "phone_turn": {"turn_deg": 34.0}, "scene": {"gyro": {}}, "reason": "walked"}
@@ -720,7 +848,7 @@ def test_refusal_after_a_walk_says_which_pose_source_was_tried(tmp_path, monkeyp
     patch_solver(monkeypatch, capture, solver)
     with pytest.raises(refusal) as caught:
         module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(), reuse=True)
-    assert capture.calls == [((0, 1), "scene"), (1, "sfm")]
+    assert capture.calls == [((0, 1), "scene"), (1, "anchors")]
     text = str(caught.value)
     assert text.startswith("The camera poses could not be solved") and "Pose source: the phone turned" in text
     assert "the scene could not be solved" in text
@@ -841,7 +969,7 @@ def test_object_moved_while_the_phone_walked_is_posed_from_its_own_pixels(tmp_pa
     patch_solver(monkeypatch, capture)
     monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
     report = pipeline.reconstruct(capture, tmp_path / "out", config())
-    assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "sfm")]
+    assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "anchors")]
     source = report["pose_source"]
     assert source["used"] == "object" and "views agree on the object's outline" in source["scene"]["rejected"]
     assert "probably moved in the room" in source["reason"] and source["scene"]["gyro"]["step_deg"]["median"] < 0.01
@@ -875,7 +1003,7 @@ def test_object_points_scattered_under_scene_poses_send_the_object_to_its_own_pi
     monkeypatch.setattr(verify, "consensus", lambda views, lo, hi, **k: carved.append(float((hi - lo).max())) or consensus(views, lo, hi, **k))
     report = pipeline.reconstruct(capture, tmp_path / "out", config())
     source = report["pose_source"]
-    assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "sfm")]
+    assert [c[:2] for c in capture.calls] == [((0, 1), "scene"), (1, "anchors")]
     assert source["used"] == "object" and "spread over" in source["scene"]["rejected"] and "did not stand still" in source["scene"]["rejected"]
     assert source["object_spread"]["points_box_m"] > 4 * source["object_spread"]["shown_size_m"] > 0.2
     assert len(carved) == 1 and carved[0] < 0.5              # only the object's own box was ever carved
@@ -927,7 +1055,7 @@ def test_in_hand_capture_runs_as_before_and_says_why(tmp_path, monkeypatch):
     patch_solver(monkeypatch, capture)
     monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
     report = pipeline.reconstruct(capture, tmp_path / "out", config())
-    assert capture.calls == [(1, "sfm", ["cancel", "config", "progress", "reuse"])]
+    assert capture.calls == [(1, "anchors", ["cancel", "config", "progress", "reuse"])]
     assert report["pose_source"]["used"] == "object" and report["pose_source"]["scene"] is None
     assert "segment's own frame" in report["frames"]["object"] and "guess" in report["frames"]["display"]
     assert not any("underside" in w for w in report["warnings"])
@@ -993,3 +1121,239 @@ def test_views_attached_wrongly_get_a_second_pass_and_the_consensus_decides(tmp_
     assert "second_pass" not in pipeline.reconstruct(capture, tmp_path / "off", config(second_pass=False))["pose_source"]
     pipeline.reconstruct(capture, tmp_path / "few", config(second_pass_min_views=20))
     assert not asked
+
+
+def test_anchor_pairs_are_anchors_with_each_other_and_every_view_with_its_neighbours_and_nearest_anchors():
+    """The "anchors" rule before its expansion: anchors evenly spaced in time with all pairs among them, every view
+    with the next, every other view with the two anchors before and after it. No more views than anchors: None (all
+    pairs). Its settings enter a solve's identity only when it is the pair choice, so earlier solves stay valid."""
+    sfm = module("sfm")
+    ids = list(range(0, 300, 3))                                      # 100 views, frame ids as the dataset numbers them
+    pairs, anchors, linked = sfm.anchor_pairs(ids, 10, 2)
+    assert len(anchors) == 10 and anchors[0] == ids[0] and anchors[-1] == ids[-1]
+    assert anchors == [ids[p] for p in np.round(np.linspace(0, 99, 10)).astype(int)]
+    listed = set(pairs)
+    assert len(listed) == len(pairs) and all(a < b for a, b in pairs)
+    assert all((a, b) in listed for x, a in enumerate(anchors) for b in anchors[x + 1:])
+    assert all((ids[t], ids[t + 1]) in listed for t in range(99))
+    assert set(linked) == set(ids) - set(anchors)
+    view = ids[50]                                                    # between anchors 44 and 55 (positions)
+    before = [a for a in anchors if a < view][-2:]
+    after = [a for a in anchors if a > view][:2]
+    assert linked[view] == before + after and all((min(view, a), max(view, a)) in listed for a in linked[view])
+    assert linked[ids[1]] == anchors[:3]                              # one anchor before the second view, two after
+    assert len(pairs) == 45 + 99 + sum(len(v) for v in linked.values()) - sum(
+        1 for v, near in linked.items() for a in near if abs(ids.index(v) - ids.index(a)) == 1)
+    assert sfm.anchor_pairs(ids[:10], 10, 2) is None
+    assert "anchor_count" not in sfm.config_identity(sfm.SfmConfig())
+    assert sfm.config_identity(sfm.SfmConfig()) == sfm.config_identity(sfm.SfmConfig(anchor_count=20))
+    assert sfm.config_identity(sfm.SfmConfig(pairs="anchors")) != sfm.config_identity(
+        sfm.SfmConfig(pairs="anchors", anchor_count=20))
+
+
+def _database(path, frames, inliers):
+    """A COLMAP database with images ``frames`` (image id = position + 1) and verified inlier counts per frame pair."""
+    import sqlite3
+
+    con = sqlite3.connect(path)
+    con.execute("create table images (image_id integer primary key, name text)")
+    con.execute("create table two_view_geometries (pair_id integer primary key, rows integer)")
+    image = {f: n + 1 for n, f in enumerate(frames)}
+    con.executemany("insert into images values (?, ?)", [(i, f"f_{f:06d}.jpg") for f, i in image.items()])
+    con.executemany("insert into two_view_geometries values (?, ?)",
+                    [(module("sfm")._pair_id(image[a], image[b]), n) for (a, b), n in inliers.items()])
+    con.commit()
+    con.close()
+    return path
+
+
+def test_anchor_expansion_follows_the_matches_of_the_best_linked_anchor(tmp_path):
+    """Each view goes to the anchors that share the most verified matches with its best-matched linked anchor,
+    leaving out pairs already listed."""
+    sfm = module("sfm")
+    anchors = [0, 10, 20, 30, 40]
+    db = _database(tmp_path / "database.db", [0, 5, 10, 20, 30, 40],
+                   {(0, 5): 10, (5, 10): 50, (10, 30): 80, (0, 10): 20, (10, 20): 5, (10, 40): 0})
+    more = sfm.anchor_expansion(db, anchors, {5: [0, 10]}, 2, [(0, 5), (5, 10)])
+    assert more == [(5, 30)]                                          # 10's best partners: 30, then 0 (already listed)
+    assert sfm.anchor_expansion(db, anchors, {5: [0, 10]}, 3, []) == [(0, 5), (5, 20), (5, 30)]
+
+
+def test_anchor_pairs_are_matched_in_two_lists_and_all_pairs_when_they_do_not_connect(tmp_path, monkeypatch):
+    """COLMAP matches the first list, the expansion reads those matches and writes the second, COLMAP matches that;
+    the views are solved, matched again by direction and solved once more. A first solve that registers too few
+    views is followed by all pairs and the mapper once more instead. Unchanged: reused."""
+    sfm = module("sfm")
+    capture = Capture(walk())
+    obs = SimpleNamespace(K_for=lambda size: K, revision="r", manifest=capture.manifest)
+    ids = sorted(capture.cameras)
+
+    def prepare(obs, ids, segment, work, config):
+        for folder in ("images", "masks"):
+            (Path(work) / folder).mkdir(parents=True, exist_ok=True)
+        for i in ids:
+            (Path(work) / "images" / f"f_{i:06d}.jpg").write_bytes(b"jpg")
+        return list(ids), SIZE
+
+    fake_colmap = tmp_path / "colmap.exe"
+    fake_colmap.write_bytes(b"not a program")
+    monkeypatch.setattr(sfm, "prepare", prepare)
+    monkeypatch.setattr(sfm, "colmap_executable", lambda: fake_colmap)
+    monkeypatch.setattr(sfm, "database_summary", lambda *a, **k: None)
+    steps, registered, expansions = [], {"count": len(ids)}, []
+
+    def run(command, log, **kwargs):
+        steps.append(command[1])
+        if command[1] == "matches_importer":
+            listed = Path(command[command.index("--match_list_path") + 1])
+            steps[-1] += ":" + listed.name
+        if command[1] == "mapper":
+            (Path(command[command.index("--output_path") + 1]) / "0").mkdir(parents=True)
+
+    def expansion(database, anchors, linked, expand, listed):
+        expansions.append((anchors, expand, len(listed)))
+        return [(ids[1], anchors[-1])]
+
+    def read(text_dir, K_, size):
+        n = registered["count"]
+        return sfm.SfmResult(tuple(size), K, {i: np.eye(4) for i in ids[:n]}, np.zeros((5, 3)), np.ones(5),
+                             {i: (np.zeros((5, 2)), np.arange(5)) for i in ids[:n]})
+
+    monkeypatch.setattr(sfm, "run", run)
+    monkeypatch.setattr(sfm, "_read", read)
+    monkeypatch.setattr(sfm, "anchor_expansion", expansion)
+    anchored = sfm.SfmConfig(pairs="anchors", anchor_count=10, anchor_min_views=10, direction_count=40)
+    solved = sfm.run_sfm(obs, 1, tmp_path / "a", config=anchored, frame_ids=ids, reuse=True)
+    assert steps == ["feature_extractor", "matches_importer:pairs.txt", "matches_importer:pairs_more.txt", "mapper",
+                     "model_converter", "matches_importer:pairs_direction.txt", "mapper", "model_converter"]
+    first, anchors, _ = sfm.anchor_pairs(ids, 10, 2)
+    assert expansions == [(anchors, 3, len(first))]
+    assert (tmp_path / "a" / sfm.MORE_PAIRS_FILE).read_text() == f"f_{ids[1]:06d}.jpg f_{anchors[-1]:06d}.jpg\n"
+    by_direction = sfm.direction_pairs({i: np.eye(4) for i in ids}, 40, 4, 4, [*first, (ids[1], anchors[-1])])
+    assert by_direction and len((tmp_path / "a" / sfm.DIRECTION_PAIRS_FILE).read_text().splitlines()) == len(by_direction)
+    assert solved.stats["pairs"] == "anchors" and solved.stats["anchors"] == anchors
+    assert solved.stats["pairs_listed"] == len(first) + 1 + len(by_direction)
+    assert solved.stats["pairs_by_direction"] == len(by_direction)
+    steps.clear()
+    sfm.run_sfm(obs, 1, tmp_path / "a", config=anchored, frame_ids=ids, reuse=True)
+    assert steps == []                                                # the same problem: reused
+    registered["count"] = len(ids) // 2
+    steps.clear()
+    solved = sfm.run_sfm(obs, 1, tmp_path / "b", config=anchored, frame_ids=ids, reuse=True)
+    assert steps == ["feature_extractor", "matches_importer:pairs.txt", "matches_importer:pairs_more.txt", "mapper",
+                     "model_converter", "exhaustive_matcher", "mapper", "model_converter"]
+    assert solved.stats["pairs"]["first"] == "anchors" and solved.stats["pairs"]["then"] == "exhaustive"
+    registered["count"] = len(ids)
+    steps.clear()
+    sfm.run_sfm(obs, 1, tmp_path / "c", config=sfm.SfmConfig(pairs="anchors", anchor_count=len(ids),
+                                                              anchor_min_views=10), frame_ids=ids)
+    assert steps == ["feature_extractor", "exhaustive_matcher", "mapper", "model_converter"]   # few views: all pairs
+    steps.clear()
+    solved = sfm.run_sfm(obs, 1, tmp_path / "d", config=sfm.SfmConfig(pairs="anchors", anchor_count=10), frame_ids=ids)
+    assert steps == ["feature_extractor", "exhaustive_matcher", "mapper", "model_converter"]   # under 150 views too
+    assert solved.stats["pairs"] == "exhaustive" and solved.stats["pairs_requested"] == "anchors"
+    steps.clear()
+    solved = sfm.run_sfm(obs, 1, tmp_path / "e", config=sfm.SfmConfig(pairs="anchors", anchor_count=10,
+                                                                      anchor_min_views=10), frame_ids=ids)
+    assert steps == ["feature_extractor", "matches_importer:pairs.txt", "matches_importer:pairs_more.txt", "mapper",
+                     "model_converter"]                                # the direction step is off by default
+    assert "pairs_by_direction" not in solved.stats
+
+
+def test_direction_pairs_spread_anchors_over_the_directions_and_link_each_view_to_its_nearest():
+    """Farthest-point anchors over the viewing directions, all pairs among them; each view with its nearest anchors
+    and nearest views; listed pairs left out; views looking from one direction give no pair of a view with itself."""
+    sfm = module("sfm")
+
+    def looking(deg):                                   # optical axis (R^T z) at deg around the y axis
+        a = np.radians(deg)
+        R = np.array([[np.cos(a), 0, -np.sin(a)], [0, 1, 0], [np.sin(a), 0, np.cos(a)]])
+        T = np.eye(4)
+        T[:3, :3] = R
+        return T
+
+    poses = {0: looking(0), 1: looking(10), 2: looking(20), 3: looking(170), 4: looking(180), 5: looking(90)}
+    pairs = sfm.direction_pairs(poses, 2, 1, 1, [])
+    # anchors 0 (first) and 4 (farthest from it); 1, 2 nearest 0; 3 nearest 4; 5 equally far: the first, 0;
+    # nearest views: 0-1, 1-0, 2-1, 3-4, 4-3, 5-2 (70 deg against 80 to 3)
+    assert pairs == [(0, 1), (0, 2), (0, 4), (0, 5), (1, 2), (2, 5), (3, 4)]
+    assert sfm.direction_pairs(poses, 2, 1, 1, [(1, 0), (4, 3)]) == [(0, 2), (0, 4), (0, 5), (1, 2), (2, 5)]
+    same = sfm.direction_pairs({i: np.eye(4) for i in range(4)}, 40, 4, 4, [])
+    assert same and all(a < b for a, b in same)
+    assert sfm.direction_pairs(poses, 0, 1, 1, []) == []
+
+
+def test_second_pass_after_anchor_pairs_matches_the_removed_views_with_every_anchor(tmp_path, monkeypatch):
+    """Views taken out of a solve from anchor pairs had a few anchors only: before they are registered again, each
+    is matched with every anchor it has not been matched with."""
+    sfm = module("sfm")
+    work = tmp_path / "sfm"
+    frames = [0, 5, 10, 15, 20]
+    for i in frames:
+        (work / "images").mkdir(parents=True, exist_ok=True)
+        (work / "images" / f"f_{i:06d}.jpg").write_bytes(b"jpg")
+    (work / "sparse" / "0").mkdir(parents=True)
+    (work / "sparse" / "0" / "images.bin").write_bytes(b"model")
+    _database(work / "database.db", frames, {(0, 5): 30, (5, 10): 30})
+    stats = {"pairs": "anchors", "anchors": [0, 10, 20], "models": [{"model": "0", "frames": 5, "points": 5}]}
+    first = sfm.SfmResult(SIZE, K, {i: np.eye(4) for i in frames}, np.zeros((5, 3)), np.ones(5), {}, stats)
+    calls = []
+
+    def run(command, log, **kwargs):
+        calls.append(command[1])
+        if command[1] == "matches_importer":
+            calls.append(Path(command[command.index("--match_list_path") + 1]).read_text())
+
+    monkeypatch.setattr(sfm, "run", run)
+    (tmp_path / "colmap.exe").write_bytes(b"not a program")
+    monkeypatch.setattr(sfm, "colmap_executable", lambda: tmp_path / "colmap.exe")
+    monkeypatch.setattr(sfm, "_read", lambda text, K_, size: sfm.SfmResult(
+        SIZE, K, {i: np.eye(4) for i in frames}, np.zeros((5, 3)), np.ones(5), {i: (np.zeros((5, 2)), np.arange(5)) for i in frames}))
+    again = sfm.continue_solve(work, first, [0, 10, 15, 20], config=sfm.SfmConfig())
+    assert again is not None and calls[0] == "matches_importer"
+    assert calls[1].splitlines() == ["f_000005.jpg f_000020.jpg"]     # 5 had 0 and 10 already
+    assert calls[2:] == ["image_deleter", "mapper", "model_converter"]
+    calls.clear()
+    first.stats = {**stats, "pairs": "exhaustive"}
+    (work / "again").rename(tmp_path / "old")
+    sfm.continue_solve(work, first, [0, 10, 15, 20], config=sfm.SfmConfig())
+    assert calls == ["image_deleter", "mapper", "model_converter"]   # all pairs were matched: nothing to add
+
+
+def test_a_capture_refused_after_anchor_pairs_is_built_again_from_all_pairs(tmp_path, monkeypatch):
+    """A refusal after the object's own solve came from a reduced pair set: one more build from all pairs, which
+    says why. A refusal after all pairs, or after the scene's solve alone, stands."""
+    pipeline = module("pipeline")
+    errors = module("errors")
+    attempts = []
+
+    def attempt(obs, out, config, *, progress=None, cancel=None, reuse_sfm=True, state=None, forced=None, seen=None,
+                pairs_retry=None):
+        attempts.append((config.object_pairs, pairs_retry))
+        state["pose_source"] = {"used": "object"}
+        if config.object_pairs == "anchors":
+            seen["reduced_pairs"] = True
+            obs.labels_hook = "cleaned with the refused solve"
+            raise errors.NotReconstructable("Only 9 of 36 views agree on the object's outline")
+        assert obs.labels_hook == "as they came"
+        return {"pose_source": {**state["pose_source"], "all_pairs_retry": pairs_retry}}
+
+    monkeypatch.setattr(pipeline, "_reconstruct", attempt)
+    report = pipeline.reconstruct(SimpleNamespace(labels_hook="as they came"), tmp_path, config())
+    assert [a[0] for a in attempts] == ["anchors", "exhaustive"]
+    assert report["pose_source"]["all_pairs_retry"]["pairs"] == "anchors"
+    assert "9 of 36" in report["pose_source"]["all_pairs_retry"]["refused"]
+    attempts.clear()
+    pipeline.reconstruct(SimpleNamespace(labels_hook="as they came"), tmp_path, config(object_pairs="exhaustive"))
+    assert attempts == [("exhaustive", None)]                         # asked for all pairs: built once
+
+    def refuse_plain(obs, out, config, *, state=None, seen=None, **kwargs):
+        attempts.append(config.object_pairs)
+        state["pose_source"] = {"used": "object"}
+        raise errors.NotReconstructable("no")                       # nothing reduced was used
+
+    attempts.clear()
+    monkeypatch.setattr(pipeline, "_reconstruct", refuse_plain)
+    with pytest.raises(errors.NotReconstructable):
+        pipeline.reconstruct(None, tmp_path, config())
+    assert attempts == ["anchors"]

@@ -58,6 +58,16 @@ class MvsConfig:
     # Reference views split over this many COLMAP processes per pass (each pass waits for all of them). Two gave no
     # gain on the RTX 5080 (833 s vs 819 s: the sweep kernel already fills the GPU's time slices).
     processes: int = 1
+    # Views whose geometric pass runs first, so that the caller can stop when their depth is refused (``stop_early``).
+    # The photometric pass covers every view first, so these maps are the very maps a full run makes; a run that goes
+    # on skips them. Measured 2026-12-11 on saved depth maps (IPHONE-PIPELINE-PLAN.md 7.1): 24 spread views gave the
+    # full set's decision at the depth check on all six cases replayed, with 329-2,048 points against the 200 it
+    # needs. On a refused capture (the standing ducks) the geometric pass of the other views is spared. 0: off.
+    # Off on the PC (2026-12-11 suite): on cap8 it saved 2.7 min, but the pose alarm judged from 24 views no longer
+    # fired (paired outline loss p90 0.060 -> 0.014 against 0.05): fewer views carve less, so the alarm, one of the
+    # objections that refuse a capture, loses its strength. Kept for the phone pipeline (main-iphone), where the time
+    # counts more.
+    probe_views: int = 0
     # Each view is compared with COLMAP's choice among all views (shared surface points and angle). Partners
     # in time existed for dense stereo and went with it on 2026-11-16 (docs/RECONSTRUCTION.md).
 
@@ -361,6 +371,7 @@ def _settings(config: MvsConfig) -> dict:
     the values every saved depth map was made with, so that those maps keep matching their stamps; settings added
     later are left out while they have their old meaning."""
     settings = {**asdict(config), "partners": "auto", "each_side": 6}
+    settings.pop("probe_views", None)                    # changes when maps are made, not what they hold
     if settings["geometric_iterations"] in (None, settings["iterations"]):   # one COLMAP run, as before
         settings.pop("geometric_iterations")
     for name, old in (("processes", 1), ("window_step", 1), ("num_samples", 15)):
@@ -467,11 +478,31 @@ def _drop_incomplete_maps(stereo: Path, names: list[str]) -> None:
             complete(name, "geometric")
 
 
+def _read_views(dense: Path, views, poses: dict, only=None) -> list[StereoView]:
+    """The geometric depth maps on disk of ``views`` (or of those in ``only``)."""
+    result = []
+    for fid, name, K, mask in views:
+        if only is not None and fid not in only:
+            continue
+        path = dense / "stereo/depth_maps" / f"{name}.geometric.bin"
+        if not path.is_file():
+            continue
+        depth = read_colmap_array(path).astype(np.float32)
+        if depth.shape != mask.shape:
+            raise ToolError(f"Stereo depth of frame {fid} has an unexpected size")
+        depth = np.where(np.isfinite(depth) & (depth > 0) & mask, depth, 0).astype(np.float32)
+        result.append(StereoView(fid, K, np.asarray(poses[fid], float), depth, mask))
+    return result
+
+
 def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: Path, *,
-            config: MvsConfig | None = None, cancel=None, progress=None) -> list[StereoView]:
+            config: MvsConfig | None = None, cancel=None, progress=None, stop_early=None) -> list[StereoView]:
     """Geometrically consistent stereo depth maps for a spread of the given views.
 
-    ``sfm`` and ``poses`` must be metric and share one frame (``poses`` may be refined)."""
+    ``sfm`` and ``poses`` must be metric and share one frame (``poses`` may be refined).
+
+    ``stop_early(views) -> bool``: asked with the maps of ``config.probe_views`` spread views, made first; True
+    returns those alone and leaves the rest of the geometric pass undone (``inputs.probe`` records it)."""
     config = config or MvsConfig()
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
@@ -494,6 +525,20 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
     reuse = stamp.is_file() and stamp.read_text() == fingerprint
     colmap, env, log = str(colmap_executable()), tool_env(), work / "colmap.log"
     dense = work / "dense"
+    probed = work / "inputs.probe"
+    names = [name for _, name, _, _ in views]
+    probe = None
+    if (stop_early is not None and config.probe_views and len(views) > config.probe_views
+            and not _single_run(config) and config.processes <= 1):
+        centre_ = np.median(sfm.points, axis=0)
+        probe = set(select_views({v[0]: poses[v[0]] for v in views}, config.probe_views, centre_))
+    probe_stamp = None if probe is None else f"{fingerprint}\n" + " ".join(str(i) for i in sorted(probe))
+    if not reuse and probe is not None and probed.is_file() and probed.read_text() == probe_stamp:
+        first = [v for v in _read_views(dense, views, poses, probe) if (v.depth > 0).any()]
+        if first and stop_early(first):                  # stopped here before, and nothing it read has changed
+            if progress:
+                progress(1.0, "Surface depth measured on a first set of views (reused)")
+            return first
     if not reuse:
         stamp.unlink(missing_ok=True)
         resume = (pending.is_file() and pending.read_text() == fingerprint
@@ -504,27 +549,33 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
         else:
             pending.unlink(missing_ok=True)
             shutil.rmtree(dense, ignore_errors=True)
+        probed.unlink(missing_ok=True)
         for index, (fraction, text, args) in enumerate(commands):
             if resume and index == 0:                        # crops, model and partner list are in place
                 continue
+            if probe is not None and index == len(commands) - 1:
+                # The geometric pass of a spread of views first: every photometric map exists, so these are the
+                # maps the whole pass would make. COLMAP then skips them in the pass over all views.
+                config_path = dense / "stereo" / "probe.cfg"
+                config_path.write_text(partner_list([v[1] for v in views if v[0] in probe], config))
+                if progress:
+                    progress(fraction, "Checking surface depth on a first set of photos")
+                _run_step(colmap, [[*args[0], "--config_path", str(config_path)]], log, env, cancel)
+                first = [v for v in _read_views(dense, views, poses, probe) if (v.depth > 0).any()]
+                if first and stop_early(first):
+                    probed.write_text(probe_stamp)             # these inputs, and this set of views
+                    if progress:
+                        progress(1.0, "Surface depth measured on a first set of views")
+                    return first
             if progress:
                 progress(fraction, text)
             _run_step(colmap, args, log, env, cancel)
             if index == 0:                                   # the undistorter wrote a default source list
-                write_partner_lists(dense / "stereo", [name for _, name, _, _ in views], config)
+                write_partner_lists(dense / "stereo", names, config)
                 pending.write_text(fingerprint)
         stamp.write_text(fingerprint)
         pending.unlink(missing_ok=True)
-    result = []
-    for fid, name, K, mask in views:
-        path = dense / "stereo/depth_maps" / f"{name}.geometric.bin"
-        if not path.is_file():
-            continue
-        depth = read_colmap_array(path).astype(np.float32)
-        if depth.shape != mask.shape:
-            raise ToolError(f"Stereo depth of frame {fid} has an unexpected size")
-        depth = np.where(np.isfinite(depth) & (depth > 0) & mask, depth, 0).astype(np.float32)
-        result.append(StereoView(fid, K, np.asarray(poses[fid], float), depth, mask))
+    result = _read_views(dense, views, poses)
     if progress:
         progress(1.0, "Surface depth measured")
     return result

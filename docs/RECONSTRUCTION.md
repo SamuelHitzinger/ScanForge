@@ -24,7 +24,7 @@ the job says why.
 
 | Step | Module | What it does |
 |---|---|---|
-| poses | `sfm.py`, `stationary.py`, `attitude.py` | COLMAP 4.2 with ALIKED features and LightGlue matching, features masked to the eroded segment label (for a standing object: to the background and object labels, each eroded on its own), fixed dataset intrinsics, exhaustive matching, incremental mapping; scene poses must agree with the phone's gyro. |
+| poses | `sfm.py`, `stationary.py`, `attitude.py` | COLMAP 4.2 with ALIKED features and LightGlue matching, features masked to the eroded segment label (for a standing object: to the background and object labels, each eroded on its own), fixed dataset intrinsics, exhaustive matching (a standing object's scene solve: the pairs whose viewing directions, from the phone's attitude, lie under 45 deg apart), incremental mapping; scene poses must agree with the phone's gyro. |
 | scale | `scale.py` | median over frames of the per-frame median sensor-depth / SfM-depth ratio at sparse surface points; block-resampled uncertainty; ratio by distance |
 | view check | `verify.py`, `hull.py` | tolerant visual hull by voxel voting (occluder, uncertain and out-of-image pixels abstain); views whose outline the common hull does not reproduce stop voting; fewer than half agreeing means no model; the share of directions the views look from is reported |
 | outline shape | `hull.py` | fine hull of the trusted views (about 0.3 mm voxels) |
@@ -319,13 +319,87 @@ outline consensus, is solved again from the object's own pixels before the refus
 
 ### Measured and not adopted
 
+- **The phone's gyro as a pose input for standing objects (2026-12-10; rotations not adopted; pairs
+  chosen by it are the scene solve's default, by angle, see the last point).** Two real stationary duck
+  recordings (cap8, the held-out second one); no exact poses exist for a standing real recording, so
+  the yardsticks are COLMAP's own run-to-run spread and the suite's duck-reference scores
+  (`server/benchmarks/gyro_pretest/`, results and CHECKPOINT.md in
+  `data/experiments/gyro-pretest-20261210`; pycolmap 4.2.1 + pyceres in `tools/da3/venv`).
+  - *Gyro quality against the scene solve:* time sync is fine (best offset +2 / −17 ms); one fixed
+    camera-to-IMU rotation of 2.1 / 1.05 deg remains beyond `DEVICE_TO_CAMERA`; relative rotations
+    agree to 0.2 deg over 0.25 s, 0.4–0.5 deg over 1 s and 1.1–1.5 deg over 5–10 s; absolute
+    rotations after one alignment are 0.9–1.2 deg off (p90 1.7–2.8). In one recording one frame is
+    172 deg from the gyro in COLMAP's solve and in some reruns: a wrong registration the gyro sees.
+  - *COLMAP against itself:* three mapper runs on the same database differ by 0.03–0.35 deg (median)
+    and 0.1–1.3 mm in camera centres; mapper 128–209 s.
+  - *A, gyro rotations held fixed* (positions and points adjusted from COLMAP's own solve, the best
+    case): reprojection error 1.48 → 2.34 px and 1.46 → 2.1 px, rotations 0.9–2.4 deg off, camera
+    centres 3–4 mm. End to end the pipeline refuses these poses (the object's views no longer fit;
+    the depth sensor 49 mm off) or falls back to the object-only solve. It could save at most the
+    mapper's 2–3 minutes. Not adopted.
+  - *B, gyro relative rotations as a soft prior* (windows ≤ 1 s, σ 0.2 deg + 0.25 deg/s, Cauchy loss,
+    pyceres terms in COLMAP's bundle adjustment): it moves the solve 0.03 deg (median) and 0.1–0.2 mm,
+    below COLMAP's own spread; end to end F@2mm 0.893 against 0.894 (control) and 0.891 (a COLMAP
+    rerun). A bundle adjustment seeded with gyro rotations returns to COLMAP's solution. The run-to-run
+    spread comes from the mapper's track set, which a prior cannot fix. No benefit; not adopted.
+  - *Gyro-chosen pairs to match* (each view's 30 nearest by viewing direction plus 10 neighbours in
+    time; 14 % of all pairs): matching 66 s instead of 445 s (cap8, measured, same matcher), mapper
+    93–140 s instead of 128–209 s; poses 0.27–0.36 deg from the exhaustive solve, about COLMAP's own
+    spread, and repeat runs agree to 0.08–0.14 deg. End to end, stereo off: F@2mm 0.892 / 0.895
+    against 0.894 / 0.891 (control) and 0.891 / 0.894 (rerun); size −0.03 / −0.56 % against −0.03 /
+    −0.19 %. With 7 % of the pairs (15 nearest + 5) the poses are 0.5–0.8 deg off and the size −0.81 %:
+    too few. The 14 % selection saves about 7 minutes per standing scan at equal accuracy on these two
+    recordings of one duck; the held-out one shrinks 0.35 % more. Made the default on 2026-12-10, it
+    failed the regression suite on the frames current code selects (243 and 238, not the pre-test's 297
+    and 287): the held-out duck came out 1.41 % small (bound 1.01 %), F@2mm 0.872, against −0.51 % and
+    0.899 for the same code on the 2026-11-30 all-pairs solve.
+  - *Why, and the fix: wide pairs.* The 30 nearest by viewing direction keep every pair under 20 deg,
+    a quarter of those at 30–45 deg and none beyond (statbase: 274 of the pairs with 100 or more inliers
+    lie at 30–45 deg; `pair_angles.py`). Those wide pairs give the triangulation angles that pin the
+    geometry. Without them the poses lie 0.45–0.49 deg (median) from the all-pairs solve, where a second
+    all-pairs run lies 0.17 deg from it, and the hull is carved by slightly wrong views: three 30-nearest
+    runs gave F@2mm 0.872 / 0.888 / 0.887 and size −1.41 / −0.85 / −0.72 %; a second all-pairs run 0.892
+    and −0.81 % (so part of the −1.41 % was a bad draw). Every pair under 45 deg (28–32 % of the pairs,
+    98–100 % of those with 100 or more inliers, `select_pairs.py`) gives poses 0.23–0.28 deg from the
+    all-pairs solve and 0.892 / 0.890, −0.73 / −0.72 % (two runs); cap8 0.892 / −0.33 % against 0.893 /
+    −0.39 %. Spreading 15–20 % of the pairs evenly over angle bands kept fewer strong pairs than the
+    nearest views did and was not run. Adopted as the default (`ReconConfig.scene_pairs` = "gyro",
+    `SfmConfig.gyro_max_angle_deg` 45); the suite's two standing cases pass with fresh solves (cap8 F@2mm
+    0.893, −0.32 %; held-out 0.896, −0.50 %), matching 1.6 min instead of 5.0 min on cap8.
+  - *Side finding, corrected:* the pre-test's "cap8 now passes the stereo point check (0.68 mm, limit
+    0.70) and gets worse (F@2mm 0.818, −2.1 %)" came from injecting the old 2026-11-11 scene solve (297
+    frames). On the 243 frames current code selects, every solve so far refused stereo (0.85 mm for two
+    all-pairs solves, 0.75 mm for a gyro-pair one), and the suite passes cap8. What stays true: stereo
+    makes the standing duck worse whenever it passes, and the 0.70 mm limit lies between the synthetic
+    turn cases (0.51–0.58 mm) and the standing ducks (0.68–1.10 mm, depending on the solve); the real
+    recordings where stereo helps lie at 0.19–0.33 mm. See "Regression suite, 2026-12-10".
+- **Depth Anything 3 as the pose source (2026-12-10).** DA3-GIANT-1.1 and DA3-LARGE-1.1, 504 px,
+  on the frames of existing solves (`server/benchmarks/da3_pretest/`, results in
+  `data/experiments/da3-pretest-20261210`), scored with the suite's own pose gauge:
+  - *In hand, masked frames* (object kept, the rest black or grey, full frame): median rotation
+    error against truth 57–100 deg, 6–42 deg between consecutive views (fixture_b, turn_a and
+    fixture_a; 32 or 96 views; camera decoder or ray head). COLMAP on the same frames: 0.4–0.6 deg
+    and ADD 0.4 / 2.3 mm. Unusable, like VGGT-1B before it.
+  - *fixture_a*, where COLMAP registers everything at wrong poses (37 deg): DA3 is wrong too
+    (69 deg). No robustness gain.
+  - *Standing object, whole frames* (two real stationary ducks): DA3 agrees with COLMAP's scene
+    solve to a median of 1.8–3.3 deg (p90 4–20 deg), too coarse to replace it.
+  - *Choosing pairs to match* (150 views of cap8, 15 nearest per view): DA3 poses keep 31 % of the
+    verified pairs (56 % of those with 100 or more inliers). The phone's gyro alone keeps 32 % / 57 %
+    and COLMAP's own poses 32 % / 57 %: DA3 adds nothing the gyro does not already give.
+  - Cost: 32 views 5 s and 11.4 GB; 64 views 14 s and 14.7 GB; 96 views at 1920 px do not fit in
+    16 GB. The weights stay in `ScanForgeServer/tools/da3` (own venv).
+  Not adopted. If matching time on standing objects is ever worth cutting, the gyro is the pair
+    selector to test, not DA3.
 - **Fewer matching pairs.** COLMAP's sequential matching (10 following views, views 2, 4, 8 ...
   apart, loop closures by vocabulary tree) needs 3,300 pairs instead of 45,000 and one minute
   instead of 7 to 33. On the printed fixture it registers 300 of 300 views within 0.3 deg
   (median) of the exhaustive solve. On the real duck it registers 299 of 299 views at poses up
   to 175 deg from the exhaustive solve (median 5.8 deg), on the toy 269 of 275 at a median 2.5
   deg; with loop closures for every view and 29 % of all pairs the toy is still up to 38 deg
-  off. Registered is not right, again. `SfmConfig.pairs` exists and stays "exhaustive".
+  off. Registered is not right, again. Sequential pairs are not used; the object's own solve matches
+  all pairs up to 150 views and anchor pairs above (2026-12-11, "Anchor and direction pairs"), a standing
+  object's scene solve the pairs under 45 deg by its gyro (above).
 - **Feature detection on object crops.** On 36 consecutive in-hand views of the toy, a crop
   enlarged 2.1 times gives 936 instead of 475 features on the object and 499 instead of 291
   verified matches between neighbours (1,664 and 674 with local contrast equalisation); 34 to 36
@@ -1685,6 +1759,7 @@ bit-identical output where possible), then judged on the suite. Results and scri
 | Shape prior: nearest-surface lookups in the merge | 45 s, one thread | ~5 s (`workers=-1`) | none (model files byte-identical) |
 | Ray casting for the outline and support checks | whole image | the mesh's projected box | none (bit-equal, tested) |
 | ICP of the prior to the hull | tree rebuilt per iteration | built once | none (identical transform) |
+| Matching of a standing object's scene solve (2026-12-10) | 5.0 min, all pairs (cap8) | 1.6 min, pairs under 45 deg by the gyro (32 %) | none measurable: suite cap8 F@2mm 0.893 / −0.32 %, held-out 0.896 / −0.50 % |
 
 - **Stereo** (`mvs.py`): `window_step` 2 (every other pixel of the 11 × 11 window) and 3 geometric
   iterations instead of 5. Measured alone: two parallel COLMAP processes gave nothing (bit-identical,
@@ -1772,6 +1847,18 @@ the pose source in the order of cost:
    80 % of the working frames and of the solve's poses must carry one. A solve that fails this,
    or does not come about, or holds no points on the object, is not used and the object is
    solved from its own pixels.
+   This solve does not match every pair of views (`ReconConfig.scene_pairs` = "gyro", `sfm.gyro_pairs`):
+   only the pairs whose viewing directions, from the phone's attitude, lie under 45 deg apart, each
+   view's 10 nearest in any case, and 10 views on either side in time; COLMAP's `matches_importer`
+   reads the list (`pairs.txt` in the work folder). That is 28–32 % of the pairs; matching took 1.6 min
+   instead of 5.0 min on cap8 at the all-pairs scores. Fewer pairs (each view's 30 nearest) drop the
+   wide pairs and the model shrinks ("Measured and not adopted", the gyro). A view without attitude is matched with every other
+   view (all pairs when fewer than two views carry one), and when the model registers fewer than
+   90 % of the views (`recover_fraction`) the remaining pairs are matched and the views mapped
+   again, as the sequential option did. The run's `stats["pairs"]`, `pairs_requested` and
+   `pairs_listed` say which happened. The object's own solve cannot use the gyro: there the
+   phone's rotation is not the camera's against the object. It matches every pair up to 150 views and
+   anchor pairs above (see "Anchor and direction pairs for the object solve").
 3. The scene's poses with the sparse points that lie on the object are handed on in the shape
    of an object-only solve; scale, outline consensus, hull, stereo with its guard, the sensor
    check, colour and export run unchanged. If the object's outlines (or its depth, for the
@@ -2119,6 +2206,90 @@ was seen also has a longer error tail (4.8 mm at the 90th percentile).
 unchanged grip: about a third to a half of its surface is hidden by the hand for the whole
 recording and is cut from the model rather than invented, which is what limits its
 completeness (median 0.56 mm, 90th percentile 12 mm with true masks).
+
+### Regression suite, 2026-12-10
+
+First full run since the speedup merge (778d5c2), on branch `t3/composite-bench`, one case at a time in the
+standing result folders; logs, reports and CHECKPOINT.md in `data/experiments/suite-20261210`. All nine
+cases pass with all pairs in every pose solve (7cfa790), and the two standing cases again with the scene
+solve's pairs chosen by the gyro (ae3ec8d, below):
+
+| Case | Outcome | Key numbers | Time (cache) |
+|---|---|---|---|
+| `fixture_b` | model, 264 / 264 | ADD 0.51 / 2.17 mm, F@1/2 0.767 / 0.919 | 883 s (pose solve 422 s, stereo 292 s) |
+| `turn_a_oracle` | model, 120 / 120 | | 238 s |
+| `turn_a` | model, 119 / 120 | | 157 s (poses reused) |
+| `fixture_b_smoke` | model, 87 / 100 | | 270 s (poses reused) |
+| `fixture_smoke` | refused as expected (sensor 25 mm, 15 % of directions) | | 234 s (poses reused) |
+| `fixture_a` | refused as expected (sensor 14 mm, stereo contradicts the outlines) | | 369 s (poses reused) |
+| duck (`build16_stereo`) | model, 218 / 233 | F@2 0.836, size −1.23 % | 179 s (12-05 poses and stereo reused) |
+| `stationary_cap8` | model, 241 / 243 | F@2 0.893, size −0.39 % | 614 s (poses reused, stereo again) |
+| `stationary_baseline` | model, 230 / 238 | F@2 0.899, size −0.51 % | 600 s (poses reused, stereo again) |
+
+- A case whose pose solve and stereo are both reused costs 2.5–4 minutes (the shape prior takes about 90 s
+  of it); with stereo recomputed about 10 minutes; with a new pose solve about 14–15 minutes. The standing
+  folders held caches of 2026-11-11 that no longer matched; the 2026-11-30 caches do (the 12-03 ones were
+  made with batched matching, which is another fingerprint).
+- A new pose solve of the duck, with the same input fingerprint as the 12-05 one, landed 38 deg (median)
+  from it and was refused (sensor 28 mm off): the mapper's lack of repeatability (see "Speed"), caught by
+  the checks. With the 12-05 solve the case passes. A suite run that solves poses afresh can fail on a draw.
+- With each view's 30 nearest as the scene solve's pairs (1193d89) `stationary_baseline` failed (size −1.41 %,
+  reference-to-model p90 3.42 mm): those pairs lack the wide ones. With every pair under 45 deg (ae3ec8d)
+  both standing cases pass with fresh solves: cap8 0.893 / −0.32 % in 752 s, held-out 0.896 / −0.50 % in
+  717 s; see "Measured and not adopted", the gyro.
+- Stereo was refused on both standing ducks in every run on the frames current code selects (0.75–1.10 mm
+  against the 0.70 mm limit); the earlier report of a stereo regression on cap8 came from an old solve.
+
+### Anchor and direction pairs for the object solve (2026-12-11)
+
+The object solve of an object turned in the hand matched all pairs: 7 minutes on fixture_b (34,716 pairs).
+Two changes taken over from the iPhone branch's measurements (IPHONE-PIPELINE-PLAN.md 7.1) and one found
+here; data in `data/experiments/suite-20261211` and `data/experiments/dirpairs-20261211`.
+
+- **Anchor pairs** (`SfmConfig.pairs="anchors"`, `ReconConfig.object_pairs`): 40 views evenly spaced in time
+  matched with each other, every view with the next and with the two anchors on either side, then with the
+  three anchors that share the most verified matches with its best-matched anchor. With 40 views or fewer, all
+  pairs. 6–8 % of the pairs on the big cases. The second pass matches the views it takes out with every anchor
+  first. A refused build after reduced pairs is built again from all pairs (`pose_source.all_pairs_retry`), so
+  a refused capture costs twice: fixture_smoke 490 s instead of 234 s, fixture_a 823 s instead of 369 s.
+- **The suite on anchor pairs alone** (d058999): eight of nine passed; fixture_b solved in 87 s instead of
+  422 s (ADD 0.45 / 1.70 mm against 0.66 / 2.70), the duck in 86 s (size −0.87 %, F@2 0.817). fixture_b_smoke
+  failed twice on fresh solves (surface p90 7.52 and 7.87 mm against 6.43, F@1 0.433 / 0.434 against 0.440,
+  best-fit median 0.92 / 0.94 against 0.90). A fresh all-pairs rebuild on the same code passed (5.02 mm,
+  0.474, 0.68 mm; ADD 0.42 / 0.89).
+- **Why, and what was tried**, measured with the mapper alone on pruned copies of the saved all-pairs databases,
+  three seeds per arm, every view registered in every run (pose ADD median / p90 against truth; the duck's
+  rotation against the pipeline's own solve):
+
+  | Case | All pairs | Anchor pairs | Anchor + direction pairs |
+  |---|---|---|---|
+  | fixture_b_smoke (100 views, partial turn) | 0.12–0.16 / 0.23–0.32 mm | 0.25–0.28 / 0.41–0.44 mm | 0.12–0.17 / 0.25–0.38 mm |
+  | fixture_b (264) | 0.50–0.58 / 1.66–2.52 mm | 0.49 / 1.55–1.67 mm | 0.53–0.56 / 1.52–1.59 mm |
+  | turn_a (120) | 1.53–1.59 / 2.82–3.06 mm | 1.44–1.53 / 2.29–2.48 mm | 1.46–1.54 / 2.36–2.58 mm |
+  | duck (233), rotation median / p90 | 1.0 / 4.9–9.0 deg | 1.8–4.7 / 5.0–65.8 deg | 1.4–1.7 / 6.7–8.6 deg |
+  | pairs (fixture_b / duck) | 34,716 / 27,028 | 2,098 / 2,025 | 3,770 / 3,536 |
+
+  On the partial turn the anchor pairs doubled the pose error. Direction pairs (`direction_pairs`): solve once
+  from the anchor pairs, take 40 views spread over the solved viewing directions (farthest-point sampling), all
+  pairs among them, every view with its 4 nearest of those and its 4 nearest views, then solve again. They looked
+  like the fix, but did not carry over to the pipeline. Built in (fee7281), fixture_b_smoke failed a third time:
+  ADD 0.59 / 1.16 mm, surface p90 8.55 mm. Its solve scored 0.24 mm against truth, like the anchor-only solves,
+  and 0.19–0.31 mm in five more mapper runs on that database, whose matches are identical to the all-pairs
+  database's. The test's 0.12–0.17 came from one favourable pair set; three seeds do not show the mapper's spread.
+  The duck failed on them (reference-to-model p90 3.99 mm, F@2 0.792) and fixture_b passed (pose solve 148 s).
+- **What is kept** (822aa8f, 83e2cc1): scans of 150 views or fewer match all pairs (`anchor_min_views`; about
+  30 s more on fixture_b_smoke, and the retry of a refused build is not needed there); longer scans match anchor
+  pairs alone. The direction step stays as an option (`direction_count=40`), off. With these rules
+  fixture_b_smoke passed (ADD 0.40 / 0.88 mm, surface p90 5.95 mm, F@1 0.464), turn_a passed, fixture_smoke was
+  refused in 349 s, and a fresh duck build on anchor pairs passed again (232 / 233 trusted, size −0.71 %, F@2
+  0.829, reference-to-model p90 2.76 mm). A refused long scan is still built twice: fixture_a 1064 s, full stereo each time.
+- **Scoring note**: `gt_eval.pose_gauge` searches the scale only between 0.3 and 3, so an unscaled COLMAP solve
+  (about 18 times truth here) has to be brought near truth size first, or ADD comes out near 1 m.
+- **Stereo first-views stop, off on the PC** (`MvsConfig.probe_views=0`): the geometric pass ran first on 24
+  spread views and stopped there when they were refused. It halved cap8's stereo (441 → 278 s), but the pose
+  alarm "stereo contradicts the outlines" reads the stereo: with 24 views it no longer fired on cap8
+  (outline-loss p90 0.060 → 0.014), and on stationary_baseline it dropped from 0.050 to 0.007. On the PC the
+  full stereo is kept so the alarm keeps its strength; the trial stays available for the phone.
 
 ### Where the numbers come from
 

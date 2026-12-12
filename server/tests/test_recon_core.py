@@ -645,7 +645,8 @@ def test_stereo_partners_are_colmaps_choice_and_saved_depth_stays_reusable():
     settings = mvs._settings(mvs.MvsConfig())
     assert list(settings)[-2:] == ["partners", "each_side"] and settings["partners"] == "auto" and settings["each_side"] == 6
     unchanged = {"processes": 1, "window_step": 1, "num_samples": 15, "geometric_iterations": None}  # left out at these
-    assert list(settings)[:-2] == [k for k, v in asdict(mvs.MvsConfig()).items() if unchanged.get(k, object()) != v]
+    assert list(settings)[:-2] == [k for k, v in asdict(mvs.MvsConfig()).items()
+                                   if unchanged.get(k, object()) != v and k != "probe_views"]   # never in: when, not what
 
 
 def test_stereo_may_carve_a_hidden_dent_but_not_the_outline():

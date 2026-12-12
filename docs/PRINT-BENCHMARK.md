@@ -128,6 +128,8 @@ measured values used instead of the nominal ones.
 
 ### Scan protocol (2026-11-18)
 
+For the five composite prints this protocol is replaced by "Composite benchmark loop (2026-12-01)" below.
+
 The capture app of 2026-11-18 (CAPTURE-INPUT-QUALITY.md, "2026-11-18") is frozen for the series: same build,
 same settings, for every print. Its device checks (CAPTURE-INPUT-QUALITY.md, "Device test protocol";
 `server/scripts/check_capture.py`) must pass first. 4032 recordings are processed with the 1920 budgets by
@@ -603,6 +605,120 @@ So these are expected to be missing or merged; record whether they show:
 - the inside of the hidden chamber and of the 2 mm slit;
 - the 1.2 mm fin;
 - the helix underside.
+
+## Composite benchmark loop (2026-12-01)
+
+The five composite prints exist (`print_record.json`: green PETG Basic on an X1 Carbon, 0.16 mm layers, tree
+supports removed by hand). Ground truth: `reference/NN_name.ply` and `manifest.json` in `composite_v2`. The
+`ScanForge Ref.3mf` the user sliced holds the same five meshes (checked 2026-11-30: extents and volumes equal).
+Loop: record each print once, freeze the recordings, then run every pipeline change on all of them and score it
+against the CAD. Protocol and harness were planned with GPT-6.2 Astra (2026-12-01).
+
+### Session protocol
+
+One round = five prints x (Stationary + its Flip pass, In hand) = 15 recordings. Finish round 1 before any
+repeat. Round 2 is a later independent repeat: different placement and the objects in reverse order (05 to 01).
+Its job is to check that a change helps on a second take too. Not yet: speckle, the resolution A/B, joined flip
+models (FINDING-flip-second-poses.md: a synthetic flip pass was accepted with wrong poses).
+
+Keep these the same for every recording:
+- one app build;
+- Mode **Object**;
+- **Advanced** untouched: Object name **empty** (the server uses it as a detection prompt, not as a label),
+  Resolution and Exposure **Automatic**;
+- the same room and light: bright and diffuse, no lamp or sun shining straight on the glossy PETG;
+- a matte, plain, non-green sheet under the print, with fixed objects around it (books, a box). The background
+  gives the stationary track something to lock on to.
+
+In the app, **+** starts a new scan. Each step below is a new scan, except Flip pass, which is a button on the
+Saved screen of the scan before it. To record: **Start**, tap the print (within 30 s), **Record**, 3 2 1, "Hold
+upright and still" (2 s), then 60 s of scanning. It stops itself at 60 s, or tap **Stop**. Press **Send** on every
+pass, each on its own, and keep the phone open on that screen until it has gone.
+
+**Stationary + Flip pass.**
+- Print in the middle of the sheet. Phone at 25 to 30 cm, the whole print in frame.
+- One slow lap low (about 20 to 30 degrees above the table), then one lap high (about 60 degrees), looking into
+  openings. About 30 s per lap; end where you started.
+- Slow down on "Too fast"; move back on "Too close".
+- Then **Flip pass**: turn the print over in the same place onto whatever side it rests on steadily, and do the same
+  two laps.
+- 03 Benchy: lay it on its side if upside down rocks.
+
+**In hand.**
+- Hold the print only by its grip zone: fingers there are left out of the score.
+  - 01 control: the plain bottom band (lowest 9 mm);
+  - 02 mechanical: the tang at the -x end;
+  - 03 Benchy: the lower hull sides;
+  - 04 thin parts: the tab;
+  - 05 vase: stem and foot.
+- Keep the phone still and turn and tilt the print through a full turn, then show the top and the underside.
+- 05: give the small key in the rim one clear oblique view. It is the only thing that tells the vase's turns apart.
+
+**Pilot first.** Record 01 Stationary + Flip pass and 01 In hand, send them, and wait for the check:
+- `check_capture.py`: drops, depth, heat, delivered size;
+- a look at the frames and the masks.
+
+Only then record 02 to 05. A valid recording that today's pipeline fails on still belongs in the benchmark.
+
+**Log as you go**, one line per Send (phone screen or paper): round, object, Stationary, Flip or In hand, and the
+time. A Retake replaces the pass it retakes, so note it too. If calipers are at hand, measure each print's overall x,
+y and z three times and keep the median. Fill a copy of `inspection_sheet.csv` per object, saved as
+`composite_v2/measured/NN_name.csv`; the scorer picks it up. Photograph support scars or damage, because CAD
+deviations there are print error, not scan error.
+
+### Harness: `server/benchmarks/composite_bench.py`
+
+Data: `~/ScanForgeServer/data/print_bench/composite_v2/`. Its docstring has the details.
+
+```powershell
+$py = "$env:USERPROFILE\ScanForgeServer\venv\Scripts\python.exe"
+# freeze one uploaded pass (object from the operator's log; workflow, pass role, group from its manifest)
+& $py server/benchmarks/composite_bench.py ingest <job-id> --object 02_mechanical --round 1
+& $py server/benchmarks/composite_bench.py list
+# score what the server made, then the tiers
+& $py server/benchmarks/composite_bench.py run --tag prod-r1 --tier production
+& $py server/benchmarks/composite_bench.py run --tag base-<commit> --tier full          # whole pipeline, cold
+& $py server/benchmarks/composite_bench.py run --tag try-x --tier recon --base base-<commit> [--set k=v]
+& $py server/benchmarks/composite_bench.py report --tags base-<commit>,try-x --out report.md
+```
+
+- **Mapping:** a scan is identified by the operator's log, the recording's capture group and pass ids, and its
+  `thumb.jpg`, which a person checks. It is not identified by fitting shapes: a failed or partial model must not
+  decide which print it shows. A pass is frozen as a byte copy of the job's recording folder with per-file
+  SHA-256 (`files.json`) under `recordings/<scan_id>__<pass id>/`, a path that never changes. The ingest copy
+  must hash equal to the job's folder, or nothing is ingested. A pass can be frozen only once (not under two
+  rounds). `--replace REASON` supersedes the active row only after the new copy is verified.
+- **Tiers:** `full` replays the frozen recordings through `scanforge_server.cli run` (needed for ingest,
+  segmentation or frame-selection changes). `recon` runs `evaluate_job.py` on a full run's job folders into fresh
+  folders, so it starts cold. `production` only scores the server's own models. Runs are serial (one GPU). A run
+  refuses to start while the server has a job queued or running.
+- **Scores:** rigid registration to the CAD, so a scale error shows. Headline numbers leave out the grip region:
+  - accuracy and completeness, median and p90 in mm;
+  - F-score at 1 and 2 mm;
+  - size error from the free-scale fit;
+  - `score_print.py` feature counts and errors.
+
+  A failure, refusal or poor registration (rigid F@2mm < 0.3) stays a row. The vase is marked
+  `ambiguous_orientation` until the scorer resolves its key.
+- **Provenance:** `run.json` per run: commit, dirty flag, diff hash and `source.diff`, untracked files, package
+  versions, scorer version, truth hashes. Each score records the hashes of the model, reference, manifest and
+  caliper sheet. `ledger.jsonl` holds one line per tag and scan; `rescore` re-scores stored models after a scorer
+  change and replaces those lines. A tag is never reused. `--resume` finishes an interrupted run only when the
+  code, tier, base, settings and recordings are unchanged, and redoes unfinished scans in emptied folders. Models
+  are picked by the server's own selector, so a model of an outdated dataset is not scored. A refusal is read from
+  the job (`model.status: unavailable` and its reason).
+- **Judging a change:** compare tags on the same recordings (`report`, Δ per scan with ✓/✗; size counts as
+  better when it is closer to zero; rows from different recordings are never paired). A change counts only
+  if it goes the same way on both rounds. Run a cold rerun of an unchanged revision once to see how much the
+  pipeline itself varies. Two takes show a spread, not a statistical noise floor. Keep `run_suite.py --strict`
+  (synthetic + regression cases) as the gate beside it.
+
+Measured on 2026-12-01 (simulated scans; the reference scaled by 1.01, 0.15 mm noise, random pose):
+- the size error came back as +1.04 % (mechanical) and +1.00 % (vase), with rigid F@2mm 1.0;
+- scoring takes about 30 s per scan on the CPU.
+
+Open: most features of 01, 03, 04 and 05 are `not_supported` by `score_print.py`; the vase key search; joined flip
+models; the time a full run of 15 recordings takes (to be measured on the pilot).
 
 ## Not covered
 
