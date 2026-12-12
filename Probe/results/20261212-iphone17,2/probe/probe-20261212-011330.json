@@ -1,0 +1,280 @@
+{
+  "bundle_id" : "com.scanforge.probe",
+  "events" : [
+    {
+      "autorun" : "memory",
+      "available_mb" : 3369.8421325683594,
+      "bundle_id" : "com.scanforge.probe",
+      "event" : "launch",
+      "footprint_mb" : 6.157867431640625,
+      "ios" : "27.2.1",
+      "limit_estimate_mb" : 3376,
+      "model" : "iPhone17,2",
+      "physical_mb" : 7622.015625,
+      "t_s" : 0.0012066250001225853,
+      "thermal" : "nominal",
+      "time" : "2026-12-12T00:13:30Z"
+    },
+    {
+      "event" : "app_active",
+      "t_s" : 0.22515199999998003,
+      "time" : "2026-12-12T00:13:30Z"
+    },
+    {
+      "event" : "autorun_step",
+      "step" : "memory",
+      "t_s" : 3.3682083333333139,
+      "time" : "2026-12-12T00:13:33Z"
+    },
+    {
+      "available_mb" : 3363.5138702392578,
+      "event" : "memtest_start",
+      "footprint_mb" : 12.486129760742188,
+      "t_s" : 3.3776552916665423,
+      "target_mb" : 2963.5138702392578,
+      "time" : "2026-12-12T00:13:33Z"
+    },
+    {
+      "available_mb" : 3235.1700286865234,
+      "block" : 1,
+      "event" : "memtest_block",
+      "footprint_mb" : 140.82997131347656,
+      "t_s" : 3.4506422916665542,
+      "time" : "2026-12-12T00:13:33Z",
+      "total_mb" : 128
+    },
+    {
+      "available_mb" : 3106.9668121337891,
+      "block" : 2,
+      "event" : "memtest_block",
+      "footprint_mb" : 269.03318786621094,
+      "t_s" : 3.4893819166663889,
+      "time" : "2026-12-12T00:13:33Z",
+      "total_mb" : 256
+    },
+    {
+      "available_mb" : 2978.7792205810547,
+      "block" : 3,
+      "event" : "memtest_block",
+      "footprint_mb" : 397.22077941894531,
+      "t_s" : 3.5244474166665896,
+      "time" : "2026-12-12T00:13:33Z",
+      "total_mb" : 384
+    },
+    {
+      "available_mb" : 2850.7010040283203,
+      "block" : 4,
+      "event" : "memtest_block",
+      "footprint_mb" : 525.29899597167969,
+      "t_s" : 3.5598605000000134,
+      "time" : "2026-12-12T00:13:33Z",
+      "total_mb" : 512
+    },
+    {
+      "available_mb" : 2722.6227874755859,
+      "block" : 5,
+      "event" : "memtest_block",
+      "footprint_mb" : 653.37721252441406,
+      "t_s" : 3.5943331666667291,
+      "time" : "2026-12-12T00:13:33Z",
+      "total_mb" : 640
+    },
+    {
+      "available_mb" : 2594.5289459228516,
+      "block" : 6,
+      "event" : "memtest_block",
+      "footprint_mb" : 781.47105407714844,
+      "t_s" : 3.6282589166667094,
+      "time" : "2026-12-12T00:13:33Z",
+      "total_mb" : 768
+    },
+    {
+      "available_mb" : 2466.4507293701172,
+      "block" : 7,
+      "event" : "memtest_block",
+      "footprint_mb" : 909.54927062988281,
+      "t_s" : 3.6626414166667018,
+      "time" : "2026-12-12T00:13:33Z",
+      "total_mb" : 896
+    },
+    {
+      "available_mb" : 2338.3568878173828,
+      "block" : 8,
+      "event" : "memtest_block",
+      "footprint_mb" : 1037.6431121826172,
+      "t_s" : 3.7086147499999242,
+      "time" : "2026-12-12T00:13:33Z",
+      "total_mb" : 1024
+    },
+    {
+      "available_mb" : 2210.2317962646484,
+      "block" : 9,
+      "event" : "memtest_block",
+      "footprint_mb" : 1165.7682037353516,
+      "t_s" : 3.7625146666664477,
+      "time" : "2026-12-12T00:13:33Z",
+      "total_mb" : 1152
+    },
+    {
+      "available_mb" : 2082.1535797119141,
+      "block" : 10,
+      "event" : "memtest_block",
+      "footprint_mb" : 1293.8464202880859,
+      "t_s" : 3.8007095416664924,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 1280
+    },
+    {
+      "available_mb" : 1954.0597381591797,
+      "block" : 11,
+      "event" : "memtest_block",
+      "footprint_mb" : 1421.9402618408203,
+      "t_s" : 3.8370447916668127,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 1408
+    },
+    {
+      "available_mb" : 1825.9502487182617,
+      "block" : 12,
+      "event" : "memtest_block",
+      "footprint_mb" : 1550.0497512817383,
+      "t_s" : 3.8718840833330432,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 1536
+    },
+    {
+      "available_mb" : 1697.9189071655273,
+      "block" : 13,
+      "event" : "memtest_block",
+      "footprint_mb" : 1678.0810928344727,
+      "t_s" : 3.913626958333225,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 1664
+    },
+    {
+      "available_mb" : 1569.840690612793,
+      "block" : 14,
+      "event" : "memtest_block",
+      "footprint_mb" : 1806.159309387207,
+      "t_s" : 4.0352510833331507,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 1792
+    },
+    {
+      "available_mb" : 1441.7624740600586,
+      "block" : 15,
+      "event" : "memtest_block",
+      "footprint_mb" : 1934.2375259399414,
+      "t_s" : 4.0708724583332696,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 1920
+    },
+    {
+      "available_mb" : 1313.6842575073242,
+      "block" : 16,
+      "event" : "memtest_block",
+      "footprint_mb" : 2062.3157424926758,
+      "t_s" : 4.1179090833334158,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 2048
+    },
+    {
+      "available_mb" : 1185.6060409545898,
+      "block" : 17,
+      "event" : "memtest_block",
+      "footprint_mb" : 2190.3939590454102,
+      "t_s" : 4.1565517916665158,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 2176
+    },
+    {
+      "available_mb" : 1057.5278244018555,
+      "block" : 18,
+      "event" : "memtest_block",
+      "footprint_mb" : 2318.4721755981445,
+      "t_s" : 4.2262756249997437,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 2304
+    },
+    {
+      "available_mb" : 929.44960784912109,
+      "block" : 19,
+      "event" : "memtest_block",
+      "footprint_mb" : 2446.5503921508789,
+      "t_s" : 4.2870553333332282,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 2432
+    },
+    {
+      "available_mb" : 801.37139129638672,
+      "block" : 20,
+      "event" : "memtest_block",
+      "footprint_mb" : 2574.6286087036133,
+      "t_s" : 4.3200991666667505,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 2560
+    },
+    {
+      "available_mb" : 675.35567474365234,
+      "event" : "memory_warning",
+      "footprint_mb" : 2700.6443252563477,
+      "t_s" : 4.3513314166666532,
+      "time" : "2026-12-12T00:13:34Z"
+    },
+    {
+      "available_mb" : 674.05879974365234,
+      "event" : "memory_warning",
+      "footprint_mb" : 2701.9568252563477,
+      "t_s" : 4.3517333333334136,
+      "time" : "2026-12-12T00:13:34Z"
+    },
+    {
+      "available_mb" : 673.41817474365234,
+      "block" : 21,
+      "event" : "memtest_block",
+      "footprint_mb" : 2702.5818252563477,
+      "t_s" : 4.3518909166664344,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 2688
+    },
+    {
+      "available_mb" : 545.32433319091797,
+      "block" : 22,
+      "event" : "memtest_block",
+      "footprint_mb" : 2830.675666809082,
+      "t_s" : 4.3848170000001119,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 2816
+    },
+    {
+      "available_mb" : 417.24611663818359,
+      "block" : 23,
+      "event" : "memtest_block",
+      "footprint_mb" : 2958.7538833618164,
+      "t_s" : 4.4241879999999583,
+      "time" : "2026-12-12T00:13:34Z",
+      "total_mb" : 2944
+    },
+    {
+      "allocated_mb" : 2944,
+      "available_at_peak_mb" : 417.24611663818359,
+      "event" : "memtest_finished",
+      "footprint_after_free_mb" : 2062.2063674926758,
+      "peak_footprint_mb" : 2958.7538833618164,
+      "stop_reason" : "start target reached (available at start minus the reserve)",
+      "t_s" : 4.4599273750000066,
+      "time" : "2026-12-12T00:13:34Z"
+    },
+    {
+      "event" : "autorun_step_end",
+      "outcome" : "Memory test finished: 2944 MB allocated and freed (start target reached (available at start minus the reserve))",
+      "t_s" : 4.4625153333331582,
+      "time" : "2026-12-12T00:13:34Z"
+    },
+    {
+      "event" : "autorun_done",
+      "t_s" : 6.5617222916666833,
+      "time" : "2026-12-12T00:13:36Z"
+    }
+  ]
+}
