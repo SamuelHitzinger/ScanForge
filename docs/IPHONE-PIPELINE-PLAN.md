@@ -892,8 +892,10 @@ Whether the converted matcher's matches are right was checked afterwards on a Ma
 call's time is the network alone, without building its inputs, the assignment after it or
 geometric verification.
 
-Matcher, milliseconds per call (median; 30 calls for the fixed sizes, 20 for the others; the 90th
-percentile lies within 3 % of the median for the fixed sizes):
+Matcher, milliseconds per call (median; 30 calls for the half-precision fixed sizes, 20 for the
+others; the 90th percentile lies within 2 % of the median for the half-precision fixed sizes and
+within 4 % for the single-precision ones). The time is the prediction call alone, on the same
+inputs every time; reading the outputs is not in it:
 
 | Package | GPU (`cpuAndGPU`) | Neural Engine (`cpuAndNeuralEngine`) | Core ML's choice (`all`) |
 |---|---:|---:|---|
@@ -915,7 +917,8 @@ percentile lies within 3 % of the median for the fixed sizes):
   on the GPU setting.
 - More pairs per call do not pay on this GPU: 4 pairs cost 6.9 times one pair, 16 pairs 23.5 times.
   The phone matches one pair per call.
-- Memory: at most 101 MB while timing a fixed-size package, 341 MB with 16 pairs per call.
+- Memory: at most 101 MB while timing a half-precision fixed-size package, 161 MB for single
+  precision at 1,024, 341 MB with 16 pairs per call.
 
 Against the 80 s of 5.4 (Estimated: the times above multiplied over the pair lists of the PC test
 sets, where the larger side of a pair falls into the sizes 256 / 384 / 512 / 768 / 1,024 for
@@ -958,10 +961,13 @@ Mask tracker (EdgeTAM), milliseconds, median of 50 calls:
 - The initializer, used once per seed, takes 37 / 23 / 25 ms on the three settings and the memory
   encoder 13 / 6 / 6 ms. The image encoder on the CPU alone takes 57 ms.
 - The phone was at "serious" for the whole run, heated by an earlier try that the run script cut
-  short. That try's per-model times, taken at "fair", are within 2 % of these, so "serious" did not
-  slow the models over these minutes.
-- Peak memory of the step: 627 MB, reached in the back-to-back run on the GPU setting; at least
-  472 MB on the Neural Engine setting.
+  short. That try's per-model times, taken at "fair", are within 2 % of these, so the single calls
+  were no slower at "serious". Back to back it is different: a frame took 222 ms on the GPU setting
+  against 152 ms for the two calls timed singly (46 % more; worst 5 s 3.2 frames per second), and
+  the propagator on the Neural Engine 51 ms against 43 (18 % more). Whether that is heat or the
+  missing pauses between calls was not separated.
+- Peak memory of the step: 627 MB, reached on the GPU setting while its models were timed singly;
+  at least 472 MB during the back-to-back run on the Neural Engine setting.
 - **On the Neural Engine the tracker's output was not usable in this run.** The test applies the
   app's own acceptance check to every tracked frame (predicted overlap at least 0.5, object score
   above 0, mask area within bounds, all values finite). On the GPU setting 0 of 262 frames failed

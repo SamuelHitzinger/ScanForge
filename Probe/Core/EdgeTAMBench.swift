@@ -139,6 +139,7 @@ private final class Bench {
     var gateLast: [String: Any] = [:]         // the values of the last mask read
     var lastSeedErrors: [String] = []
     var lastSustainedNote = ""
+    var lastSustainedValid = true
 
     init(_ ctx: StepContext) throws {
         self.ctx = ctx
@@ -199,7 +200,11 @@ private final class Bench {
                                   "sustained_on": sustainedRuns.map { $0.label }])
         var summary: [String] = []
         for u in sustainedRuns where !ctx.stopped {
+            lastSustainedValid = false
             if let fps = sustained(u, seconds: seconds, memenc: memenc) { summary.append("\(u.label) \(fmt(fps, 1)) fps\(lastSustainedNote)") }
+            // A back-to-back run that did not run as meant (seed failed, a call failed, no frame)
+            // is a failure of the step, unless the step was stopped from outside.
+            if !lastSustainedValid && !ctx.stopped { failures += 1 }
         }
         record("edgetam_done", ["failures": failures, "refused": refused, "fastest": fastest?.units.label ?? NSNull(),
                                 "note": E.note])
@@ -609,6 +614,7 @@ private final class Bench {
             r["last30_fps"] = NSNull()
         }
         r["memory"] = MemorySampler.shared.end(memWindow)
+        lastSustainedValid = (r["valid"] as? Bool) ?? false
         let rejected = gateRejects - rejectsBefore
         lastSustainedNote = rejected > 0 ? " (\(rejected) of \(frameEnds.count) masks failed the acceptance check)" : ""
         record("edgetam_sustained", r)

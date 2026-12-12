@@ -60,7 +60,15 @@ enum ModelsStep {
                     }
                     r.merge(loop.json) { a, _ in a }
                     r["memory_timing"] = MemorySampler.shared.end(mem)
-                    if loop.error != nil { refused += 1; r["result"] = "refused" } else { timed += 1; r["result"] = "timed" }
+                    if loop.error != nil {
+                        refused += 1
+                        r["result"] = "refused"
+                    } else if loop.stopped {
+                        r["result"] = "stopped"     // cut by the stop token: not a full timing
+                    } else {
+                        timed += 1
+                        r["result"] = "timed"
+                    }
                     ProbeLog.shared.add("model_timing", r)
                 } catch {
                     refused += 1

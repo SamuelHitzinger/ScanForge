@@ -30,7 +30,7 @@ A CI workflow that converts and checks them on macOS (artifact `lightglue-coreml
 | `LightGlueF16_B1N256`, `_B1N512`, `_B1N1024` `.mlpackage` | float16 | 1 | fixed (N, N) |
 
 Sizes: float32 packages 50.4 MB, float16 25.3 MB (weights dominate; the shapes add a few kB). Operations: 1,418
-(float32) and 1,442 (float16, 24 casts) in every package; all 36 attentions (9 layers x 2 self + 2 cross) are the
+(float32) and 1,442 (float16: 12 casts and 12 constants more) in every package; all 36 attentions (9 layers x 2 self + 2 cross) are the
 fused iOS 18 `scaled_dot_product_attention` op, none was expanded. A model fed zeros of its declared (default)
 shape is a valid timing input (default shape of the enumerated packages: (B, 512, 512)); real inputs are needed for
 correctness only.
@@ -170,7 +170,11 @@ image_id1 < image_id2, image 0 = image_id1.
 
 For a pair: N0 = the smallest bucket >= n0, N1 = the smallest bucket >= n1 (independently). Group pairs with the
 same (N0, N1) and run them through the B=16 package (if N0, N1 <= 1024), else B=4, with B=1 for the rest or for
-latency. **On the iPhone 16 Pro Max batching did not pay** (2026-12-13: 4 pairs cost 6.9 times one pair and 16 pairs
+latency. Known defect of the selectable-count packages (review, 2026-12-13): `convert_lightglue.py` gives every input the
+full list of (B, N0, N1) combinations, so each input carries 49 (or 25) enumerated shapes of which only 7 (or 5) are
+distinct. On the phone these packages took 16 to 35 s to load under the `all` setting and never went to the Neural
+Engine. They are not used by the current design; fix the conversion before relying on them.
+**On the iPhone 16 Pro Max batching did not pay** (2026-12-13: 4 pairs cost 6.9 times one pair and 16 pairs
 23.5 times on the GPU), and only the fixed-size packages went to the Neural Engine; there, use one pair per call in
 a fixed-size package (plan section 7.3). Padding to a larger size was checked in Core ML on one pair
 (`CHECK-RESULTS.md`). Padding tested in PyTorch on CUDA (51 duck pairs): random instead of zero padded rows
