@@ -211,6 +211,15 @@ def print_models(by):
             print(f"    {r['label']} | {num(r.get('wall_seconds'))} | {r.get('frames', 0)} | {num(r.get('fps'), 1)} | "
                   f"{num(r.get('first30_fps'), 1)} | {num(r.get('last30_fps'), 1)} | {num(r.get('min5s_fps'), 1)} | "
                   f"{ms3(r.get('frame_ms'))} | {r.get('worst_thermal', '-')} | {ok}")
+            rejected = r.get("gate_rejects") or 0
+            if rejected:
+                why = ", ".join(f"{k} {v}" for k, v in (r.get("gate_reasons") or {}).items())
+                first = r.get("gate_first")
+                print(f"      MASKS FAILED the acceptance check: {rejected} of {r.get('frames', 0)} frames"
+                      + (f" ({why})" if why else " (reasons not logged by this build)")
+                      + (f"; first rejected values {first}" if first else ""))
+            if r.get("seed_errors"):
+                print("      seed errors: " + "; ".join(r["seed_errors"]))
             parts = r.get("parts_ms") or {}
             if parts:
                 print("      parts, median ms: " + ", ".join(f"{k} {num(v.get('median'), 1)}" for k, v in parts.items()))

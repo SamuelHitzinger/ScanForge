@@ -134,6 +134,11 @@ private final class Bench {
     var failures = 0
     var refused = 0
     var gateRejects = 0
+    var gateReasons: [String: Int] = [:]      // why masks were rejected, since the last reset
+    var gateFirst: [String: Any]?             // the values at the first rejection since the last reset
+    var gateLast: [String: Any] = [:]         // the values of the last mask read
+    var lastSeedErrors: [String] = []
+    var lastSustainedNote = ""
 
     init(_ ctx: StepContext) throws {
         self.ctx = ctx
@@ -194,7 +199,7 @@ private final class Bench {
                                   "sustained_on": sustainedRuns.map { $0.label }])
         var summary: [String] = []
         for u in sustainedRuns where !ctx.stopped {
-            if let fps = sustained(u, seconds: seconds, memenc: memenc) { summary.append("\(u.label) \(fmt(fps, 1)) fps") }
+            if let fps = sustained(u, seconds: seconds, memenc: memenc) { summary.append("\(u.label) \(fmt(fps, 1)) fps\(lastSustainedNote)") }
         }
         record("edgetam_done", ["failures": failures, "refused": refused, "fastest": fastest?.units.label ?? NSNull(),
                                 "note": E.note])
@@ -251,6 +256,7 @@ private final class Bench {
     /// Encoder outputs of the synthetic frame (real if the encoder ran on this setting, zeros
     /// of the contract's shapes otherwise), and the seed memory in `state`.
     func seed(_ set: ModelSet, _ u: Units, _ state: TrackerState) throws -> [String: MLFeatureValue] {
+        gateLast = [:]
         var errors: [String] = []
         var times: [String: Double] = [:]
         var enc: [String: MLFeatureValue] = [:]
@@ -321,8 +327,10 @@ private final class Bench {
         }
         state.anchor = anchor
         state.temporal = temporal
+        lastSeedErrors = errors
+        // mask_values: what the initializer's mask read as (empty if it did not run).
         record("edgetam_seed", ["units": u.label, "times": times, "errors": errors,
-                                "chained": errors.isEmpty])
+                                "chained": errors.isEmpty, "mask_values": gateLast])
         return enc
     }
 
@@ -341,12 +349,30 @@ private final class Bench {
     func gate(_ out: MLFeatureProvider) {
         guard let iouA = out.featureValue(for: "best_iou")?.multiArrayValue,
               let scoreA = out.featureValue(for: "object_score")?.multiArrayValue,
-              let maskA = out.featureValue(for: "low_res_mask")?.multiArrayValue else { gateRejects += 1; return }
+              let maskA = out.featureValue(for: "low_res_mask")?.multiArrayValue else {
+            gateRejects += 1
+            gateReasons["outputs_missing", default: 0] += 1
+            return
+        }
         let mask = Tensor.halves(maskA)
-        var area = 0
-        for v in mask where v > 0 { area += 1 }
+        var area = 0, notFinite = 0
+        for v in mask {
+            if v > 0 { area += 1 }
+            if !v.isFinite { notFinite += 1 }
+        }
         let iou = Tensor.scalar(iouA), score = Tensor.scalar(scoreA)
-        if !(iou.isFinite && score.isFinite && iou >= 0.5 && score > 0 && area >= 64 && area < 58_982) { gateRejects += 1 }
+        // A value that is not finite is written as null (JSON has no NaN); the reasons say which.
+        let safe: (Float) -> Any = { $0.isFinite ? Double($0) : NSNull() }
+        gateLast = ["iou": safe(iou), "object_score": safe(score), "mask_area": area, "mask_not_finite": notFinite]
+        var reasons: [String] = []
+        if !iou.isFinite { reasons.append("iou_not_finite") } else if iou < 0.5 { reasons.append("iou_below_0.5") }
+        if !score.isFinite { reasons.append("score_not_finite") } else if score <= 0 { reasons.append("score_not_positive") }
+        if area < 64 { reasons.append("area_below_64") } else if area >= 58_982 { reasons.append("area_too_large") }
+        if !reasons.isEmpty {
+            gateRejects += 1
+            for r in reasons { gateReasons[r, default: 0] += 1 }
+            if gateFirst == nil { gateFirst = gateLast }
+        }
     }
 
     /// Resize of the 1920 x 1440 source into a new 1024 x 1024 BGRA buffer, as LiveSegmenter.
@@ -484,6 +510,9 @@ private final class Bench {
         }
         for _ in 0..<6 { _ = try? propagate(prop, seedEnc, state) }
         let rejectsBefore = gateRejects
+        let seedErrors = lastSeedErrors
+        gateReasons = [:]
+        gateFirst = nil
 
         var frameEnds: [Double] = []            // seconds since start, per completed frame
         var frameTimes: [Double] = []
@@ -562,8 +591,12 @@ private final class Bench {
                                 "memenc": memenc, "worst_thermal": thermalName(worst),
                                 "min5s_fps": windowFPS.min() ?? Double.nan,
                                 "gate_rejects": gateRejects - rejectsBefore,
+                                "gate_reasons": gateReasons, "gate_first": gateFirst ?? NSNull(),
+                                "gate_last": gateLast, "seed_errors": seedErrors,
                                 "stop_reason": ctx.stop.reason ?? NSNull(),
-                                "valid": ctx.stop.reason == nil && errors == 0 && !frameEnds.isEmpty,
+                                // valid = the timing ran as meant (seeded without errors, no failed
+                                // call, not stopped). Whether the masks passed is gate_rejects.
+                                "valid": ctx.stop.reason == nil && errors == 0 && !frameEnds.isEmpty && seedErrors.isEmpty,
                                 "note": E.note]
         var partMS: [String: Any] = [:]
         for (k, v) in parts where !v.isEmpty { partMS[k] = Stats.ms(v) }
@@ -576,6 +609,8 @@ private final class Bench {
             r["last30_fps"] = NSNull()
         }
         r["memory"] = MemorySampler.shared.end(memWindow)
+        let rejected = gateRejects - rejectsBefore
+        lastSustainedNote = rejected > 0 ? " (\(rejected) of \(frameEnds.count) masks failed the acceptance check)" : ""
         record("edgetam_sustained", r)
         log.save()
         return frameEnds.isEmpty ? nil : Double(frameEnds.count) / max(end, 1e-6)
