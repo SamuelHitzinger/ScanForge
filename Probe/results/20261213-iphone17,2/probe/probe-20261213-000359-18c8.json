@@ -1,0 +1,89 @@
+{
+  "bundle_id" : "com.scanforge.probe",
+  "events" : [
+    {
+      "autorun" : "idle",
+      "available_mb" : 3369.8734283447266,
+      "bundle_id" : "com.scanforge.probe",
+      "event" : "launch",
+      "footprint_mb" : 6.1265716552734375,
+      "ios" : "27.2.1",
+      "limit_estimate_mb" : 3376,
+      "low_power_mode" : false,
+      "model" : "iPhone17,2",
+      "physical_mb" : 7622.015625,
+      "run_id" : "20261213-000359-18c8",
+      "t_s" : 0.0019459166651358828,
+      "thermal" : "serious",
+      "time" : "2026-12-12T23:04:02Z"
+    },
+    {
+      "event" : "app_active",
+      "run_id" : "20261213-000359-18c8",
+      "t_s" : 0.41908237499956158,
+      "time" : "2026-12-12T23:04:02Z"
+    },
+    {
+      "args" : {
+
+      },
+      "count" : 1,
+      "event" : "autorun_step",
+      "index" : 0,
+      "limit_s" : 10,
+      "name" : "idle",
+      "run_id" : "20261213-000359-18c8",
+      "step" : "idle",
+      "step_index" : 0,
+      "step_name" : "idle",
+      "t_s" : 3.4622631249985716,
+      "time" : "2026-12-12T23:04:05Z"
+    },
+    {
+      "event" : "autorun_step_end",
+      "failures" : 0,
+      "index" : 0,
+      "invalid_reasons" : [
+
+      ],
+      "limit_s" : 10,
+      "memory" : {
+        "end_mb" : 12.751686096191406,
+        "lifetime_peak_mb" : 12.751686096191406,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3363.2483139038086,
+        "peak_at_s" : 0,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 12.751686096191406,
+        "samples" : 0,
+        "seconds" : 0.00024974999905680306,
+        "start_mb" : 12.751686096191406,
+        "warnings" : 0
+      },
+      "name" : "idle",
+      "outcome" : "idle",
+      "run_id" : "20261213-000359-18c8",
+      "seconds" : 0.0001473339980293531,
+      "status" : "ok",
+      "step" : "idle",
+      "step_index" : 0,
+      "step_name" : "idle",
+      "stop_reason" : null,
+      "t_s" : 3.4674089583313616,
+      "time" : "2026-12-12T23:04:05Z",
+      "valid" : true
+    },
+    {
+      "event" : "autorun_done",
+      "run_id" : "20261213-000359-18c8",
+      "statuses" : [
+        "idle: ok"
+      ],
+      "steps" : 1,
+      "t_s" : 3.470413874998485,
+      "time" : "2026-12-12T23:04:05Z",
+      "valid_steps" : 1
+    }
+  ],
+  "run_id" : "20261213-000359-18c8"
+}
