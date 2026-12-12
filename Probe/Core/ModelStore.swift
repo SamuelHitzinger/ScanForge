@@ -86,7 +86,7 @@ final class ModelStore {
     /// Candidate sources in order, with their kind.
     func candidates(_ name: String) -> [(kind: String, url: URL)] {
         let m = Documents.models
-        var c: [(String, URL)] = [
+        var c: [(kind: String, url: URL)] = [
             ("documents_mlmodelc", m.appendingPathComponent(name + ".mlmodelc")),
             ("documents_mlpackage", m.appendingPathComponent(name + ".mlpackage")),
             ("documents_zip", m.appendingPathComponent(name + ".mlpackage.zip")),
@@ -142,6 +142,7 @@ final class ModelStore {
         var modelURL = src
         var unpackS = 0.0
         var staging: URL?
+        defer { if let s = staging { try? fm.removeItem(at: s) } }
         if kind.hasSuffix("zip") {
             let t0 = clockNow()
             let folder = unpackRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -164,9 +165,9 @@ final class ModelStore {
                 throw ProbeError("archive \(src.lastPathComponent) holds no .mlpackage (top level: \(tops.sorted().joined(separator: ", ")))")
             }
         }
-        defer { if let s = staging { try? fm.removeItem(at: s) } }
         let t1 = clockNow()
-        let tmp = try blocking { try await MLModel.compileModel(at: modelURL) }
+        let packageURL = modelURL
+        let tmp = try blocking { try await MLModel.compileModel(at: packageURL) }
         let compileS = clockNow() - t1
         if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
         do { try fm.moveItem(at: tmp, to: dest) } catch { try fm.copyItem(at: tmp, to: dest); try? fm.removeItem(at: tmp) }
@@ -373,7 +374,11 @@ enum ZipReader {
             guard i >= 0, i + 2 <= n else { throw ProbeError("ZIP truncated at \(i)") }
             return Int(data[data.startIndex + i]) | Int(data[data.startIndex + i + 1]) << 8
         }
-        func u32(_ i: Int) throws -> UInt32 { UInt32(try u16(i)) | UInt32(try u16(i + 2)) << 16 }
+        func u32(_ i: Int) throws -> UInt32 {
+            let lo = try u16(i)
+            let hi = try u16(i + 2)
+            return UInt32(lo) | UInt32(hi) << 16
+        }
         // End of central directory: the last 22..65557 bytes.
         var eocd = -1
         var i = n - 22
@@ -414,7 +419,9 @@ enum ZipReader {
             guard flags & 1 == 0 else { throw ProbeError("encrypted ZIP entry: \(name)") }
             guard csize != 0xffffffff, usize != 0xffffffff else { throw ProbeError("Zip64 entry: \(name)") }
             guard try u32(local) == 0x04034b50 else { throw ProbeError("bad ZIP local header for \(name)") }
-            let start = local + 30 + (try u16(local + 26)) + (try u16(local + 28))
+            let localNameLen = try u16(local + 26)
+            let localExtraLen = try u16(local + 28)
+            let start = local + 30 + localNameLen + localExtraLen
             guard start >= 0, start + csize <= n else { throw ProbeError("ZIP entry out of range: \(name)") }
             let raw = data.subdata(in: (data.startIndex + start)..<(data.startIndex + start + csize))
             let out: Data
