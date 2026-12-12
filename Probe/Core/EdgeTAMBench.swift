@@ -132,6 +132,7 @@ private final class Bench {
     let log = ProbeLog.shared
     var records: [[String: Any]] = []
     var failures = 0
+    var refused = 0
     var gateRejects = 0
 
     init(_ ctx: StepContext) throws {
@@ -174,7 +175,7 @@ private final class Bench {
             let (m, _) = ModelStore.shared.loadReport(E.encoder, units: .cpu, label: "edgetam floor") { m in
                 try MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: try self.resized())])
             }
-            if let m { _ = timeEncoder(m, .cpu, iters: iters, warmup: warmup) } else { failures += 1 }
+            if let m { _ = timeEncoder(m, .cpu, iters: iters, warmup: warmup) } else { refused += 1 }
         }
 
         let estimates = results.map { r -> [String: Any] in
@@ -183,6 +184,7 @@ private final class Bench {
         }
         let working = results.filter { $0.perFrame != nil }
         let fastest = working.min { $0.perFrame! < $1.perFrame! }
+        if fastest == nil { failures += 1 }   // no setting ran both encoder and propagator
         var sustainedRuns: [Units] = []
         if spec.flag("sustained", true), let f = fastest {
             sustainedRuns.append(f.units)
@@ -194,13 +196,14 @@ private final class Bench {
         for u in sustainedRuns where !ctx.stopped {
             if let fps = sustained(u, seconds: seconds, memenc: memenc) { summary.append("\(u.label) \(fmt(fps, 1)) fps") }
         }
-        record("edgetam_done", ["failures": failures, "fastest": fastest?.units.label ?? NSNull(),
+        record("edgetam_done", ["failures": failures, "refused": refused, "fastest": fastest?.units.label ?? NSNull(),
                                 "note": E.note])
         ctx.writeJSON(["step": spec.raw, "contract_revision": "6bfdd4765e42508c7707566fff52e65add8b8e3a",
                        "note": E.note, "records": records], to: "edgetam-\(ctx.index).json")
         let best = fastest.map { "fastest \($0.units.label) \(fmt(($0.perFrame ?? .nan) * 1000, 1)) ms/frame (enc+prop, caller)" } ?? "no setting ran encoder and propagator"
-        return StepResult(message: "EdgeTAM: \(best); sustained: \(summary.isEmpty ? "none" : summary.joined(separator: ", "))",
-                          failures: failures)
+        return StepResult(message: "EdgeTAM: \(best); sustained: \(summary.isEmpty ? "none" : summary.joined(separator: ", "))"
+                          + (refused > 0 ? "; \(refused) model/setting pairs refused (see model_load_failed)" : ""),
+                          failures: failures, fields: ["refused": refused])
     }
 
     // MARK: One setting
@@ -211,7 +214,9 @@ private final class Bench {
         s.ini = ModelStore.shared.loadReport(E.initializer, units: u, label: label, plan: plan).model
         s.mem = ModelStore.shared.loadReport(E.memoryEncoder, units: u, label: label, plan: plan).model
         s.prop = ModelStore.shared.loadReport(E.propagator, units: u, label: label, plan: plan).model
-        failures += [s.enc, s.ini, s.mem, s.prop].filter { $0 == nil }.count
+        // A model that does not load on a setting is a logged result (model_load_failed), not
+        // a failure of the step: the Neural Engine may refuse parts of these graphs.
+        refused += [s.enc, s.ini, s.mem, s.prop].filter { $0 == nil }.count
         return s
     }
 
@@ -363,7 +368,7 @@ private final class Bench {
         r["model"] = model
         r["units"] = u.label
         r["note"] = E.note
-        if loop.error != nil { failures += 1 }
+        if loop.error != nil { refused += 1 }
         record("edgetam_model_timing", r)
     }
 

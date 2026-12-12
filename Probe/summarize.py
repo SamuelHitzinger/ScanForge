@@ -179,11 +179,12 @@ def print_models(by):
             print(f"    {e['model']} | {e['units']} | {num(e.get('first_load_s'), 2)} | {num(e.get('second_load_s'), 2)} | "
                   f"{num(fp * 1000 if isinstance(fp, (int, float)) else None, 0)} | {plan_text(e.get('compute_plan'))}")
     for e in by["model_load_failed"]:
-        print(f"  Model {e['model']} on {e['units']} FAILED at {e.get('stage')}: {e.get('error')}")
+        print(f"  Model {e['model']} on {e['units']} refused at {e.get('stage')}: {e.get('error')}")
     if by["model_timing"]:
         print("  Model timing, synthetic inputs (ms: median / p90 / max):")
         for e in by["model_timing"]:
             print(f"    {e['model']} | {e['units']} | {e.get('iters')} calls | {ms3(e.get('predict_ms'))}"
+                  + (f" | {e['result']}" if e.get("result") and e.get("result") != "timed" else "")
                   + (f" | ERROR {e['error']}" if e.get("error") else ""))
     timings = by["edgetam_model_timing"]
     if timings:

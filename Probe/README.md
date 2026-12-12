@@ -126,3 +126,34 @@ pixels x 5 sources x 36 taps per dispatch, no weights, no correlation).
   the reference window and weights are recomputed per source instead of being cached in
   threadgroup memory as COLMAP does, so the kernel may be slower than a tuned one; the GPU rate
   excludes gaps between command buffers, the wall rate includes them.
+
+## Core ML models and EdgeTAM (added 2026-12-12; not yet run on a device)
+
+Steps take arguments: `name:key=value:key=value`, lists joined with `+`, `limit=<s>` on any step.
+Models are found by name in `Documents/models/` as `<name>.mlmodelc`, `<name>.mlpackage`, or
+`<name>.mlpackage.zip` (stored or deflated ZIP; compiled on the phone once, kept in Application
+Support), else in the app bundle. On the Mac (phone plugged in, unlocked, left alone):
+
+```
+scripts/fetch-edgetam.sh                     # pinned EdgeTAM packages, SHA-256 checked -> probe-models/
+scripts/run-probe.sh --models probe-models/EdgeTAMVideoImageEncoder.mlpackage.zip \
+  --models probe-models/EdgeTAMVideoInitializer.mlpackage.zip --models probe-models/EdgeTAMVideoMemoryEncoder.mlpackage.zip \
+  --models probe-models/EdgeTAMVideoPropagator.mlpackage.zip "edgetam"          # ~15 min
+scripts/run-probe.sh --models LightGlueN512FP16.mlpackage.zip "models:names=LightGlueN512FP16:units=gpu+all+ane:iters=30"
+```
+
+`edgetam` (defaults `units=gpu+all+ane:floor=1:iters=50:warmup=3:seconds=60:memenc=0`) times each
+of the four models per setting (prediction, and caller = input packing + prediction + reading
+outputs), then 60 s of tracked frames on the fastest setting and on cpuAndGPU. It times the models
+on a synthetic image, not mask quality. `models:names=A+B` loads any model, logs compile, loads,
+compute plan (operations and cost share per CPU/GPU/Neural Engine) and times it on zero inputs of
+its declared shapes. A setting that refuses a model is logged as `refused`, not a failed step.
+Every step's end has a memory window (sampled peak = lower bound; `peak_exact_mb` when the
+process's lifetime peak rose in it). Results: the log `Documents/probe-<run id>.json` and
+`Documents/out/<run id>/`, both copied to `Probe/results/` by the script.
+
+Untested on a device: `devicectl device copy to` into the container (and `--user mobile`),
+`device info files` listing, single-file `copy from` while polling, compiling .mlpackage on the
+phone, MLComputePlan on iOS, the Neural Engine settings, the 20 Hz sampler's cost, and the
+time-limit/abandon path with a hung Core ML call. CI (`probe-build.yml`, job dryrun) runs the
+shared code on a Mac's CPU with the real EdgeTAM packages; its timings mean nothing.
