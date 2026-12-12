@@ -1,0 +1,795 @@
+{
+  "contract_revision" : "6bfdd4765e42508c7707566fff52e65add8b8e3a",
+  "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+  "records" : [
+    {
+      "event" : "edgetam_start",
+      "floor_cpu_encoder" : true,
+      "iters" : 50,
+      "memenc" : false,
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "seconds" : 60,
+      "thermal" : "serious",
+      "units" : [
+        "cpuAndGPU",
+        "all",
+        "cpuAndNeuralEngine"
+      ],
+      "warmup" : 3
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "times" : {
+        "encoder_ms" : 118.83091700292425,
+        "initializer_ms" : 87.755582997488091,
+        "memory_encoder_ms" : 69.4720409992442
+      },
+      "units" : "cpuAndGPU"
+    },
+    {
+      "caller_ms" : {
+        "max" : 50.362499998300336,
+        "mean" : 48.284466680124751,
+        "median" : 48.281083500114619,
+        "min" : 45.461165998858633,
+        "n" : 50,
+        "p90" : 49.007854199953726
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoImageEncoder",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 3.9303330013353843,
+        "mean" : 3.3080275199608877,
+        "median" : 3.3424169996578712,
+        "min" : 2.4997500004246831,
+        "n" : 50,
+        "p90" : 3.6543839993100846
+      },
+      "predict_ms" : {
+        "max" : 47.01487499914947,
+        "mean" : 44.966965860148775,
+        "median" : 44.931604499652167,
+        "min" : 42.951332998200087,
+        "n" : 50,
+        "p90" : 45.546083400768111
+      },
+      "read_ms" : {
+        "max" : 0.010832998668774962,
+        "mean" : 0.0094733000150881708,
+        "median" : 0.0097710017143981531,
+        "min" : 0.0066249995143152773,
+        "n" : 50,
+        "p90" : 0.010416099030408077
+      },
+      "units" : "cpuAndGPU"
+    },
+    {
+      "caller_ms" : {
+        "max" : 48.6723330031964,
+        "mean" : 36.531326659969636,
+        "median" : 37.175416999161826,
+        "min" : 28.498416002548765,
+        "n" : 50,
+        "p90" : 41.950941599134239
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoInitializer",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 0.02258300082758069,
+        "mean" : 0.016714220255380496,
+        "median" : 0.016250000044237822,
+        "min" : 0.012959000741830096,
+        "n" : 50,
+        "p90" : 0.019974699171143584
+      },
+      "predict_ms" : {
+        "max" : 48.596125001495238,
+        "mean" : 36.452138279928477,
+        "median" : 37.090666501171654,
+        "min" : 28.397458001563791,
+        "n" : 50,
+        "p90" : 41.86976219934877
+      },
+      "read_ms" : {
+        "max" : 0.085208001110004261,
+        "mean" : 0.062474159785779193,
+        "median" : 0.061374499637167901,
+        "min" : 0.055042000894900411,
+        "n" : 50,
+        "p90" : 0.072920798629638739
+      },
+      "units" : "cpuAndGPU"
+    },
+    {
+      "caller_ms" : {
+        "max" : 14.783874998101965,
+        "mean" : 13.048579940004856,
+        "median" : 13.144104001185042,
+        "min" : 11.360708002030151,
+        "n" : 50,
+        "p90" : 13.489462502184324
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 0.029167000320740044,
+        "mean" : 0.020213359966874123,
+        "median" : 0.021542000467889011,
+        "min" : 0.0051249990065116435,
+        "n" : 50,
+        "p90" : 0.024208598915720358
+      },
+      "predict_ms" : {
+        "max" : 14.738791000127094,
+        "mean" : 12.987669060094049,
+        "median" : 13.079833001029328,
+        "min" : 11.338167001667898,
+        "n" : 50,
+        "p90" : 13.425103801273508
+      },
+      "read_ms" : {
+        "max" : 0.070832997153047472,
+        "mean" : 0.040697519943933003,
+        "median" : 0.04072900082974229,
+        "min" : 0.01633300053072162,
+        "n" : 50,
+        "p90" : 0.04647559981094674
+      },
+      "units" : "cpuAndGPU"
+    },
+    {
+      "caller_ms" : {
+        "max" : 108.75341700011631,
+        "mean" : 104.27011753999977,
+        "median" : 103.96487549951416,
+        "min" : 100.00466700148536,
+        "n" : 50,
+        "p90" : 105.9667914018064
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoPropagator",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 0.59466700258781202,
+        "mean" : 0.43442832014989108,
+        "median" : 0.42500050039961934,
+        "min" : 0.37354099913500249,
+        "n" : 50,
+        "p90" : 0.45218300037959125
+      },
+      "predict_ms" : {
+        "max" : 108.16212499776157,
+        "mean" : 103.69802079985675,
+        "median" : 103.30724949926662,
+        "min" : 99.461957997846184,
+        "n" : 50,
+        "p90" : 105.40828749944922
+      },
+      "read_ms" : {
+        "max" : 0.18429199917591177,
+        "mean" : 0.13766841999313328,
+        "median" : 0.13212550038588233,
+        "min" : 0.11150000136694871,
+        "n" : 50,
+        "p90" : 0.15799140091985464
+      },
+      "units" : "cpuAndGPU"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "times" : {
+        "encoder_ms" : 30.620500001532491,
+        "initializer_ms" : 35.905875000025844,
+        "memory_encoder_ms" : 13.607834000140429
+      },
+      "units" : "all"
+    },
+    {
+      "caller_ms" : {
+        "max" : 37.492584000574425,
+        "mean" : 29.185130019977805,
+        "median" : 29.694332999497419,
+        "min" : 21.18483300000662,
+        "n" : 50,
+        "p90" : 33.175120801388402
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoImageEncoder",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 8.5747080011060461,
+        "mean" : 4.3820350399619201,
+        "median" : 4.8167289987759432,
+        "min" : 1.3539169995056,
+        "n" : 50,
+        "p90" : 5.4531458023120649
+      },
+      "predict_ms" : {
+        "max" : 32.050791996880434,
+        "mean" : 24.7948866400111,
+        "median" : 24.401770500844577,
+        "min" : 19.821542002318893,
+        "n" : 50,
+        "p90" : 28.098241400221013
+      },
+      "read_ms" : {
+        "max" : 0.04324999827076681,
+        "mean" : 0.0082083400047849864,
+        "median" : 0.0081460002547828481,
+        "min" : 0.0013329990906640887,
+        "n" : 50,
+        "p90" : 0.010087199916597456
+      },
+      "units" : "all"
+    },
+    {
+      "caller_ms" : {
+        "max" : 25.706124997668667,
+        "mean" : 23.500372479611542,
+        "median" : 23.291354000321007,
+        "min" : 22.414541999751236,
+        "n" : 50,
+        "p90" : 24.554237800839473
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoInitializer",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 0.027165999199496582,
+        "mean" : 0.01211665992741473,
+        "median" : 0.011041500329156406,
+        "min" : 0.0089579989435151219,
+        "n" : 50,
+        "p90" : 0.014995797391748058
+      },
+      "predict_ms" : {
+        "max" : 25.249165999412071,
+        "mean" : 23.420527480266173,
+        "median" : 23.230063001392409,
+        "min" : 22.356333000061568,
+        "n" : 50,
+        "p90" : 24.499396397732198
+      },
+      "read_ms" : {
+        "max" : 0.98837499899673276,
+        "mean" : 0.067728339417953975,
+        "median" : 0.047500499931629747,
+        "min" : 0.042874999053310603,
+        "n" : 50,
+        "p90" : 0.053350000598584302
+      },
+      "units" : "all"
+    },
+    {
+      "caller_ms" : {
+        "max" : 6.3389589995495044,
+        "mean" : 5.9992899798089638,
+        "median" : 5.9929164999630302,
+        "min" : 5.8412090002093464,
+        "n" : 50,
+        "p90" : 6.1231664010847453
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 0.0030409973987843841,
+        "mean" : 0.0022165796690387651,
+        "median" : 0.0022079984773881733,
+        "min" : 0.0020410006982274354,
+        "n" : 50,
+        "p90" : 0.0023002994566923007
+      },
+      "predict_ms" : {
+        "max" : 6.3279579990194179,
+        "mean" : 5.9892575800040504,
+        "median" : 5.9829165002156515,
+        "min" : 5.8312910005042795,
+        "n" : 50,
+        "p90" : 6.1127420023694867
+      },
+      "read_ms" : {
+        "max" : 0.0083749982877634466,
+        "mean" : 0.0078158201358746737,
+        "median" : 0.0078124994615791366,
+        "min" : 0.0073749979492276907,
+        "n" : 50,
+        "p90" : 0.0081333000707672909
+      },
+      "units" : "all"
+    },
+    {
+      "caller_ms" : {
+        "max" : 45.149333000154002,
+        "mean" : 43.398743300276692,
+        "median" : 43.384479500673478,
+        "min" : 42.703292001533555,
+        "n" : 50,
+        "p90" : 43.716266300543793
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoPropagator",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 0.11016700227628462,
+        "mean" : 0.099530760198831558,
+        "median" : 0.099104001492378302,
+        "min" : 0.096542000392219052,
+        "n" : 50,
+        "p90" : 0.10197500087087974
+      },
+      "predict_ms" : {
+        "max" : 45.017583001026651,
+        "mean" : 43.258299179797177,
+        "median" : 43.226916499406798,
+        "min" : 42.575875002512475,
+        "n" : 50,
+        "p90" : 43.578337500366615
+      },
+      "read_ms" : {
+        "max" : 0.54616600027657114,
+        "mean" : 0.040913360280683264,
+        "median" : 0.030499999411404133,
+        "min" : 0.02945800224551931,
+        "n" : 50,
+        "p90" : 0.031683600900578313
+      },
+      "units" : "all"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "times" : {
+        "encoder_ms" : 22.623125001700828,
+        "initializer_ms" : 29.399375001958106,
+        "memory_encoder_ms" : 7.9424169998674188
+      },
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "caller_ms" : {
+        "max" : 20.423374997335486,
+        "mean" : 18.622687440292793,
+        "median" : 18.536729001425556,
+        "min" : 17.979374999413267,
+        "n" : 50,
+        "p90" : 19.074587501745555
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoImageEncoder",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 2.4152499972842634,
+        "mean" : 1.4625624798645731,
+        "median" : 1.4442084975598846,
+        "min" : 1.3481660025718156,
+        "n" : 50,
+        "p90" : 1.5094045007572277
+      },
+      "predict_ms" : {
+        "max" : 18.031583000265528,
+        "mean" : 17.157565840243478,
+        "median" : 17.126353999628918,
+        "min" : 16.568709001148818,
+        "n" : 50,
+        "p90" : 17.559708002227126
+      },
+      "read_ms" : {
+        "max" : 0.0075419993663672358,
+        "mean" : 0.0025591201847419143,
+        "median" : 0.0022710009943693876,
+        "min" : 0.0014160032151266932,
+        "n" : 50,
+        "p90" : 0.0031752992072142661
+      },
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "caller_ms" : {
+        "max" : 26.54320800138521,
+        "mean" : 24.789195740231662,
+        "median" : 24.563645500165876,
+        "min" : 23.665125001571141,
+        "n" : 50,
+        "p90" : 25.980458600679412
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoInitializer",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 0.037750000046798959,
+        "mean" : 0.013684179793926887,
+        "median" : 0.011770498531404883,
+        "min" : 0.0094579991127829999,
+        "n" : 50,
+        "p90" : 0.016853598935995261
+      },
+      "predict_ms" : {
+        "max" : 26.418958001158899,
+        "mean" : 24.70644084016385,
+        "median" : 24.50387499993667,
+        "min" : 23.606916998687666,
+        "n" : 50,
+        "p90" : 25.914220800405019
+      },
+      "read_ms" : {
+        "max" : 0.83970799823873676,
+        "mean" : 0.069070720273884945,
+        "median" : 0.050416501835570671,
+        "min" : 0.046332999772857875,
+        "n" : 50,
+        "p90" : 0.065412799813202596
+      },
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "caller_ms" : {
+        "max" : 6.948250000277767,
+        "mean" : 6.454793319790042,
+        "median" : 6.3365624992002267,
+        "min" : 6.0547920002136379,
+        "n" : 50,
+        "p90" : 6.8716494010004681
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 0.0029580005502793938,
+        "mean" : 0.002402520040050149,
+        "median" : 0.0023749998945277184,
+        "min" : 0.0021669984562322497,
+        "n" : 50,
+        "p90" : 0.0026249985239701346
+      },
+      "predict_ms" : {
+        "max" : 6.9354589977592696,
+        "mean" : 6.4356950599176344,
+        "median" : 6.3046454997675028,
+        "min" : 6.0447500000009313,
+        "n" : 50,
+        "p90" : 6.8561169999156846
+      },
+      "read_ms" : {
+        "max" : 0.37254099879646674,
+        "mean" : 0.016695739832357503,
+        "median" : 0.0083330014604143798,
+        "min" : 0.0077080003393348306,
+        "n" : 50,
+        "p90" : 0.013549401046475396
+      },
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "caller_ms" : {
+        "max" : 47.750166002515471,
+        "mean" : 43.768392460187897,
+        "median" : 43.452478999824962,
+        "min" : 43.061375003162539,
+        "n" : 50,
+        "p90" : 44.548728797963122
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoPropagator",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 0.10916699829977006,
+        "mean" : 0.10029996039520483,
+        "median" : 0.099499999123509042,
+        "min" : 0.096916999609675258,
+        "n" : 50,
+        "p90" : 0.10344170113967266
+      },
+      "predict_ms" : {
+        "max" : 47.612750000553206,
+        "mean" : 43.635924219706794,
+        "median" : 43.322958499629749,
+        "min" : 42.930207997414982,
+        "n" : 50,
+        "p90" : 44.402008299221052
+      },
+      "read_ms" : {
+        "max" : 0.039875001675682142,
+        "mean" : 0.032168280085898004,
+        "median" : 0.031020501410239376,
+        "min" : 0.029540999094024301,
+        "n" : 50,
+        "p90" : 0.036303599335951731
+      },
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "caller_ms" : {
+        "max" : 71.373833998222835,
+        "mean" : 60.377955840303912,
+        "median" : 59.963687001072685,
+        "min" : 56.810166999639478,
+        "n" : 50,
+        "p90" : 61.671912502060877
+      },
+      "event" : "edgetam_model_timing",
+      "iters" : 50,
+      "model" : "EdgeTAMVideoImageEncoder",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "pack_ms" : {
+        "max" : 2.6205829999526031,
+        "mean" : 2.3546550002356526,
+        "median" : 2.4354164997930638,
+        "min" : 1.5835000012884848,
+        "n" : 50,
+        "p90" : 2.5215331006620545
+      },
+      "predict_ms" : {
+        "max" : 69.75320900164661,
+        "mean" : 58.020014979992993,
+        "median" : 57.383458000913379,
+        "min" : 54.386208001233172,
+        "n" : 50,
+        "p90" : 59.158641700196313
+      },
+      "read_ms" : {
+        "max" : 0.0050829985411837697,
+        "mean" : 0.0032858600752661005,
+        "median" : 0.0031874988053459674,
+        "min" : 0.0024580003810115159,
+        "n" : 50,
+        "p90" : 0.0040452010580338538
+      },
+      "units" : "cpuOnly"
+    },
+    {
+      "estimates" : [
+        {
+          "encoder_caller_ms" : 48.281083500114619,
+          "per_frame_ms" : 152.24595899962878,
+          "propagator_caller_ms" : 103.96487549951416,
+          "units" : "cpuAndGPU"
+        },
+        {
+          "encoder_caller_ms" : 29.694332999497419,
+          "per_frame_ms" : 73.078812500170898,
+          "propagator_caller_ms" : 43.384479500673478,
+          "units" : "all"
+        },
+        {
+          "encoder_caller_ms" : 18.536729001425556,
+          "per_frame_ms" : 61.989208001250518,
+          "propagator_caller_ms" : 43.452478999824962,
+          "units" : "cpuAndNeuralEngine"
+        }
+      ],
+      "event" : "edgetam_choice",
+      "fastest" : "cpuAndNeuralEngine",
+      "sustained_on" : [
+        "cpuAndNeuralEngine",
+        "cpuAndGPU"
+      ]
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "times" : {
+        "encoder_ms" : 22.699124998325715,
+        "initializer_ms" : 29.315084000700153,
+        "memory_encoder_ms" : 8.6349170014727861
+      },
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "first_error" : null,
+      "first30_fps" : 13.933333333333334,
+      "fps" : 13.806417357687831,
+      "frame_ms" : {
+        "max" : 92.327541002305225,
+        "mean" : 72.28372153922497,
+        "median" : 72.530958001152612,
+        "min" : 61.428124998201383,
+        "n" : 829,
+        "p90" : 74.923474998649908
+      },
+      "frames" : 829,
+      "gate_rejects" : 829,
+      "label" : "EdgeTAM tracked frames cpuAndNeuralEngine",
+      "last30_fps" : 13.666666666666666,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 414.86154174804688,
+        "lifetime_peak_mb" : 626.62721252441406,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 2903.8728332519531,
+        "peak_at_s" : 6.5626934159990924,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 472.12716674804688,
+        "samples" : 1223,
+        "seconds" : 61.146924165997916,
+        "start_mb" : 165.56455230712891,
+        "warnings" : 0
+      },
+      "min5s_fps" : 13.457074707754911,
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.39533399831270799,
+          "mean" : 0.16069728470981359,
+          "median" : 0.16074999803095125,
+          "min" : 0.11179200009792112,
+          "n" : 829,
+          "p90" : 0.1746753987390548
+        },
+        "encoder" : {
+          "max" : 21.562874997471226,
+          "mean" : 17.97581782875184,
+          "median" : 17.978957999730483,
+          "min" : 16.130542000610149,
+          "n" : 829,
+          "p90" : 18.518824798957212
+        },
+        "propagator" : {
+          "max" : 68.187958000635263,
+          "mean" : 51.187622374006445,
+          "median" : 51.315207998413825,
+          "min" : 42.815749999135733,
+          "n" : 829,
+          "p90" : 53.401208198920358
+        },
+        "read" : {
+          "max" : 0.1161660002253484,
+          "mean" : 0.06159183107365223,
+          "median" : 0.059666999732144177,
+          "min" : 0.034000000596279278,
+          "n" : 829,
+          "p90" : 0.076816801447421326
+        },
+        "resize" : {
+          "max" : 3.8758330010750797,
+          "mean" : 2.8917849215685401,
+          "median" : 2.9247079983178992,
+          "min" : 1.6807089996291324,
+          "n" : 829,
+          "p90" : 3.3343832015816588
+        }
+      },
+      "seconds" : 60,
+      "stop_reason" : null,
+      "units" : "cpuAndNeuralEngine",
+      "valid" : true,
+      "wall_seconds" : 60.044541499999468,
+      "worst_thermal" : "serious"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "times" : {
+        "encoder_ms" : 106.46391599948402,
+        "initializer_ms" : 72.783291001542239,
+        "memory_encoder_ms" : 62.513166998542147
+      },
+      "units" : "cpuAndGPU"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "first_error" : null,
+      "first30_fps" : 4.166666666666667,
+      "fps" : 4.353124766624572,
+      "frame_ms" : {
+        "max" : 506.19366700266255,
+        "mean" : 228.97484333962609,
+        "median" : 222.11650000099326,
+        "min" : 206.59599999999045,
+        "n" : 262,
+        "p90" : 235.01465389854275
+      },
+      "frames" : 262,
+      "gate_rejects" : 0,
+      "label" : "EdgeTAM tracked frames cpuAndGPU",
+      "last30_fps" : 4.5333333333333332,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 603.43973541259766,
+        "lifetime_peak_mb" : 626.62721252441406,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 2757.3415145874023,
+        "peak_at_s" : 61.50759979200302,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 618.65848541259766,
+        "samples" : 1236,
+        "seconds" : 61.777946707999945,
+        "start_mb" : 277.3927001953125,
+        "warnings" : 0
+      },
+      "min5s_fps" : 3.2244330881991266,
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 1.3860830003977753,
+          "mean" : 0.87299775963443427,
+          "median" : 0.91554149912553839,
+          "min" : 0.34349999987171032,
+          "n" : 262,
+          "p90" : 0.99649550138565246
+        },
+        "encoder" : {
+          "max" : 165.28391700194334,
+          "mean" : 67.300301851172179,
+          "median" : 64.947917000608868,
+          "min" : 60.359874998539453,
+          "n" : 262,
+          "p90" : 70.03782499996305
+        },
+        "propagator" : {
+          "max" : 351.90241599775618,
+          "mean" : 156.98942035855526,
+          "median" : 152.45991650044743,
+          "min" : 141.34787500006496,
+          "n" : 262,
+          "p90" : 161.19570000191743
+        },
+        "read" : {
+          "max" : 0.84920800145482644,
+          "mean" : 0.2150608779351984,
+          "median" : 0.21070850016258191,
+          "min" : 0.12149999747634865,
+          "n" : 262,
+          "p90" : 0.2560499979153974
+        },
+        "resize" : {
+          "max" : 5.5501249989902135,
+          "mean" : 3.5732685915884947,
+          "median" : 3.5589375002018642,
+          "min" : 2.2354159991664346,
+          "n" : 262,
+          "p90" : 3.9387208005791763
+        }
+      },
+      "seconds" : 60,
+      "stop_reason" : null,
+      "units" : "cpuAndGPU",
+      "valid" : true,
+      "wall_seconds" : 60.18665074999808,
+      "worst_thermal" : "serious"
+    },
+    {
+      "event" : "edgetam_done",
+      "failures" : 0,
+      "fastest" : "cpuAndNeuralEngine",
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "refused" : 0
+    }
+  ],
+  "step" : "edgetam"
+}
