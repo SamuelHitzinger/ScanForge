@@ -4,7 +4,8 @@ Status: **plan, 2026-12-10, revised after a challenge round by two planning part
 2026-12-11, with the user's answers (section 13). Nothing of the pipeline has been built. The first
 two checks on saved PC data ran on 2026-12-11 (section 7.1), and a test app measured the memory limit
 and the stereo rate on the user's iPhone 16 Pro Max on 2026-12-12 (section 7.2); a second partner
-round the same day corrected budgets (section 12).** It answers
+round the same day corrected budgets (section 12); on 2026-12-13 the same app timed the matcher and
+the mask tracker on the phone (section 7.3).** It answers
 one request: turn the whole repo and process into a pipeline that runs on the iPhone and is as good as
 or better than today's PC pipeline for small detailed objects, stationary scans, in-hand scans and
 scene scans. The request named an iPhone 17 Pro Max and 7 minutes from start to finish. The user has
@@ -19,9 +20,10 @@ How to read the numbers:
 - **Allocation**: a time, memory or rate this plan sets as a target. It is a decision, not evidence.
 
 No ScanForge v2 stage has been timed on the target phone. Every phone figure below is Reported,
-Estimated or an Allocation until the device probes of section 7 replace it. The first two have been
+Estimated or an Allocation until the device probes of section 7 replace it. Four have been
 replaced: the per-app memory limit without the entitlement and the rate of the stereo inner loop
-(7.2).
+(7.2), and the time of one matcher call and of one tracked mask frame (7.3; times only, the
+networks' results on the phone are unchecked).
 
 Inputs, all in `%USERPROFILE%/ScanForgeServer/data/experiments/iphone-plan-20261210/`:
 `research/C1` (PC pipeline inventory), `C2` (iOS app inventory), `R1` (iPhone platform), `R2` (on-device
@@ -94,7 +96,7 @@ the 16 Pro Max figures are scaled from it and are the first thing probe X replac
 | Resource | Figure | Consequence |
 |---|---|---|
 | GPU, sustained general compute | 17 Pro Max: 1/15 to 1/35 of the RTX 5080 (estimate from benchmarks; stress tests hold 65 to 72 % of peak after 20 min). 16 Pro Max: about two thirds of that (memory bandwidth 60 against 76 GB/s; 55 to 65 % of peak under stress, no vapour chamber) | Allocation: GPU stages are budgeted at 1/40 of the 5080 |
-| Neural networks | Estimates for the 17 Pro Max: EdgeTAM 35 to 60 ms per frame, ALIKED 25 to 50 ms per frame, LightGlue 30 to 80 ms per pair (no published iPhone figure; needs single precision). EdgeTAM's one measurement, 16 fps, is from an iPhone 15 Pro Max, so it holds for the 16 | These three latencies decide the in-hand budget (5.10); today's SAM2.1-L does not fit (the smallest SAM 2 runs video at about 1 fps on an iPhone 15 Pro Max) |
+| Neural networks | Estimates for the 17 Pro Max: EdgeTAM 35 to 60 ms per frame, ALIKED 25 to 50 ms per frame, LightGlue 30 to 80 ms per pair (no published iPhone figure; needs single precision). EdgeTAM's one measurement, 16 fps, is from an iPhone 15 Pro Max, so it holds for the 16. Measured on the 16 Pro Max (7.3): EdgeTAM 62 to 73 ms per frame on the Neural Engine (152 ms on the GPU setting); LightGlue in half precision on the Neural Engine 4.5 / 15.9 / 58.6 ms per pair at 256 / 512 / 1,024 keypoints a side, in single precision on the GPU 37 and 105 ms at 512 and 1,024. ALIKED is not measured | These three latencies decide the in-hand budget (5.10); today's SAM2.1-L does not fit (the smallest SAM 2 runs video at about 1 fps on an iPhone 15 Pro Max) |
 | CPU | single thread about equal to the PC in benchmarks; multi-thread about 1/2 (17 Pro Max; the 16 is a little slower) | Bundle adjustment and geometry on the CPU look affordable; no iOS timing exists |
 | Memory | 17 Pro Max: about 6 GB per app with the increased-memory-limit entitlement (one developer's report; 12 GB physical). 16 Pro Max: 8 GB physical, per-app limit not researched. GPU memory counts inside it | Allocation: 2.35 GB peak on the 16 Pro Max without the entitlement, from X's first measurement (5.10, 7.2) |
 | Background | no GPU in the background on any iPhone | The 6 minutes hold only in the foreground: auto-lock off during a scan, every stage checkpointed |
@@ -500,7 +502,7 @@ Notes:
 | Layer | Choice |
 |---|---|
 | App, capture, UI, results | Swift; AVFoundation as today; ARKit only for Scene unless N says otherwise |
-| Networks | Core ML: EdgeTAM, ALIKED, LightGlue in single precision on the GPU with fixed keypoint counts (half precision gave 91 % match agreement here; experiment H decides whether that matters). Core AI on iOS 27 only if it measures faster |
+| Networks | Core ML with fixed keypoint counts. Until 7.3 the design was single precision on the GPU (half precision gave 91 % match agreement here). Measured, that does not fit: LightGlue fits its budget only in half precision on the Neural Engine, one pair per call, one package per keypoint size, and EdgeTAM is 2.5 to 3 times faster there than on the GPU (7.3). Experiment H therefore decides the design: with the final assignment kept in single precision, half precision reproduced 99.2 to 99.4 % of the matches on the PC; on the phone it is unchecked. ALIKED: open. Core AI on iOS 27 only if it measures faster |
 | Detectors | Vision: hand pose, person masks |
 | Geometry | C++17: Eigen, Ceres with Accelerate's sparse solvers, PoseLib; our own deterministic track builder and solver. COLMAP on the CPU as a reference solver on the Mac and, if its build recipe carries over, on the phone |
 | GPU kernels | Metal compute: hull vote, stereo, fusion, visibility, colour. Each has a CPU reference in C++ and golden-vector tests taken from today's analytic unit tests |
@@ -531,7 +533,7 @@ The object rows hold only if three unmeasured rates hold. H and X measure them f
 
 | Rate | The budget needs | Estimated (17 Pro Max; the 16 is slower) |
 |---|---|---|
-| LightGlue, per pair, single precision, at the scan's own keypoint counts (5.4) | in hand: 53 to 64 ms or less with the skeleton matched while recording, 35 to 40 ms or less without. Standing: about 12 ms unless most pairs are matched while recording | 30 to 80 ms |
+| LightGlue, per pair, single precision, at the scan's own keypoint counts (5.4) | in hand: 53 to 64 ms or less with the skeleton matched while recording, 35 to 40 ms or less without. Standing: about 12 ms unless most pairs are matched while recording | 30 to 80 ms. Measured on the 16 Pro Max (7.3), the network alone, not hot: 4.5 / 15.9 / 58.6 ms at 256 / 512 / 1,024 keypoints a side in half precision on the Neural Engine, which over the two test scans' pair lists is 14 to 34 ms per pair with five package sizes (Estimated). Single precision runs on the GPU only: 37 and 105 ms at 512 and 1,024 |
 | Live front end (masks, features, live matching) | caught up by the end of a capture of at most about two minutes, at most 20 s left over | 40 to 87 s of GPU work per scan |
 | Dense stereo, per reference view, all included | 2.0 to 2.5 s (60 to 48 views; 48 is the floor, 7.1) | 1 to 3 s for matching alone, plus a geometric pass. Measured on the 16 Pro Max (7.2): 0.36 to 0.45 s for the matching arithmetic alone, hot; the rest of the stage is not measured |
 
@@ -635,7 +637,7 @@ brought to the user; nothing is reverted on a failed check alone.
 | S2 | Do Vision's hands and people replace GroundingDINO? | Vision hand pose and person masks on the real in-hand recordings against the PC tracker's occluder label, in the shipping model format | Hand pixels in the focus label, or occluder recall below the PC's | Mac, 2 to 3 days |
 | G | What replaces the prior on stored scans? | The four arms of 5.7, prior-off on the real ducks first; frozen partial recordings and the `thin_parts` print (rendered, or its B1 scan); the user's fixed renders | (ranks the arms; pass lines in 5.7) | PC, 3 to 4 days + **user's eye** |
 | H | Does half precision or conversion change the result, and how fast is it? | Half- and single-precision ALIKED and LightGlue through the deterministic solver to final geometry; then the Core ML conversions on the Mac | Pose medians outside the perturbation spread of section 6 | PC 1 day, Mac 3 to 4 days |
-| X | What does the phone really deliver? | Signed release build on the 16 Pro Max. First the per-app memory limit. Then capture at 4032 alone; capture with EdgeTAM, ALIKED and LightGlue at the planned rates for 80 and 120 s; a 6-minute full load three times in a row. Kernels timed against the 5080 with the conversion table fixed beforehand: stereo sample-and-correlate, silhouette vote, depth fusion (15 keyframes per second needed for Scene), visibility, Ceres on an exported 300-view problem. Also: model load time, writer drops, queue age at Record-stop, peak memory, thermal state, 24 and 48 MP still cadence, an Object Capture run on the prints | Stereo kernel below 1/50 of the 5080; writer drops with the front end on; under 3.5 GB usable; thermal state "critical". Otherwise it outputs the three rates of 5.10 and the conversion table | **Phone + Mac**, 4 to 5 days. **First slice done 2026-12-12 (7.2)**: memory limit without the entitlement (3.4 GB, under the line) and the stereo kernel (five to six times the budget's need, hot, never "critical"); about 2 hours including building the app. Open: the limit with the entitlement, the networks, capture under load, the other kernels, the 5080 comparison |
+| X | What does the phone really deliver? | Signed release build on the 16 Pro Max. First the per-app memory limit. Then capture at 4032 alone; capture with EdgeTAM, ALIKED and LightGlue at the planned rates for 80 and 120 s; a 6-minute full load three times in a row. Kernels timed against the 5080 with the conversion table fixed beforehand: stereo sample-and-correlate, silhouette vote, depth fusion (15 keyframes per second needed for Scene), visibility, Ceres on an exported 300-view problem. Also: model load time, writer drops, queue age at Record-stop, peak memory, thermal state, 24 and 48 MP still cadence, an Object Capture run on the prints | Stereo kernel below 1/50 of the 5080; writer drops with the front end on; under 3.5 GB usable; thermal state "critical". Otherwise it outputs the three rates of 5.10 and the conversion table | **Phone + Mac**, 4 to 5 days. **First slice done 2026-12-12 (7.2)**: memory limit without the entitlement (3.4 GB, under the line) and the stereo kernel (five to six times the budget's need, hot, never "critical"); about 2 hours including building the app. **Second slice done 2026-12-13 (7.3)**: LightGlue and EdgeTAM timed, about 20 minutes on the phone. Open: the limit with the entitlement, whether the converted networks give the PC's results, ALIKED, the networks hot and sharing the Neural Engine, capture under load, the other kernels, the 5080 comparison |
 | O | Where can a small part be captured well enough? | The printed benchy (chimney hole, hawsepipes, name plate) and the prints' 0.6 mm rib and groove, in hand and standing at 20 / 25 / 30 / 35 cm; locked 12 MP video against paused 24 and 48 MP stills; LiDAR scale error and refusal rate against object size; full-quality reconstruction on the PC. An object under 40 mm follows later | No distance at which the 0.6 mm rib and groove are resolved while a 30 mm deep part is sharp front to back. That would rule out the capture protocol, not the phone | **Phone** + PC, 2 to 3 days |
 | F | Can two passes be joined at all? | 5.4's flip design in its two-body form on the PC with real pipeline poses, on the synthetic flip and one real flipped duck; cross-pass verified matches per pair reported | No asymmetric join within 0.5 degrees and 0.5 mm with a gain on the underside, or the symmetric case or `flip_second` accepted | PC, 3 to 4 days, after PS |
 | N | Which pose source for scenes, and does ARKit help a standing object? | A measured room loop with ARKit and with today's capture; a standing duck at 3840 x 2160 with the PC pipeline started from ARKit's poses against an AVFoundation take; a 300 s outdoor loop to find the envelope | Scene: taped distances off by more than 1 %, or a loop seam worse than the PC route's (then AVFoundation stays) | **Phone** + PC, 3 to 4 days |
@@ -763,8 +765,8 @@ thermal state. Its unit is one evaluation = one (pixel, plane hypothesis, source
 a reference view of the plan needs about 123 million of them under the assumption of
 8 hypotheses per pixel per iteration, 5 sources and 4 iterations, so 2.0 to 2.5 s per view needs
 about 50 to 60 million evaluations per second, sustained. It compiles in CI (`probe-build.yml`) and
-was reviewed once across providers. It does not yet time the networks (EdgeTAM, ALIKED, LightGlue),
-which need their Core ML conversions first (H).
+was reviewed once across providers. This first slice did not time the networks; 7.3 adds LightGlue
+and EdgeTAM.
 
 It ran on the user's iPhone 16 Pro Max on 2026-12-12 (iPhone17,2, iOS 27.2.1, A18 Pro GPU, release
 build of 3669bab, tests started from the Mac). The phone was out of its case and on the USB cable,
@@ -865,7 +867,125 @@ What it changes:
   has to add room; that measurement is the open one.
 - The tests were started from the Mac without touching the phone, so further phone measurements
   need the phone plugged in and unlocked, the Mac awake, and nothing else from the user.
-  `scripts/run-probe.sh` wraps the commands that were used; the script itself has not run yet.
+  `scripts/run-probe.sh` wraps the commands that were used; it ran for the first time in 7.3.
+
+### 7.3 Second slice of X: the matcher and the mask tracker on the phone (2026-12-13)
+
+SF Probe gained a model loader and two steps: `models` times any Core ML model on inputs of zeros,
+and `edgetam` times the mask tracker's four models and then tracks frames back to back for 60 s
+(`Probe/README.md`). LightGlue was converted to Core ML from the weights the PC uses
+(`server/scripts/phone_models/`, interface in `LIGHTGLUE_CONTRACT.md`): the network up to, but
+without, the final assignment; one pair per call; one package per keypoint count (256, 512 and
+1,024 a side), in half and in single precision; and, for comparison, packages that accept a set of
+keypoint counts with 1, 4 or 16 pairs per call. EdgeTAM is the community port the app already
+carries, at its pinned revision. Same phone as 7.2, iOS 27.2.1, on the USB cable, Low Power Mode
+off, build of 9118642, started from the Mac. Logs:
+`Probe/results/20261212-iphone17,2/probe/probe-20261212-235025-624f.json` (matcher) and
+`Probe/results/20261213-iphone17,2/probe/probe-20261213-000043-69a8.json` (tracker). Figures are
+Measured on the phone unless marked.
+
+**What these are not.** They are times, not results: the inputs were zeros and a synthetic image.
+**The converted matcher has not been compared with the PC's matcher on any Core ML runtime, so
+whether its matches are right is open.** On the PC the same cut network in half precision (on CUDA)
+reproduced 99.2 to 99.4 % of the single-precision matches
+(`iphone-phase0-20261211/networks/REPORT.md`); the Neural Engine's arithmetic is not CUDA's. A
+call's time is the network alone, without building its inputs, the assignment after it or
+geometric verification.
+
+Matcher, milliseconds per call (median; 30 calls for the fixed sizes, 20 for the others; the 90th
+percentile lies within 3 % of the median for the fixed sizes):
+
+| Package | GPU (`cpuAndGPU`) | Neural Engine (`cpuAndNeuralEngine`) | Core ML's choice (`all`) |
+|---|---:|---:|---|
+| Half precision, 256 keypoints a side | 13.1 | 4.5 | 4.5, on the Neural Engine |
+| Half precision, 512 | 29.0 | 15.9 | 15.9, Neural Engine |
+| Half precision, 1,024 | 64.5 | 58.6 | 58.3, Neural Engine |
+| Single precision, 512 | 37.0 | not run | 37.0, stays on the GPU |
+| Single precision, 1,024 | 104.5 | not run | 119.2, GPU |
+| Half precision, selectable counts, 1 pair at 512 | 30.0 | not run | 39.6, GPU |
+| The same, 4 pairs per call | 206.0 (51.5 per pair) | not run | 219.2, GPU |
+| The same, 16 pairs per call | 705.4 (44.1 per pair) | not run | 774.5, GPU |
+
+- The thermal state went from nominal to fair during this run, so these are not hot rates.
+- The Neural Engine takes the fixed-size half-precision packages: 700 of 748 operations are planned
+  on it, and the other 48 have no device in Core ML's plan. A load takes 1.6 s, every time. It
+  takes neither single precision nor the packages with selectable counts: under `all` those ran on
+  the GPU, and each load of a selectable-count package took 16 to 35 s.
+- More pairs per call do not pay on this GPU: 4 pairs cost 6.9 times one pair, 16 pairs 23.5 times.
+  The phone matches one pair per call.
+- Memory: at most 101 MB while timing a fixed-size package, 341 MB with 16 pairs per call.
+
+Against the 80 s of 5.4 (Estimated: the times above multiplied over the pair lists of the PC test
+sets, where the larger side of a pair falls into the sizes 256 / 384 / 512 / 768 / 1,024 for
+71 / 966 / 847 / 141 / 0 duck pairs and 8 / 60 / 213 / 1,611 / 206 `fixture_b` pairs):
+
+| | duck, 2,025 pairs | `fixture_b`, 2,098 pairs |
+|---|---:|---:|
+| Budget per pair: nothing / the skeleton matched while recording | 39.5 / 64.3 ms | 38.1 / 60.7 ms |
+| Neural Engine, half precision, the three measured sizes (a pair padded up to the next one) | 18.5 ms, 37 s | 52.8 ms, 111 s |
+| The same with packages for 384 and 768 added (times interpolated: 9.4 and 34.1 ms) | 13.7 ms, 28 s | 33.8 ms, 71 s |
+| GPU, half precision, the three measured sizes | 30.9 ms, 63 s | 59.7 ms, 125 s |
+| GPU, single precision (512 and 1,024 measured) | 41.7 ms, 84 s | 95.5 ms, 200 s |
+
+- On the Neural Engine in half precision, with five package sizes, the matcher's own time fits the
+  80 s on both scans without any pair matched while recording: 28 s for the duck, 71 s for
+  `fixture_b`. The 9 s left on `fixture_b` have to cover the work around each call and whatever
+  heat costs, so the skeleton matched while recording is still wanted there.
+- In single precision on the GPU, which was 5.9's design, `fixture_b` needs 200 s, 2.5 times the
+  budget. The matcher fits only in half precision on the Neural Engine, so experiment H's question,
+  whether half precision changes the result, now decides the design.
+- Standing (5.4, about 4,500 pairs in 55 s, 12 ms per pair): a pair costs 4.5 ms at up to 256
+  keypoints a side and 15.9 ms at up to 512, and standing views carry a median of 230 to 406. With
+  every frame capped at 256 keypoints the pairs take 20 s, at 384 about 42 s (interpolated), at 512
+  72 s (Estimated). A cap near 384 keypoints, or a quarter fewer pairs at 512, brings standing
+  inside its budget; before this measurement the estimate of 30 to 80 ms per pair left it two and a
+  half to seven times over. PS has to show what the poses tolerate.
+
+Mask tracker (EdgeTAM), milliseconds, median of 50 calls:
+
+| Setting | Image encoder | Propagator | One tracked frame: both, with packing inputs and reading outputs | Frames back to back for 60 s |
+|---|---:|---:|---:|---|
+| GPU (`cpuAndGPU`, the setting in the port's contract) | 44.9 | 103.3 | 152.2 | 4.4 per second (frame median 222 ms) |
+| Core ML's choice (`all`) | 24.4 | 43.2 | 73.1 | not run |
+| Neural Engine (`cpuAndNeuralEngine`) | 17.1 | 43.3 | 62.0 | 13.8 per second (frame median 72.5 ms; first 30 s 13.9, last 30 s 13.7, worst 5 s 13.5) |
+
+- The initializer, used once per seed, takes 37 / 23 / 25 ms on the three settings and the memory
+  encoder 13 / 6 / 6 ms. The image encoder on the CPU alone takes 57 ms.
+- The phone was at "serious" for the whole run, heated by an earlier try that the run script cut
+  short. That try's per-model times, taken at "fair", are within 2 % of these, so "serious" did not
+  slow the models over these minutes.
+- Peak memory of the step: 627 MB, reached in the back-to-back run on the GPU setting; at least
+  472 MB on the Neural Engine setting.
+- 5.2 plans masks at about 5 Hz and on every keyframe. At 72.5 ms a frame that is 36 % of the
+  Neural Engine's time (Estimated); on the GPU setting 5 Hz is not reached. Section 3's estimate
+  was 35 to 60 ms per frame on the 17 Pro Max.
+- The port's masks were checked on the GPU setting only (`server/scripts/edgetam/edgetam_contract.json`).
+  Whether the Neural Engine gives the same masks is not checked.
+
+What this does not show:
+
+- That the matcher's matches or the Neural Engine's masks are right (above).
+- Hot rates for the matcher, minutes of load on the Neural Engine, or the Neural Engine shared by
+  tracker, feature network and matcher while the camera records. ALIKED is not converted or timed.
+- The work around each matcher call: building the inputs, the assignment, verification.
+- The sizes 384 and 768: their times are interpolated between the measured ones.
+- One phone, charging, one evening. The limit with the entitlement is still open (7.2).
+
+What it changes:
+
+- The matcher's design is now: half precision on the Neural Engine, one pair per call, one
+  fixed-size package per keypoint size (five sizes, about 25 MB each), each pair padded up to the
+  next size. The tracker runs on the Neural Engine as well. The GPU stays free for stereo and the
+  other Metal kernels, which is the separation 5.2 asks for; what the three networks cost each
+  other on one Neural Engine is the open question in its place.
+- The next checks, in this order: the Core ML matcher's matches against the PC's on the saved test
+  sets (on the Mac, then on the phone's Neural Engine), judged by the share of matches reproduced
+  and then by solves over several verification draws, because one draw cannot judge the duck
+  (`networks/REPORT.md`); the whole real pair lists timed on the warm phone with the work around
+  each call; ALIKED converted and timed.
+- 5.10's estimate for the matcher (30 to 80 ms per pair) is replaced by the table above.
+- `scripts/run-probe.sh` ran both tests. Its check whether the app is still running reported a
+  running app as stopped and restarted it, twice; fixed in 94dbf55.
 
 ## 8. Roadmap
 

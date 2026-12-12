@@ -127,7 +127,7 @@ pixels x 5 sources x 36 taps per dispatch, no weights, no correlation).
   threadgroup memory as COLMAP does, so the kernel may be slower than a tuned one; the GPU rate
   excludes gaps between command buffers, the wall rate includes them.
 
-## Core ML models and EdgeTAM (added 2026-12-12; not yet run on a device)
+## Core ML models and EdgeTAM (added 2026-12-12; first run on the phone 2026-12-13, plan 7.3)
 
 Steps take arguments: `name:key=value:key=value`, lists joined with `+`, `limit=<s>` on any step.
 Models are found by name in `Documents/models/` as `<name>.mlmodelc`, `<name>.mlpackage`, or
@@ -152,8 +152,8 @@ Every step's end has a memory window (sampled peak = lower bound; `peak_exact_mb
 process's lifetime peak rose in it). Results: the log `Documents/probe-<run id>.json` and
 `Documents/out/<run id>/`, both copied to `Probe/results/` by the script.
 
-Untested on a device: `devicectl device copy to` into the container (and `--user mobile`),
-`device info files` listing, single-file `copy from` while polling, compiling .mlpackage on the
-phone, MLComputePlan on iOS, the Neural Engine settings, the 20 Hz sampler's cost, and the
-time-limit/abandon path with a hung Core ML call. CI (`probe-build.yml`, job dryrun) runs the
+Run on the phone on 2026-12-13: copying models into the container, compiling them there, the
+compute plan, all three settings, both steps. `--models` takes one path, so repeat it per file.
+Still untested on a device: `--data`, the 20 Hz sampler's cost, and the time-limit/abandon path
+with a hung Core ML call. CI (`probe-build.yml`, job dryrun) runs the
 shared code on a Mac's CPU with the real EdgeTAM packages; its timings mean nothing.

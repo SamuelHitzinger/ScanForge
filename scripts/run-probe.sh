@@ -5,7 +5,7 @@
 #   scripts/run-probe.sh memory                       # "SF Probe": memory test, under a minute
 #   scripts/run-probe.sh burst,sustained              # GPU tests, about 22 minutes
 #   scripts/run-probe.sh --big memory                 # the same in "SF Probe Big"
-#   scripts/run-probe.sh --models probe-models/*.mlpackage.zip edgetam
+#   scripts/run-probe.sh --models a.mlpackage.zip --models b.mlpackage.zip edgetam   # one path per --models
 #   scripts/run-probe.sh --models m.mlpackage.zip --data tensors/ "models:names=m:units=gpu+all,sleep:s=60"
 #
 # Steps are separated by commas; a step takes arguments as name:key=value:key=value (lists
