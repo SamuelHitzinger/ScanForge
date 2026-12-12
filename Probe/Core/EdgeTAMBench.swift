@@ -505,6 +505,7 @@ private final class Bench {
         guard let enc0 = set.enc, let prop = set.prop else {
             record("edgetam_sustained", ["label": label, "units": u.label, "valid": false, "error": "encoder or propagator did not load",
                                          "memory": MemorySampler.shared.end(memWindow)])
+            lastSustainedValid = true      // the setting refused a model: counted by loadSet, not a failure
             return nil
         }
         let state = TrackerState()
