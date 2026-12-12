@@ -65,6 +65,33 @@ enum Tensor {
         return (0..<n).map { Float16(a[$0].floatValue) }
     }
 
+    /// The array's values in logical (row-major) order as Float32 (exact for float16 and
+    /// float32 arrays); handles padded strides.
+    static func floats(_ a: MLMultiArray) -> [Float] {
+        let n = a.count
+        let shape = a.shape.map { $0.intValue }, strides = a.strides.map { $0.intValue }
+        func gather<T>(_ p: UnsafePointer<T>, _ conv: (T) -> Float) -> [Float] {
+            if isContiguous(a) { return (0..<n).map { conv(p[$0]) } }
+            if shape.isEmpty { return [conv(p[0])] }
+            var out = [Float](repeating: 0, count: n)
+            var k = 0
+            func walk(_ d: Int, _ base: Int) {
+                if d == shape.count - 1 {
+                    for i in 0..<shape[d] { out[k] = conv(p[base + i * strides[d]]); k += 1 }
+                    return
+                }
+                for i in 0..<shape[d] { walk(d + 1, base + i * strides[d]) }
+            }
+            walk(0, 0)
+            return out
+        }
+        switch a.dataType {
+        case .float16: return gather(UnsafePointer(a.dataPointer.assumingMemoryBound(to: Float16.self))) { Float($0) }
+        case .float32: return gather(UnsafePointer(a.dataPointer.assumingMemoryBound(to: Float.self))) { $0 }
+        default: return (0..<n).map { a[$0].floatValue }
+        }
+    }
+
     /// Copies `src` into a float16 array that this code made (contiguous).
     static func put(_ src: [Float16], into dst: MLMultiArray, at offset: Int) {
         let p = dst.dataPointer.assumingMemoryBound(to: Float16.self)
