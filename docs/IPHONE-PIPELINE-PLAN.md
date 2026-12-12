@@ -1040,7 +1040,12 @@ Table and details: `server/scripts/phone_models/CHECK-RESULTS.md`. Measured, on 
   precision, which reproduced only 95.2 to 97.9 %, stayed inside the bounds on `fixture_b` and
   `turn_a`, the two cases every arm passed, and the duck could not judge any arm (7.3's source,
   `networks/REPORT.md`). So this line is a caution, not a measured harm.
-- Not shown: the phone. Its GPU and its Neural Engine have run the packages only on zeros.
+- Not shown: the phone. Its GPU and its Neural Engine have run the packages only on zeros. The
+  test app can now run saved real inputs and keep the outputs (step `replay`, with
+  `replay_pack.py` and `replay_score.py` in `server/scripts/phone_models/`). Through that path on
+  the Mac, 40 pairs per case gave what coremltools gives on the same pairs: single precision
+  100 %, GPU 98.6 to 99.2 %, Neural Engine 97.7 to 98.4 %. The run on the phone's GPU and Neural
+  Engine is prepared and has not happened (the phone was locked); its lines are the two above.
 
 ## 8. Roadmap
 
