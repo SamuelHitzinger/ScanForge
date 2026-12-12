@@ -42,12 +42,34 @@ tests in one of them; take a screenshot of the summary at the end.
 
 ### Starting a run from the Mac
 
-The tests can be started without touching the phone. Launch the app with the two arguments
-`-autorun <steps>` or with the environment variable `PROBE_AUTORUN=<steps>`; steps are
-`memory`, `burst`, `sustained` and `idle`, separated by commas, and run one after the other.
-With any step the screen stays on while the app is open, so the phone does not lock between
-steps. The log gets `autorun_step`, `autorun_step_end` and, after the last step, `autorun_done`.
-The phone has to be unlocked when the app is launched.
+The tests can be started without touching the phone:
+
+```
+scripts/run-probe.sh memory              # "SF Probe": memory test, under a minute
+scripts/run-probe.sh burst,sustained     # GPU tests, about 22 minutes
+scripts/run-probe.sh --big memory        # the same in "SF Probe Big"
+```
+
+The script launches the app with the steps, keeps the Mac awake, waits until the log says the
+steps are done (or the app left the foreground, or stopped), copies the new logs to
+`Probe/results/<date>-<model>/` and prints them with `Probe/summarize.py`. The phone has to be
+unlocked when it starts and must then be left alone.
+
+What it uses: the app runs the steps it is launched with, either the two arguments
+`-autorun <steps>` or the environment variable `PROBE_AUTORUN=<steps>`; steps are `memory`,
+`burst`, `sustained` and `idle`, separated by commas, one after the other. With any step the
+screen stays on while the app is open, so the phone does not lock between steps. The log gets
+`autorun_step`, `autorun_step_end` and, after the last step, `autorun_done`. By hand:
+
+```
+xcrun devicectl device process launch --device <udid> --terminate-existing com.scanforge.probe -- -autorun memory
+xcrun devicectl device copy from --device <udid> --domain-type appDataContainer \
+  --domain-identifier com.scanforge.probe --source Documents --destination <folder>
+xcrun devicectl device info processes --device <udid> | grep ScanForgeProbe.app/
+```
+
+These three commands were used for the first results (`Probe/results/20261212-iphone17,2/`);
+`scripts/run-probe.sh` wraps them and has not itself been run on a Mac yet.
 
 A GPU run that is stopped, that leaves the foreground (lock screen, another app) or in which a
 GPU command buffer fails ends at once and is marked NOT VALID on screen and in the log

@@ -1,8 +1,9 @@
 # ScanForge on the iPhone: plan for an on-device pipeline, finished 6 minutes after recording
 
 Status: **plan, 2026-12-10, revised after a challenge round by two planning partners and, on
-2026-12-11, with the user's answers (section 13). Nothing in it has been built. The first two checks on
-saved PC data ran on 2026-12-11; their results are in section 7.1.** It answers
+2026-12-11, with the user's answers (section 13). Nothing of the pipeline has been built. The first
+two checks on saved PC data ran on 2026-12-11 (section 7.1), and a test app measured the memory limit
+and the stereo rate on the user's iPhone 16 Pro Max on 2026-12-12 (section 7.2).** It answers
 one request: turn the whole repo and process into a pipeline that runs on the iPhone and is as good as
 or better than today's PC pipeline for small detailed objects, stationary scans, in-hand scans and
 scene scans. The request named an iPhone 17 Pro Max and 7 minutes from start to finish. The user has
@@ -17,7 +18,9 @@ How to read the numbers:
 - **Allocation**: a time, memory or rate this plan sets as a target. It is a decision, not evidence.
 
 No ScanForge v2 stage has been timed on the target phone. Every phone figure below is Reported,
-Estimated or an Allocation until the device probes of section 7 replace it.
+Estimated or an Allocation until the device probes of section 7 replace it. The first two have been
+replaced: the per-app memory limit without the entitlement and the rate of the stereo inner loop
+(7.2).
 
 Inputs, all in `%USERPROFILE%/ScanForgeServer/data/experiments/iphone-plan-20261210/`:
 `research/C1` (PC pipeline inventory), `C2` (iOS app inventory), `R1` (iPhone platform), `R2` (on-device
@@ -336,6 +339,15 @@ pixels, 5 source views, 4 iterations) plus about a minute for a geometric pass o
 16 Pro Max that is about 1.5 to 4.5 s per view. The estimate straddles the allocation; nothing
 narrower can be said before D and X.
 
+X has since measured the matching arithmetic on the 16 Pro Max (7.2): 0.36 to 0.39 s per reference
+view sustained over 6 minutes at thermal state "serious", 0.45 s in the worst 5 s, at today's PC
+window of 36 taps, 8 hypotheses, 5 sources and 4 iterations. That is 3 to 12 times faster than
+the estimate above, so the stage's time now depends on the recipe (the PC's 12 sources and 5 + 3
+iterations are about three times the evaluations per view at the PC's crop size, 7.2) and on
+everything the kernel leaves out
+(propagation, the geometric pass, filtering, fusion, reading crops), which only a real
+implementation on real crops can time.
+
 Two candidates, decided by experiment D on the PC on the same poses and masks:
 
 - **D-A, hull-seeded checkerboard PatchMatch in Metal** (conservative; both partners and R4 describe
@@ -474,7 +486,7 @@ The object rows hold only if three unmeasured rates hold. H and X measure them f
 |---|---|---|
 | LightGlue, per pair, single precision | about 60 ms or less with the skeleton matched while recording; 38 ms or less without | 30 to 80 ms |
 | Live front end (masks, features, live matching) | caught up by the end of a capture of at most about two minutes, at most 20 s left over | 40 to 87 s of GPU work per scan |
-| Dense stereo, per reference view, all included | 2.0 to 2.5 s (60 to 48 views; 48 is the floor, 7.1) | 1 to 3 s for matching alone, plus a geometric pass |
+| Dense stereo, per reference view, all included | 2.0 to 2.5 s (60 to 48 views; 48 is the floor, 7.1) | 1 to 3 s for matching alone, plus a geometric pass. Measured on the 16 Pro Max (7.2): 0.36 to 0.45 s for the matching arithmetic alone, hot; the rest of the stage is not measured |
 
 **Standing with a flip is a longer scan**, which the user accepted. Two passes at about 245 s each
 from poses to fusion, 30 s for the join and its checks and 40 s for drain and export come to about
@@ -486,7 +498,10 @@ Memory (Allocation): 2.5 GB peak on the 16 Pro Max until its per-app limit is me
 17 Pro Max is reported near 6 GB. The PC's 26.8 GB is the process-tree peak of one 100-view run; which
 stage peaks was not recorded. The phone design keeps crops on disk, holds one reference view in flight
 and uses narrow-band volumes; the partners estimate 2.0 to 2.6 GB (Fable) and allocate up to 3.2 GB
-(Astra). Probe X measures the limit first, then peak footprint per stage.
+(Astra). Probe X measures the limit first, then peak footprint per stage. Measured on the
+16 Pro Max without the entitlement (7.2): limit about 3.4 GB, memory warnings from 2.7 GB, 2.9 GB
+allocated without the app being stopped. So the 2.5 GB allocation holds with 0.2 GB to the warning
+level, and Astra's 3.2 GB does not fit without the entitlement, whose effect is not measured yet.
 
 ## 6. Proving "on par or better"
 
@@ -556,7 +571,7 @@ brought to the user; nothing is reverted on a failed check alone.
 | S2 | Do Vision's hands and people replace GroundingDINO? | Vision hand pose and person masks on the real in-hand recordings against the PC tracker's occluder label, in the shipping model format | Hand pixels in the focus label, or occluder recall below the PC's | Mac, 2 to 3 days |
 | G | What replaces the prior on stored scans? | The four arms of 5.7, prior-off on the real ducks first; frozen partial recordings and the `thin_parts` print (rendered, or its B1 scan); the user's fixed renders | (ranks the arms; pass lines in 5.7) | PC, 3 to 4 days + **user's eye** |
 | H | Does half precision or conversion change the result, and how fast is it? | Half- and single-precision ALIKED and LightGlue through the deterministic solver to final geometry; then the Core ML conversions on the Mac | Pose medians outside the perturbation spread of section 6 | PC 1 day, Mac 3 to 4 days |
-| X | What does the phone really deliver? | Signed release build on the 16 Pro Max. First the per-app memory limit. Then capture at 4032 alone; capture with EdgeTAM, ALIKED and LightGlue at the planned rates for 80 and 120 s; a 6-minute full load three times in a row. Kernels timed against the 5080 with the conversion table fixed beforehand: stereo sample-and-correlate, silhouette vote, depth fusion (15 keyframes per second needed for Scene), visibility, Ceres on an exported 300-view problem. Also: model load time, writer drops, queue age at Record-stop, peak memory, thermal state, 24 and 48 MP still cadence, an Object Capture run on the prints | Stereo kernel below 1/50 of the 5080; writer drops with the front end on; under 3.5 GB usable; thermal state "critical". Otherwise it outputs the three rates of 5.10 and the conversion table | **Phone + Mac**, 4 to 5 days |
+| X | What does the phone really deliver? | Signed release build on the 16 Pro Max. First the per-app memory limit. Then capture at 4032 alone; capture with EdgeTAM, ALIKED and LightGlue at the planned rates for 80 and 120 s; a 6-minute full load three times in a row. Kernels timed against the 5080 with the conversion table fixed beforehand: stereo sample-and-correlate, silhouette vote, depth fusion (15 keyframes per second needed for Scene), visibility, Ceres on an exported 300-view problem. Also: model load time, writer drops, queue age at Record-stop, peak memory, thermal state, 24 and 48 MP still cadence, an Object Capture run on the prints | Stereo kernel below 1/50 of the 5080; writer drops with the front end on; under 3.5 GB usable; thermal state "critical". Otherwise it outputs the three rates of 5.10 and the conversion table | **Phone + Mac**, 4 to 5 days. **First slice done 2026-12-12 (7.2)**: memory limit without the entitlement (3.4 GB, under the line) and the stereo kernel (five to six times the budget's need, hot, never "critical"); about 2 hours including building the app. Open: the limit with the entitlement, the networks, capture under load, the other kernels, the 5080 comparison |
 | O | Where can a small part be captured well enough? | The printed benchy (chimney hole, hawsepipes, name plate) and the prints' 0.6 mm rib and groove, in hand and standing at 20 / 25 / 30 / 35 cm; locked 12 MP video against paused 24 and 48 MP stills; LiDAR scale error and refusal rate against object size; full-quality reconstruction on the PC. An object under 40 mm follows later | No distance at which the 0.6 mm rib and groove are resolved while a 30 mm deep part is sharp front to back. That would rule out the capture protocol, not the phone | **Phone** + PC, 2 to 3 days |
 | F | Can two passes be joined at all? | 5.4's flip design in its two-body form on the PC with real pipeline poses, on the synthetic flip and one real flipped duck; cross-pass verified matches per pair reported | No asymmetric join within 0.5 degrees and 0.5 mm with a gain on the underside, or the symmetric case or `flip_second` accepted | PC, 3 to 4 days, after PS |
 | N | Which pose source for scenes, and does ARKit help a standing object? | A measured room loop with ARKit and with today's capture; a standing duck at 3840 x 2160 with the PC pipeline started from ARKit's poses against an AVFoundation take; a 300 s outdoor loop to find the envelope | Scene: taped distances off by more than 1 %, or a loop seam worse than the PC route's (then AVFoundation stays) | **Phone** + PC, 3 to 4 days |
@@ -673,18 +688,118 @@ matched every saved `stereo_agreement.json`.
 - Limit: the saved maps were computed with the full pool of source views. This shows what the fusion
   loses with fewer reference views, not what maps computed on the phone from fewer sources look like.
 
-### 7.2 Phone test app for X (built 2026-12-11, not yet run on a phone)
+### 7.2 First slice of X on the phone: memory limit and stereo rate (2026-12-12)
 
 The first slice of X is a separate app, "SF Probe" (`Probe/`, bundle id `com.scanforge.probe`,
 installed next to ScanForge by `scripts/install-probe.sh`; `Probe/README.md` has the details). It
 measures the per-app memory limit, with and without the increased-memory-limit entitlement, and the
 GPU rate of the stereo inner loop in bursts and over three sustained rounds of 6 minutes with the
 thermal state. Its unit is one evaluation = one (pixel, plane hypothesis, source image) triple with a
-36-tap window; a reference view of the plan needs about 123 million of them under the assumption of
+36-tap window, which is the window the PC uses today (11 x 11 at every other pixel, `window_step` 2);
+a reference view of the plan needs about 123 million of them under the assumption of
 8 hypotheses per pixel per iteration, 5 sources and 4 iterations, so 2.0 to 2.5 s per view needs
 about 50 to 60 million evaluations per second, sustained. It compiles in CI (`probe-build.yml`) and
 was reviewed once across providers. It does not yet time the networks (EdgeTAM, ALIKED, LightGlue),
 which need their Core ML conversions first (H).
+
+It ran on the user's iPhone 16 Pro Max on 2026-12-12 (iPhone17,2, iOS 27.2.1, A18 Pro GPU, release
+build of 3669bab, tests started from the Mac). The phone was out of its case and on the USB cable,
+so charging; the room temperature was not recorded. Logs: `Probe/results/20261212-iphone17,2/`;
+`python3 Probe/summarize.py <logs>` prints them. All figures in this section are Measured, on the
+phone.
+
+Memory, app without the entitlement:
+
+| | MB |
+|---|---:|
+| Physical memory | 7,622 |
+| Limit estimate at launch (available + footprint) | 3,376 |
+| Allocated and written by the test (it stops 400 MB short on purpose) | 2,944 |
+| Peak footprint | 2,959 |
+| Footprint at the first of two memory warnings | 2,701 |
+
+- The app was not stopped, so 2.9 GB is usable; it is a tested lower bound, not the point at which
+  iOS ends the app.
+- X's line "under 3.5 GB usable" is missed without the entitlement: the limit is 3.4 GB and the
+  warnings start at 2.7 GB. The 2.5 GB allocation of 5.10 lies 0.2 GB below the warning level.
+- With the entitlement ("SF Probe Big"): not measured. The app could not be signed because Xcode on
+  the Mac was no longer signed in to the developer account. Open until the user signs in again.
+
+GPU, stereo inner loop: 1600 x 1200, 767,972 object pixels (40 %), 5 sources. Rates are million
+evaluations per second of wall clock; the GPU was busy for more than 99.9 % of it. A reference view
+is 122.9 million evaluations.
+
+| Run | Rate | Thermal state | Seconds per reference view |
+|---|---|---|---|
+| Burst 10 s, 8 hypotheses, 36 taps | 448 | nominal | 0.27 |
+| Burst 10 s, 1 hypothesis, 36 taps | 471 | nominal | |
+| Burst 10 s, 8 hypotheses, 121 taps (full 11 x 11) | 135 | fair | 0.91 |
+| Pure bilinear sampling, 10 s | 34,600 taps | fair | |
+| Sustained 6 min, round 1 | 340 mean; first 30 s 453, last 30 s 308, worst 5 s 275 | serious from 38 s | 0.36 mean, 0.45 worst |
+| Round 2, after a 60 s pause | 319 mean; 403, 305, 303 | serious | 0.38 mean, 0.41 worst |
+| Round 3, after a 60 s pause | 314 mean; 395, 305, 301 | serious | 0.39 mean, 0.41 worst |
+
+- No command buffer failed. The thermal state went to "serious" 38 s into the first sustained round
+  and stayed there to the end, the pauses included; it never reached "critical", X's fail line.
+- The rate falls by about 30 % within two minutes (448 to about 305) and then holds flat through 18
+  minutes of load. An earlier attempt, cut off after 4 minutes because the app left the foreground,
+  shows the same course (394 in the first minute, then 326 to 328).
+- The budget needs 50 to 60. Hot, the phone delivers about 300, five to six times the need; the
+  worst 5 s window is 4.6 times the need.
+- Both windows move the same number of taps (448 x 36 = 16.1 and 135 x 121 = 16.3 thousand million
+  per second), about half the pure-sampling rate: the kernel is limited by texture reads, two per
+  tap.
+- The full 121-tap window was only measured as a burst. If it throttles like the 36-tap kernel (to
+  0.68 of the burst rate; Estimated), a view takes about 1.3 s, still inside 2.0 to 2.5 s.
+
+What this does not show:
+
+- The images are synthetic and the hypotheses random. It is the sample-and-correlate arithmetic of
+  the matching, without propagation, the geometric consistency pass, filtering, fusion or reading
+  crops from disk. "Seconds per reference view" here is that arithmetic alone, not 5.10's "all
+  included".
+- Nothing else ran on the phone. In a scan the networks and the pose solver heat the phone before
+  stereo starts, and they share the memory.
+- One phone, out of its case, charging, one evening.
+- X's line "stereo kernel below 1/50 of the 5080" needs the same kernel timed on the 5080. Not done;
+  the direct comparison with the budget above made it less urgent, and D needs it for its
+  conversion table.
+
+What it changes:
+
+- "Five to six times the need" is against the plan's reduced recipe (5 sources, 4 iterations,
+  object pixels only, 123 million evaluations per view). The PC's recipe is larger: 12 sources and
+  5 + 3 iterations on a crop of up to 1100 px. With the same 8 hypotheses, at the hot rate of 305
+  (Estimated from the measured rate):
+
+  | Recipe per reference view | Million evaluations | Seconds, hot |
+  |---|---:|---:|
+  | Plan: 768,000 object pixels, 5 sources, 4 iterations | 123 | 0.40 |
+  | PC sources and iterations, object pixels of a 1100 px crop (40 %, 484,000) | 372 | 1.2 |
+  | PC sources and iterations, every pixel of that crop (1.21 million) | 929 | 3.0 |
+
+  So the measured margin is what lets the phone keep the PC's sources and iterations on object
+  pixels inside 2.0 to 2.5 s per view; it is not room to spare on top of the PC's recipe.
+- The PC needs about 3 to 4 s per view on the 5080 for this stage (292 to 450 s for 80 to 120
+  crops), which is no faster than the phone's estimate in the table's last row. That cannot be the
+  two GPUs' evaluation rates. The likely reason (an inference, not measured): COLMAP propagates in
+  sweeps, one line of pixels at a time, so its time follows the sweep order and not the GPU's rate;
+  `mvs.py` notes that a second process gave no gain. If so, the "100 to 150 times less GPU work" of
+  5.5, which was scaled from COLMAP's time, overstates the reduction needed by a method that works
+  on all pixels at once, as checkerboard propagation does and as this kernel was run. The same
+  kernel on the 5080 would turn this into a number.
+- The floor of 48 reference views was set by time. At the plan's recipe the matching for 80 views
+  takes about 32 s of the 120 s, and at the PC's sources and iterations on object pixels about 96 s,
+  so today's 80 views, which D0 showed keep 2.5 to 5.4 points more of the surface, are within reach
+  as far as this kernel goes. Whether the whole stage fits is for a real PatchMatch in Metal on real
+  crops to show.
+- Of the two stereo candidates, D-A (hull-seeded PatchMatch in Metal) no longer needs a large cut
+  in work to be affordable; D-B's 20 times fewer samples are not needed for time.
+- Memory is now the tighter constraint. The design has to stay under about 2.7 GB without the
+  entitlement, or the entitlement has to add room; that measurement is the open one.
+- The tests were started from the Mac without touching the phone, so further phone measurements
+  need the phone plugged in and unlocked, the Mac awake, and nothing else from the user.
+  `scripts/run-probe.sh` wraps the commands that were used; the script itself has not run yet.
 
 ## 8. Roadmap
 

@@ -67,14 +67,19 @@ def summarize(path):
               f"{r['wall_rate_per_s'] / 1e9:.1f} wall, {ok}")
 
     # Per-minute means from the sample events, so a run that was cut off still shows its course.
-    starts = {e["label"]: e["t_s"] for e in by["stereo_run_start"]}
+    starts = {e["label"]: (e["t_s"], e.get("seconds", 0.0)) for e in by["stereo_run_start"]}
     per = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))
     thermal_at = defaultdict(dict)
     for s in by["sample"]:
         label = s.get("label", "")
         if label not in starts or s.get("wall_rate_per_s") is None:
             continue
-        minute = int(max(0.0, s["t_s"] - starts[label] - 1e-6) // 60)
+        # A sample covers the span_s before its time; it counts for the minute its middle is in.
+        # The short last sample of a run belongs to the run's last minute.
+        t0, planned = starts[label]
+        minute = int(max(0.0, s["t_s"] - t0 - s["span_s"] / 2) // 60)
+        if planned > 0:
+            minute = min(minute, int((planned - 1e-6) // 60))
         acc = per[label][minute]
         acc[0] += s["wall_rate_per_s"] * s["span_s"]
         acc[1] += s["span_s"]
