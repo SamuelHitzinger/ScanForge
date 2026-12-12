@@ -25,18 +25,32 @@ enum ModelsStep {
         let (units, bad) = Units.parse(ctx.spec.list("units", ["gpu"]))
         guard bad.isEmpty, !units.isEmpty else { throw ProbeError("models: unknown units \(bad); use cpu, gpu, ane, all") }
         let iters = ctx.spec.int("iters", 20), warmup = ctx.spec.int("warmup", 3)
-        var failures = 0
+        // A model that is missing or does not compile is a failure of the step. A setting on
+        // which a model does not load or run (an fp32 model on the Neural Engine, say) is a
+        // result: logged with its error as "refused", the step goes on and stays valid.
+        var failures = 0, refused = 0, timed = 0
         var records: [[String: Any]] = []
         outer: for name in names {
+            do { _ = try ModelStore.shared.prepare(name) } catch {
+                failures += 1
+                records.append(["model": name, "result": "missing", "error": StepRunner.describe(error)])
+                continue
+            }
             for u in units {
                 if ctx.stopped { break outer }
                 ctx.status("models: \(name) on \(u.label)")
                 let (model, rec) = ModelStore.shared.loadReport(name, units: u) { m in
                     try SyntheticInputs.make(for: m.modelDescription)
                 }
-                guard let model else { failures += 1; records.append(rec); continue }
                 var r = rec
+                guard let model else {
+                    refused += 1
+                    r["result"] = "refused"
+                    records.append(r)
+                    continue
+                }
                 r["inputs"] = SyntheticInputs.describe(model.modelDescription)
+                let mem = MemorySampler.shared.begin()
                 do {
                     let input = try SyntheticInputs.make(for: model.modelDescription)
                     let loop = TimedLoop.run(iters: iters, warmup: warmup, stop: ctx.stop) {
@@ -45,11 +59,14 @@ enum ModelsStep {
                         return TimedLoop.Sample(predict: clockNow() - t0)
                     }
                     r.merge(loop.json) { a, _ in a }
-                    if loop.error != nil { failures += 1 }
+                    r["memory_timing"] = MemorySampler.shared.end(mem)
+                    if loop.error != nil { refused += 1; r["result"] = "refused" } else { timed += 1; r["result"] = "timed" }
                     ProbeLog.shared.add("model_timing", r)
                 } catch {
-                    failures += 1
+                    refused += 1
+                    r["result"] = "refused"
                     r["error"] = StepRunner.describe(error)
+                    r["memory_timing"] = MemorySampler.shared.end(mem)
                     ProbeLog.shared.add("model_timing_failed", r)
                 }
                 records.append(r)
@@ -57,7 +74,8 @@ enum ModelsStep {
         }
         ctx.writeJSON(["step": ctx.spec.raw, "records": records,
                        "note": "synthetic inputs: times the models, not their results"], to: "models-\(ctx.index).json")
-        return StepResult(message: "models: \(records.count) model/setting pairs, \(failures) failed", failures: failures)
+        return StepResult(message: "models: \(timed) model/setting pairs timed, \(refused) refused by their setting, \(failures) models missing or not compiled",
+                          failures: failures, fields: ["timed": timed, "refused": refused])
     }
 }
 
