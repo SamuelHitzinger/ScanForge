@@ -66,6 +66,21 @@ struct ProbeSummary {
     }
 }
 
+/// Tests named at launch, so that a run can be started from the Mac (`devicectl device process
+/// launch`) without anyone touching the phone: the launch arguments `-autorun memory` or the
+/// environment variable `PROBE_AUTORUN=memory`. Several steps are separated by commas and run
+/// one after the other: `memory`, `burst`, `sustained`, and `idle` (does nothing). With any
+/// step the screen stays on for as long as the app is open.
+enum Autorun {
+    static func steps() -> [String] {
+        let raw = UserDefaults.standard.string(forKey: "autorun")
+            ?? ProcessInfo.processInfo.environment["PROBE_AUTORUN"] ?? ""
+        return raw.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .filter { !$0.isEmpty }
+    }
+}
+
 /// State and actions of the one screen. Work runs on a background thread; every published
 /// change is made on the main thread.
 final class ProbeModel: ObservableObject {
@@ -81,8 +96,17 @@ final class ProbeModel: ObservableObject {
     private var gpu: GPUProbe?
     private var observers: [NSObjectProtocol] = []
     private let work = DispatchQueue(label: "probe.work", qos: .userInitiated)
+    /// Launch steps still to run, and whether the sequence has started or ended (main thread).
+    private var autorunSteps: [String]
+    private var autorunStarted = false
+    private var autorunDone = false
+    /// Started from the Mac: keep the screen on so the phone cannot lock between steps.
+    private let keepAwake: Bool
 
     init() {
+        let steps = Autorun.steps()
+        autorunSteps = steps
+        keepAwake = !steps.isEmpty
         let log = ProbeLog.shared
         let avail = Double(Mem.available()) / Mem.mb
         let fp = Double(Mem.footprint()) / Mem.mb
@@ -98,9 +122,11 @@ final class ProbeModel: ObservableObject {
             "Device \(model), iOS \(os), physical \(fmt(phys, 0)) MB",
             "Available \(fmt(avail, 0)) MB + footprint \(fmt(fp, 0)) MB = limit estimate \(fmt(avail + fp, 0)) MB",
         ]
+        if !steps.isEmpty { infoLines.append("Started from the Mac: \(steps.joined(separator: ", "))") }
         log.add("launch", ["bundle_id": bundle, "model": model, "ios": os, "physical_mb": phys,
                            "available_mb": avail, "footprint_mb": fp, "limit_estimate_mb": avail + fp,
-                           "thermal": thermalName(ProcessInfo.processInfo.thermalState)])
+                           "thermal": thermalName(ProcessInfo.processInfo.thermalState),
+                           "autorun": steps.joined(separator: ",")])
         if let prev = MemoryTest.previousUnfinishedRun() {
             previousRun = prev.message
             log.add("previous_memtest_unfinished", ["message": prev.message, "log": prev.text])
@@ -140,7 +166,61 @@ final class ProbeModel: ObservableObject {
         ) { _ in ProbeLog.shared.add("app_resign_active") })
         observers.append(NotificationCenter.default.addObserver(
             forName: Notification.Name("UIApplicationDidBecomeActiveNotification"), object: nil, queue: .main
-        ) { _ in ProbeLog.shared.add("app_active") })
+        ) { [weak self] _ in
+            ProbeLog.shared.add("app_active")
+            self?.startAutorun()
+        })
+        // The app may already be active when this object is made; then the notification above
+        // has passed and never comes.
+        if !steps.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                let active = MainActor.assumeIsolated { UIApplication.shared.applicationState == .active }
+                if active { self?.startAutorun() }
+            }
+        }
+    }
+
+    // MARK: Steps given at launch
+
+    /// First time the app is active: start the launch steps after a short pause.
+    private func startAutorun() {
+        guard !autorunStarted, !autorunSteps.isEmpty else { return }
+        autorunStarted = true
+        setScreenAwake(true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.nextAutorunStep() }
+    }
+
+    private func nextAutorunStep() {
+        guard autorunStarted, !autorunDone, !busy else { return }
+        guard !autorunSteps.isEmpty else {
+            autorunDone = true
+            ProbeLog.shared.add("autorun_done")
+            ProbeLog.shared.save()
+            status += " | all steps from the Mac are done"
+            return
+        }
+        let step = autorunSteps.removeFirst()
+        ProbeLog.shared.add("autorun_step", ["step": step])
+        ProbeLog.shared.save()
+        switch step {
+        case "memory": testMemory()
+        case "burst": runBurst()
+        case "sustained": runSustained()
+        case "idle":
+            status = "Idle (started from the Mac)"
+            autorunStepEnded("idle")
+        default:
+            status = "Unknown step from the Mac: \(step)"
+            autorunStepEnded("unknown step \(step)")
+        }
+    }
+
+    /// Called on the main thread when a test ends, whoever started it.
+    private func autorunStepEnded(_ outcome: String) {
+        guard autorunStarted, !autorunDone else { return }
+        ProbeLog.shared.add("autorun_step_end", ["outcome": outcome])
+        ProbeLog.shared.save()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.nextAutorunStep() }
     }
 
     private func onMain(_ f: @escaping () -> Void) { DispatchQueue.main.async(execute: f) }
@@ -163,10 +243,11 @@ final class ProbeModel: ObservableObject {
 
     private func end(_ what: String) {
         ProbeLog.shared.save()
-        setScreenAwake(false)
+        setScreenAwake(keepAwake)
         onMain {
             self.busy = false
             self.status = what
+            self.autorunStepEnded(what)
         }
     }
 

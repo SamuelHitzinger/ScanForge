@@ -40,6 +40,15 @@ thermals, and the case as it is normally used. The screen stays on during runs.
 Run "Test memory" in both apps (SF Probe and SF Probe Big) to compare the limits. Run the GPU
 tests in one of them; take a screenshot of the summary at the end.
 
+### Starting a run from the Mac
+
+The tests can be started without touching the phone. Launch the app with the two arguments
+`-autorun <steps>` or with the environment variable `PROBE_AUTORUN=<steps>`; steps are
+`memory`, `burst`, `sustained` and `idle`, separated by commas, and run one after the other.
+With any step the screen stays on while the app is open, so the phone does not lock between
+steps. The log gets `autorun_step`, `autorun_step_end` and, after the last step, `autorun_done`.
+The phone has to be unlocked when the app is launched.
+
 A GPU run that is stopped, that leaves the foreground (lock screen, another app) or in which a
 GPU command buffer fails ends at once and is marked NOT VALID on screen and in the log
 (`"valid": false`, `stop_reason`). Run it again. Every rate sample is written to the log as it
