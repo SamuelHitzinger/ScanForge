@@ -1,0 +1,46 @@
+{
+  "bundle_id" : "com.scanforge.probe",
+  "events" : [
+    {
+      "autorun" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30,models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "available_mb" : 3369.8421783447266,
+      "bundle_id" : "com.scanforge.probe",
+      "event" : "launch",
+      "footprint_mb" : 6.1578216552734375,
+      "ios" : "27.2.1",
+      "limit_estimate_mb" : 3376,
+      "low_power_mode" : true,
+      "model" : "iPhone17,2",
+      "physical_mb" : 7622.015625,
+      "run_id" : "20261212-234752-4759",
+      "t_s" : 0.0039650416692893486,
+      "thermal" : "nominal",
+      "time" : "2026-12-12T22:48:32Z"
+    },
+    {
+      "event" : "app_active",
+      "run_id" : "20261212-234752-4759",
+      "t_s" : 0.37684654166878317,
+      "time" : "2026-12-12T22:48:33Z"
+    },
+    {
+      "args" : {
+        "iters" : "30",
+        "names" : "LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024",
+        "units" : "gpu+all+ane"
+      },
+      "count" : 2,
+      "event" : "autorun_step",
+      "index" : 0,
+      "limit_s" : 930,
+      "name" : "models",
+      "run_id" : "20261212-234752-4759",
+      "step" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 3.409438416667399,
+      "time" : "2026-12-12T22:48:36Z"
+    }
+  ],
+  "run_id" : "20261212-234752-4759"
+}

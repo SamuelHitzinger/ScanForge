@@ -1,0 +1,694 @@
+{
+  "note" : "synthetic inputs: times the models, not their results",
+  "records" : [
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 7.6387412858169553e-05,
+          "gpu" : 0.99992361258714124
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 1
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.094088792000547983,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 1,
+          "gpu" : 747
+        },
+        "structure" : "program"
+      },
+      "first_load_s" : 0.061703833001956809,
+      "first_predict_s" : 0.18622245900041889,
+      "inputs" : {
+        "cos0" : "array 1x256x64 type 65568",
+        "cos1" : "array 1x256x64 type 65568",
+        "desc0" : "array 1x256x128 type 65568",
+        "desc1" : "array 1x256x128 type 65568",
+        "mask0" : "array 1x256 type 65568",
+        "mask1" : "array 1x256 type 65568",
+        "sin0" : "array 1x256x64 type 65568",
+        "sin1" : "array 1x256x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 74.954902648925781,
+        "lifetime_peak_mb" : 74.954902648925781,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3301.0450973510742,
+        "peak_at_s" : 0.35435045899794204,
+        "peak_exact_mb" : 74.954902648925781,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 74.954902648925781,
+        "samples" : 7,
+        "seconds" : 0.35435079200033215,
+        "start_mb" : 12.673561096191406,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 75.517402648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3300.4357223510742,
+        "peak_at_s" : 0.076717542000551475,
+        "peak_exact_mb" : 76.064277648925781,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 75.564277648925781,
+        "samples" : 9,
+        "seconds" : 0.42969749999974738,
+        "start_mb" : 74.970527648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N256",
+      "predict_ms" : {
+        "max" : 13.271540999994613,
+        "mean" : 13.043730566520631,
+        "median" : 13.059749999229098,
+        "min" : 12.795124999684049,
+        "n" : 30,
+        "p90" : 13.17277910093253
+      },
+      "result" : "timed",
+      "second_load_s" : 0.0092585830025200266,
+      "source" : "documents_zip",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.2084281250026834,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "first_load_s" : 1.1828681250008231,
+      "first_predict_s" : 0.015036249998956919,
+      "inputs" : {
+        "cos0" : "array 1x256x64 type 65568",
+        "cos1" : "array 1x256x64 type 65568",
+        "desc0" : "array 1x256x128 type 65568",
+        "desc1" : "array 1x256x128 type 65568",
+        "mask0" : "array 1x256 type 65568",
+        "mask1" : "array 1x256 type 65568",
+        "sin0" : "array 1x256x64 type 65568",
+        "sin1" : "array 1x256x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 67.595527648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3308.4044723510742,
+        "peak_at_s" : 5.973357874998328,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 67.595527648925781,
+        "samples" : 119,
+        "seconds" : 5.973358040999301,
+        "start_mb" : 43.001754760742188,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 67.595527648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3308.4044723510742,
+        "peak_at_s" : 0,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 67.595527648925781,
+        "samples" : 3,
+        "seconds" : 0.15511362500183168,
+        "start_mb" : 67.595527648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N256",
+      "predict_ms" : {
+        "max" : 4.6376249993045349,
+        "mean" : 4.5339208000465687,
+        "median" : 4.5386255005723797,
+        "min" : 4.4567080003616866,
+        "n" : 30,
+        "p90" : 4.5937244012748124
+      },
+      "result" : "timed",
+      "second_load_s" : 1.5628394170016691,
+      "source" : "documents_zip",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.1702266250031244,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "first_load_s" : 1.56128491599884,
+      "first_predict_s" : 0.014521290999255143,
+      "inputs" : {
+        "cos0" : "array 1x256x64 type 65568",
+        "cos1" : "array 1x256x64 type 65568",
+        "desc0" : "array 1x256x128 type 65568",
+        "desc1" : "array 1x256x128 type 65568",
+        "mask0" : "array 1x256 type 65568",
+        "mask1" : "array 1x256 type 65568",
+        "sin0" : "array 1x256x64 type 65568",
+        "sin1" : "array 1x256x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 60.173652648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3309.1544723510742,
+        "peak_at_s" : 1.5610205420016428,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 66.845527648925781,
+        "samples" : 127,
+        "seconds" : 6.3288835839994135,
+        "start_mb" : 64.923652648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 60.673652648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3315.3263473510742,
+        "peak_at_s" : 0.032121542000822956,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 60.673652648925781,
+        "samples" : 3,
+        "seconds" : 0.14742587499858928,
+        "start_mb" : 60.173652648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N256",
+      "predict_ms" : {
+        "max" : 4.541833000985207,
+        "mean" : 4.4643666671618121,
+        "median" : 4.4638130020757671,
+        "min" : 4.3930000028922223,
+        "n" : 30,
+        "p90" : 4.5096125006239163
+      },
+      "result" : "timed",
+      "second_load_s" : 1.5785906249984691,
+      "source" : "documents_zip",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.0006875048283506792,
+          "gpu" : 0.99931249517164988
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 4,
+          "tile" : 3
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.10550137500104029,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 7,
+          "gpu" : 741
+        },
+        "structure" : "program"
+      },
+      "first_load_s" : 0.041483334000076866,
+      "first_predict_s" : 0.20228499999939231,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 73.892425537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3302.1075744628906,
+        "peak_at_s" : 0.36004079200210981,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 73.892425537109375,
+        "samples" : 7,
+        "seconds" : 0.36004104200037546,
+        "start_mb" : 23.689277648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 72.642425537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3301.0450744628906,
+        "peak_at_s" : 0.01958550000199466,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 74.954925537109375,
+        "samples" : 19,
+        "seconds" : 0.94405437500245171,
+        "start_mb" : 73.892425537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N512",
+      "predict_ms" : {
+        "max" : 30.285458000435028,
+        "mean" : 28.857509766627725,
+        "median" : 29.029625000475789,
+        "min" : 26.403374999063089,
+        "n" : 30,
+        "p90" : 29.499728899463662
+      },
+      "result" : "timed",
+      "second_load_s" : 0.0075555000003078021,
+      "source" : "documents_zip",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.253908541999408,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "first_load_s" : 1.6613606669998262,
+      "first_predict_s" : 0.027571792001253925,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 61.814300537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3314.1856994628906,
+        "peak_at_s" : 6.5580258749978384,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 61.814300537109375,
+        "samples" : 131,
+        "seconds" : 6.5580260419992555,
+        "start_mb" : 35.329902648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 61.673675537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3313.6856994628906,
+        "peak_at_s" : 0.054826208001031773,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 62.314300537109375,
+        "samples" : 11,
+        "seconds" : 0.5267289580006036,
+        "start_mb" : 61.814300537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N512",
+      "predict_ms" : {
+        "max" : 16.249666001385776,
+        "mean" : 15.945079100371609,
+        "median" : 15.927375001410837,
+        "min" : 15.843249999306863,
+        "n" : 30,
+        "p90" : 16.026499401050387
+      },
+      "result" : "timed",
+      "second_load_s" : 1.6105201670034148,
+      "source" : "documents_zip",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.206814207998832,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "first_load_s" : 1.5521303750028892,
+      "first_predict_s" : 0.025111791997915134,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 61.298675537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3314.7013244628906,
+        "peak_at_s" : 6.3673206249986833,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 61.298675537109375,
+        "samples" : 127,
+        "seconds" : 6.3673207499996352,
+        "start_mb" : 53.314277648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 62.220550537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3313.7013244628906,
+        "peak_at_s" : 0.055219082998519298,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 62.298675537109375,
+        "samples" : 11,
+        "seconds" : 0.52458462499998859,
+        "start_mb" : 61.298675537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N512",
+      "predict_ms" : {
+        "max" : 16.134208002767991,
+        "mean" : 15.887227799976245,
+        "median" : 15.874604499913403,
+        "min" : 15.818540996406227,
+        "n" : 30,
+        "p90" : 15.935303902006126
+      },
+      "result" : "timed",
+      "second_load_s" : 1.5787832910027646,
+      "source" : "documents_zip",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.00081600929368065198,
+          "gpu" : 0.9991839907063278
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 5,
+          "tile" : 4
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.10471858299933956,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 9,
+          "gpu" : 739
+        },
+        "structure" : "program"
+      },
+      "first_load_s" : 0.035782082999503473,
+      "first_predict_s" : 0.23169691700240946,
+      "inputs" : {
+        "cos0" : "array 1x1024x64 type 65568",
+        "cos1" : "array 1x1024x64 type 65568",
+        "desc0" : "array 1x1024x128 type 65568",
+        "desc1" : "array 1x1024x128 type 65568",
+        "mask0" : "array 1x1024 type 65568",
+        "mask1" : "array 1x1024 type 65568",
+        "sin0" : "array 1x1024x64 type 65568",
+        "sin1" : "array 1x1024x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 85.533073425292969,
+        "lifetime_peak_mb" : 85.533073425292969,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3290.466926574707,
+        "peak_at_s" : 0.32716270899982192,
+        "peak_exact_mb" : 85.533073425292969,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 85.533073425292969,
+        "samples" : 8,
+        "seconds" : 0.38338141699932748,
+        "start_mb" : 29.908027648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 85.126823425292969,
+        "lifetime_peak_mb" : 87.767448425292969,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3288.357551574707,
+        "peak_at_s" : 0.04345445799845038,
+        "peak_exact_mb" : 87.767448425292969,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 87.642448425292969,
+        "samples" : 42,
+        "seconds" : 2.1222797919981531,
+        "start_mb" : 85.533073425292969,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N1024",
+      "predict_ms" : {
+        "max" : 66.188957996928366,
+        "mean" : 64.529054133163299,
+        "median" : 64.482812500500586,
+        "min" : 63.310707999335136,
+        "n" : 30,
+        "p90" : 65.402887501113582
+      },
+      "result" : "timed",
+      "second_load_s" : 0.007975583997904323,
+      "source" : "documents_zip",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.2768548749991169,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "first_load_s" : 8.9454277920012828,
+      "first_predict_s" : 0.071057375000236789,
+      "inputs" : {
+        "cos0" : "array 1x1024x64 type 65568",
+        "cos1" : "array 1x1024x64 type 65568",
+        "desc0" : "array 1x1024x128 type 65568",
+        "desc1" : "array 1x1024x128 type 65568",
+        "mask0" : "array 1x1024 type 65568",
+        "mask1" : "array 1x1024 type 65568",
+        "sin0" : "array 1x1024x64 type 65568",
+        "sin1" : "array 1x1024x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 89.845550537109375,
+        "lifetime_peak_mb" : 91.861175537109375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3286.1388244628906,
+        "peak_at_s" : 13.904185207997216,
+        "peak_exact_mb" : 91.861175537109375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 89.861175537109375,
+        "samples" : 279,
+        "seconds" : 13.950778708000144,
+        "start_mb" : 40.345527648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 93.814300537109375,
+        "lifetime_peak_mb" : 93.845550537109375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3282.1544494628906,
+        "peak_at_s" : 0.10333225000067614,
+        "peak_exact_mb" : 93.845550537109375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 93.845550537109375,
+        "samples" : 39,
+        "seconds" : 1.9265457500005141,
+        "start_mb" : 89.845550537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N1024",
+      "predict_ms" : {
+        "max" : 59.122999999090098,
+        "mean" : 58.337213700360735,
+        "median" : 58.286875000703731,
+        "min" : 57.9274580013589,
+        "n" : 30,
+        "p90" : 58.647012500296114
+      },
+      "result" : "timed",
+      "second_load_s" : 1.6524566250009229,
+      "source" : "documents_zip",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.263901791000535,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "first_load_s" : 1.6289253329996427,
+      "first_predict_s" : 0.062535334000131115,
+      "inputs" : {
+        "cos0" : "array 1x1024x64 type 65568",
+        "cos1" : "array 1x1024x64 type 65568",
+        "desc0" : "array 1x1024x128 type 65568",
+        "desc1" : "array 1x1024x128 type 65568",
+        "mask0" : "array 1x1024 type 65568",
+        "mask1" : "array 1x1024 type 65568",
+        "sin0" : "array 1x1024x64 type 65568",
+        "sin1" : "array 1x1024x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 97.111175537109375,
+        "lifetime_peak_mb" : 99.126800537109375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3278.8731994628906,
+        "peak_at_s" : 6.5785430830001133,
+        "peak_exact_mb" : 99.126800537109375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 97.126800537109375,
+        "samples" : 132,
+        "seconds" : 6.5947554169979412,
+        "start_mb" : 93.423652648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 99.626800537109375,
+        "lifetime_peak_mb" : 101.11117553710938,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3274.8888244628906,
+        "peak_at_s" : 0.083160666999901878,
+        "peak_exact_mb" : 101.11117553710938,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 101.11117553710938,
+        "samples" : 39,
+        "seconds" : 1.9370091249984398,
+        "start_mb" : 97.111175537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N1024",
+      "predict_ms" : {
+        "max" : 59.414915998786455,
+        "mean" : 58.731815233356123,
+        "median" : 58.646895500714891,
+        "min" : 58.319584000855684,
+        "n" : 30,
+        "p90" : 59.156091600743821
+      },
+      "result" : "timed",
+      "second_load_s" : 1.6348064160010836,
+      "source" : "documents_zip",
+      "units" : "cpuAndNeuralEngine"
+    }
+  ],
+  "step" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30"
+}

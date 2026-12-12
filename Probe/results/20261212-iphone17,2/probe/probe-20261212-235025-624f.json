@@ -1,0 +1,2800 @@
+{
+  "bundle_id" : "com.scanforge.probe",
+  "events" : [
+    {
+      "autorun" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30,models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "available_mb" : 3369.8578262329102,
+      "bundle_id" : "com.scanforge.probe",
+      "event" : "launch",
+      "footprint_mb" : 6.1421737670898438,
+      "ios" : "27.2.1",
+      "limit_estimate_mb" : 3376,
+      "low_power_mode" : false,
+      "model" : "iPhone17,2",
+      "physical_mb" : 7622.015625,
+      "run_id" : "20261212-235025-624f",
+      "t_s" : 0.0042299166671000421,
+      "thermal" : "nominal",
+      "time" : "2026-12-12T22:50:38Z"
+    },
+    {
+      "event" : "app_active",
+      "run_id" : "20261212-235025-624f",
+      "t_s" : 0.4131886666691571,
+      "time" : "2026-12-12T22:50:38Z"
+    },
+    {
+      "args" : {
+        "iters" : "30",
+        "names" : "LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024",
+        "units" : "gpu+all+ane"
+      },
+      "count" : 2,
+      "event" : "autorun_step",
+      "index" : 0,
+      "limit_s" : 930,
+      "name" : "models",
+      "run_id" : "20261212-235025-624f",
+      "step" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 3.4636806250018708,
+      "time" : "2026-12-12T22:50:41Z"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compiled_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Library\/Application Support\/ProbeModels\/compiled\/LightGlueF16_B1N256-aeda80b48b4061ce.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "LightGlueF16_B1N256",
+      "run_id" : "20261212-235025-624f",
+      "source" : "documents_zip",
+      "source_bytes" : 25323787,
+      "source_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Documents\/models\/LightGlueF16_B1N256.mlpackage.zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 3.4737099583362578,
+      "time" : "2026-12-12T22:50:41Z",
+      "unpack_s" : 0
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 7.6387412858169553e-05,
+          "gpu" : 0.99992361258714124
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 1
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.094088792000547983,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 1,
+          "gpu" : 747
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.061703833001956809,
+      "first_predict_s" : 0.18622245900041889,
+      "memory" : {
+        "end_mb" : 74.954902648925781,
+        "lifetime_peak_mb" : 74.954902648925781,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3301.0450973510742,
+        "peak_at_s" : 0.35435045899794204,
+        "peak_exact_mb" : 74.954902648925781,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 74.954902648925781,
+        "samples" : 7,
+        "seconds" : 0.35435079200033215,
+        "start_mb" : 12.673561096191406,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N256",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.0092585830025200266,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 3.8281516666684183,
+      "time" : "2026-12-12T22:50:42Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 7.6387412858169553e-05,
+          "gpu" : 0.99992361258714124
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 1
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.094088792000547983,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 1,
+          "gpu" : 747
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.061703833001956809,
+      "first_predict_s" : 0.18622245900041889,
+      "inputs" : {
+        "cos0" : "array 1x256x64 type 65568",
+        "cos1" : "array 1x256x64 type 65568",
+        "desc0" : "array 1x256x128 type 65568",
+        "desc1" : "array 1x256x128 type 65568",
+        "mask0" : "array 1x256 type 65568",
+        "mask1" : "array 1x256 type 65568",
+        "sin0" : "array 1x256x64 type 65568",
+        "sin1" : "array 1x256x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 74.954902648925781,
+        "lifetime_peak_mb" : 74.954902648925781,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3301.0450973510742,
+        "peak_at_s" : 0.35435045899794204,
+        "peak_exact_mb" : 74.954902648925781,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 74.954902648925781,
+        "samples" : 7,
+        "seconds" : 0.35435079200033215,
+        "start_mb" : 12.673561096191406,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 75.517402648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3300.4357223510742,
+        "peak_at_s" : 0.076717542000551475,
+        "peak_exact_mb" : 76.064277648925781,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 75.564277648925781,
+        "samples" : 9,
+        "seconds" : 0.42969749999974738,
+        "start_mb" : 74.970527648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N256",
+      "predict_ms" : {
+        "max" : 13.271540999994613,
+        "mean" : 13.043730566520631,
+        "median" : 13.059749999229098,
+        "min" : 12.795124999684049,
+        "n" : 30,
+        "p90" : 13.17277910093253
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.0092585830025200266,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 4.257919875002699,
+      "time" : "2026-12-12T22:50:42Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.2084281250026834,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 1.1828681250008231,
+      "first_predict_s" : 0.015036249998956919,
+      "memory" : {
+        "end_mb" : 67.595527648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3308.4044723510742,
+        "peak_at_s" : 5.973357874998328,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 67.595527648925781,
+        "samples" : 119,
+        "seconds" : 5.973358040999301,
+        "start_mb" : 43.001754760742188,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N256",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.5628394170016691,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 10.235697833333688,
+      "time" : "2026-12-12T22:50:48Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.2084281250026834,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 1.1828681250008231,
+      "first_predict_s" : 0.015036249998956919,
+      "inputs" : {
+        "cos0" : "array 1x256x64 type 65568",
+        "cos1" : "array 1x256x64 type 65568",
+        "desc0" : "array 1x256x128 type 65568",
+        "desc1" : "array 1x256x128 type 65568",
+        "mask0" : "array 1x256 type 65568",
+        "mask1" : "array 1x256 type 65568",
+        "sin0" : "array 1x256x64 type 65568",
+        "sin1" : "array 1x256x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 67.595527648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3308.4044723510742,
+        "peak_at_s" : 5.973357874998328,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 67.595527648925781,
+        "samples" : 119,
+        "seconds" : 5.973358040999301,
+        "start_mb" : 43.001754760742188,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 67.595527648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3308.4044723510742,
+        "peak_at_s" : 0,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 67.595527648925781,
+        "samples" : 3,
+        "seconds" : 0.15511362500183168,
+        "start_mb" : 67.595527648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N256",
+      "predict_ms" : {
+        "max" : 4.6376249993045349,
+        "mean" : 4.5339208000465687,
+        "median" : 4.5386255005723797,
+        "min" : 4.4567080003616866,
+        "n" : 30,
+        "p90" : 4.5937244012748124
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.5628394170016691,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 10.390849958334002,
+      "time" : "2026-12-12T22:50:48Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.1702266250031244,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 1.56128491599884,
+      "first_predict_s" : 0.014521290999255143,
+      "memory" : {
+        "end_mb" : 60.173652648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3309.1544723510742,
+        "peak_at_s" : 1.5610205420016428,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 66.845527648925781,
+        "samples" : 127,
+        "seconds" : 6.3288835839994135,
+        "start_mb" : 64.923652648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N256",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.5785906249984691,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 16.721960708335246,
+      "time" : "2026-12-12T22:50:55Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.1702266250031244,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 1.56128491599884,
+      "first_predict_s" : 0.014521290999255143,
+      "inputs" : {
+        "cos0" : "array 1x256x64 type 65568",
+        "cos1" : "array 1x256x64 type 65568",
+        "desc0" : "array 1x256x128 type 65568",
+        "desc1" : "array 1x256x128 type 65568",
+        "mask0" : "array 1x256 type 65568",
+        "mask1" : "array 1x256 type 65568",
+        "sin0" : "array 1x256x64 type 65568",
+        "sin1" : "array 1x256x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 60.173652648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3309.1544723510742,
+        "peak_at_s" : 1.5610205420016428,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 66.845527648925781,
+        "samples" : 127,
+        "seconds" : 6.3288835839994135,
+        "start_mb" : 64.923652648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 60.673652648925781,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3315.3263473510742,
+        "peak_at_s" : 0.032121542000822956,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 60.673652648925781,
+        "samples" : 3,
+        "seconds" : 0.14742587499858928,
+        "start_mb" : 60.173652648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N256",
+      "predict_ms" : {
+        "max" : 4.541833000985207,
+        "mean" : 4.4643666671618121,
+        "median" : 4.4638130020757671,
+        "min" : 4.3930000028922223,
+        "n" : 30,
+        "p90" : 4.5096125006239163
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.5785906249984691,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 16.869428083333332,
+      "time" : "2026-12-12T22:50:55Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compiled_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Library\/Application Support\/ProbeModels\/compiled\/LightGlueF16_B1N512-aeda80b48b4061ce.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "LightGlueF16_B1N512",
+      "run_id" : "20261212-235025-624f",
+      "source" : "documents_zip",
+      "source_bytes" : 25323787,
+      "source_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Documents\/models\/LightGlueF16_B1N512.mlpackage.zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 16.875228458335187,
+      "time" : "2026-12-12T22:50:55Z",
+      "unpack_s" : 0
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.0006875048283506792,
+          "gpu" : 0.99931249517164988
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 4,
+          "tile" : 3
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.10550137500104029,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 7,
+          "gpu" : 741
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.041483334000076866,
+      "first_predict_s" : 0.20228499999939231,
+      "memory" : {
+        "end_mb" : 73.892425537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3302.1075744628906,
+        "peak_at_s" : 0.36004079200210981,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 73.892425537109375,
+        "samples" : 7,
+        "seconds" : 0.36004104200037546,
+        "start_mb" : 23.689277648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N512",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.0075555000003078021,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 17.235311958334933,
+      "time" : "2026-12-12T22:50:55Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.0006875048283506792,
+          "gpu" : 0.99931249517164988
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 4,
+          "tile" : 3
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.10550137500104029,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 7,
+          "gpu" : 741
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.041483334000076866,
+      "first_predict_s" : 0.20228499999939231,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 73.892425537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3302.1075744628906,
+        "peak_at_s" : 0.36004079200210981,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 73.892425537109375,
+        "samples" : 7,
+        "seconds" : 0.36004104200037546,
+        "start_mb" : 23.689277648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 72.642425537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3301.0450744628906,
+        "peak_at_s" : 0.01958550000199466,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 74.954925537109375,
+        "samples" : 19,
+        "seconds" : 0.94405437500245171,
+        "start_mb" : 73.892425537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N512",
+      "predict_ms" : {
+        "max" : 30.285458000435028,
+        "mean" : 28.857509766627725,
+        "median" : 29.029625000475789,
+        "min" : 26.403374999063089,
+        "n" : 30,
+        "p90" : 29.499728899463662
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.0075555000003078021,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 18.179469541668368,
+      "time" : "2026-12-12T22:50:56Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "event" : "thermal_change",
+      "run_id" : "20261212-235025-624f",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 24.507750208333164,
+      "thermal" : "fair",
+      "time" : "2026-12-12T22:51:03Z"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.253908541999408,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 1.6613606669998262,
+      "first_predict_s" : 0.027571792001253925,
+      "memory" : {
+        "end_mb" : 61.814300537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3314.1856994628906,
+        "peak_at_s" : 6.5580258749978384,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 61.814300537109375,
+        "samples" : 131,
+        "seconds" : 6.5580260419992555,
+        "start_mb" : 35.329902648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N512",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.6105201670034148,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 24.753106291667791,
+      "time" : "2026-12-12T22:51:03Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.253908541999408,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 1.6613606669998262,
+      "first_predict_s" : 0.027571792001253925,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 61.814300537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3314.1856994628906,
+        "peak_at_s" : 6.5580258749978384,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 61.814300537109375,
+        "samples" : 131,
+        "seconds" : 6.5580260419992555,
+        "start_mb" : 35.329902648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 61.673675537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3313.6856994628906,
+        "peak_at_s" : 0.054826208001031773,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 62.314300537109375,
+        "samples" : 11,
+        "seconds" : 0.5267289580006036,
+        "start_mb" : 61.814300537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N512",
+      "predict_ms" : {
+        "max" : 16.249666001385776,
+        "mean" : 15.945079100371609,
+        "median" : 15.927375001410837,
+        "min" : 15.843249999306863,
+        "n" : 30,
+        "p90" : 16.026499401050387
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.6105201670034148,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 25.279876625001634,
+      "time" : "2026-12-12T22:51:03Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.206814207998832,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 1.5521303750028892,
+      "first_predict_s" : 0.025111791997915134,
+      "memory" : {
+        "end_mb" : 61.298675537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3314.7013244628906,
+        "peak_at_s" : 6.3673206249986833,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 61.298675537109375,
+        "samples" : 127,
+        "seconds" : 6.3673207499996352,
+        "start_mb" : 53.314277648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N512",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.5787832910027646,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 31.649658500002261,
+      "time" : "2026-12-12T22:51:10Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.206814207998832,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 1.5521303750028892,
+      "first_predict_s" : 0.025111791997915134,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 61.298675537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3314.7013244628906,
+        "peak_at_s" : 6.3673206249986833,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 61.298675537109375,
+        "samples" : 127,
+        "seconds" : 6.3673207499996352,
+        "start_mb" : 53.314277648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 62.220550537109375,
+        "lifetime_peak_mb" : 76.064277648925781,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3313.7013244628906,
+        "peak_at_s" : 0.055219082998519298,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 62.298675537109375,
+        "samples" : 11,
+        "seconds" : 0.52458462499998859,
+        "start_mb" : 61.298675537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N512",
+      "predict_ms" : {
+        "max" : 16.134208002767991,
+        "mean" : 15.887227799976245,
+        "median" : 15.874604499913403,
+        "min" : 15.818540996406227,
+        "n" : 30,
+        "p90" : 15.935303902006126
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.5787832910027646,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 32.174283791668131,
+      "time" : "2026-12-12T22:51:10Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compiled_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Library\/Application Support\/ProbeModels\/compiled\/LightGlueF16_B1N1024-49a07d55c22af874.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "LightGlueF16_B1N1024",
+      "run_id" : "20261212-235025-624f",
+      "source" : "documents_zip",
+      "source_bytes" : 25323793,
+      "source_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Documents\/models\/LightGlueF16_B1N1024.mlpackage.zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 32.177677750001749,
+      "time" : "2026-12-12T22:51:10Z",
+      "unpack_s" : 0
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.00081600929368065198,
+          "gpu" : 0.9991839907063278
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 5,
+          "tile" : 4
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.10471858299933956,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 9,
+          "gpu" : 739
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.035782082999503473,
+      "first_predict_s" : 0.23169691700240946,
+      "memory" : {
+        "end_mb" : 85.533073425292969,
+        "lifetime_peak_mb" : 85.533073425292969,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3290.466926574707,
+        "peak_at_s" : 0.32716270899982192,
+        "peak_exact_mb" : 85.533073425292969,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 85.533073425292969,
+        "samples" : 8,
+        "seconds" : 0.38338141699932748,
+        "start_mb" : 29.908027648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N1024",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.007975583997904323,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 32.561109083333577,
+      "time" : "2026-12-12T22:51:11Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.00081600929368065198,
+          "gpu" : 0.9991839907063278
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 5,
+          "tile" : 4
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.10471858299933956,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 9,
+          "gpu" : 739
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.035782082999503473,
+      "first_predict_s" : 0.23169691700240946,
+      "inputs" : {
+        "cos0" : "array 1x1024x64 type 65568",
+        "cos1" : "array 1x1024x64 type 65568",
+        "desc0" : "array 1x1024x128 type 65568",
+        "desc1" : "array 1x1024x128 type 65568",
+        "mask0" : "array 1x1024 type 65568",
+        "mask1" : "array 1x1024 type 65568",
+        "sin0" : "array 1x1024x64 type 65568",
+        "sin1" : "array 1x1024x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 85.533073425292969,
+        "lifetime_peak_mb" : 85.533073425292969,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3290.466926574707,
+        "peak_at_s" : 0.32716270899982192,
+        "peak_exact_mb" : 85.533073425292969,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 85.533073425292969,
+        "samples" : 8,
+        "seconds" : 0.38338141699932748,
+        "start_mb" : 29.908027648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 85.126823425292969,
+        "lifetime_peak_mb" : 87.767448425292969,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3288.357551574707,
+        "peak_at_s" : 0.04345445799845038,
+        "peak_exact_mb" : 87.767448425292969,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 87.642448425292969,
+        "samples" : 42,
+        "seconds" : 2.1222797919981531,
+        "start_mb" : 85.533073425292969,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N1024",
+      "predict_ms" : {
+        "max" : 66.188957996928366,
+        "mean" : 64.529054133163299,
+        "median" : 64.482812500500586,
+        "min" : 63.310707999335136,
+        "n" : 30,
+        "p90" : 65.402887501113582
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.007975583997904323,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 34.683547041666316,
+      "time" : "2026-12-12T22:51:13Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.2768548749991169,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 8.9454277920012828,
+      "first_predict_s" : 0.071057375000236789,
+      "memory" : {
+        "end_mb" : 89.845550537109375,
+        "lifetime_peak_mb" : 91.861175537109375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3286.1388244628906,
+        "peak_at_s" : 13.904185207997216,
+        "peak_exact_mb" : 91.861175537109375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 89.861175537109375,
+        "samples" : 279,
+        "seconds" : 13.950778708000144,
+        "start_mb" : 40.345527648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N1024",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.6524566250009229,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 48.651503208333452,
+      "time" : "2026-12-12T22:51:27Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.2768548749991169,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 8.9454277920012828,
+      "first_predict_s" : 0.071057375000236789,
+      "inputs" : {
+        "cos0" : "array 1x1024x64 type 65568",
+        "cos1" : "array 1x1024x64 type 65568",
+        "desc0" : "array 1x1024x128 type 65568",
+        "desc1" : "array 1x1024x128 type 65568",
+        "mask0" : "array 1x1024 type 65568",
+        "mask1" : "array 1x1024 type 65568",
+        "sin0" : "array 1x1024x64 type 65568",
+        "sin1" : "array 1x1024x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 89.845550537109375,
+        "lifetime_peak_mb" : 91.861175537109375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3286.1388244628906,
+        "peak_at_s" : 13.904185207997216,
+        "peak_exact_mb" : 91.861175537109375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 89.861175537109375,
+        "samples" : 279,
+        "seconds" : 13.950778708000144,
+        "start_mb" : 40.345527648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 93.814300537109375,
+        "lifetime_peak_mb" : 93.845550537109375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3282.1544494628906,
+        "peak_at_s" : 0.10333225000067614,
+        "peak_exact_mb" : 93.845550537109375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 93.845550537109375,
+        "samples" : 39,
+        "seconds" : 1.9265457500005141,
+        "start_mb" : 89.845550537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N1024",
+      "predict_ms" : {
+        "max" : 59.122999999090098,
+        "mean" : 58.337213700360735,
+        "median" : 58.286875000703731,
+        "min" : 57.9274580013589,
+        "n" : 30,
+        "p90" : 58.647012500296114
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.6524566250009229,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 50.578091041668813,
+      "time" : "2026-12-12T22:51:29Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.263901791000535,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 1.6289253329996427,
+      "first_predict_s" : 0.062535334000131115,
+      "memory" : {
+        "end_mb" : 97.111175537109375,
+        "lifetime_peak_mb" : 99.126800537109375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3278.8731994628906,
+        "peak_at_s" : 6.5785430830001133,
+        "peak_exact_mb" : 99.126800537109375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 97.126800537109375,
+        "samples" : 132,
+        "seconds" : 6.5947554169979412,
+        "start_mb" : 93.423652648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N1024",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.6348064160010836,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 57.175184458334115,
+      "time" : "2026-12-12T22:51:35Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 3.263901791000535,
+        "ops" : 748,
+        "ops_by_device" : {
+          "ane" : 700,
+          "none" : 48
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 1.6289253329996427,
+      "first_predict_s" : 0.062535334000131115,
+      "inputs" : {
+        "cos0" : "array 1x1024x64 type 65568",
+        "cos1" : "array 1x1024x64 type 65568",
+        "desc0" : "array 1x1024x128 type 65568",
+        "desc1" : "array 1x1024x128 type 65568",
+        "mask0" : "array 1x1024 type 65568",
+        "mask1" : "array 1x1024 type 65568",
+        "sin0" : "array 1x1024x64 type 65568",
+        "sin1" : "array 1x1024x64 type 65568"
+      },
+      "iters" : 30,
+      "memory" : {
+        "end_mb" : 97.111175537109375,
+        "lifetime_peak_mb" : 99.126800537109375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3278.8731994628906,
+        "peak_at_s" : 6.5785430830001133,
+        "peak_exact_mb" : 99.126800537109375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 97.126800537109375,
+        "samples" : 132,
+        "seconds" : 6.5947554169979412,
+        "start_mb" : 93.423652648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 99.626800537109375,
+        "lifetime_peak_mb" : 101.11117553710938,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3274.8888244628906,
+        "peak_at_s" : 0.083160666999901878,
+        "peak_exact_mb" : 101.11117553710938,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 101.11117553710938,
+        "samples" : 39,
+        "seconds" : 1.9370091249984398,
+        "start_mb" : 97.111175537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1N1024",
+      "predict_ms" : {
+        "max" : 59.414915998786455,
+        "mean" : 58.731815233356123,
+        "median" : 58.646895500714891,
+        "min" : 58.319584000855684,
+        "n" : 30,
+        "p90" : 59.156091600743821
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 1.6348064160010836,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 59.112241625000024,
+      "time" : "2026-12-12T22:51:37Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "bytes" : 22687,
+      "event" : "out_file",
+      "file" : "out\/20261212-235025-624f\/models-0.json",
+      "run_id" : "20261212-235025-624f",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "t_s" : 59.116606875002617,
+      "time" : "2026-12-12T22:51:37Z"
+    },
+    {
+      "event" : "autorun_step_end",
+      "failures" : 0,
+      "index" : 0,
+      "invalid_reasons" : [
+
+      ],
+      "limit_s" : 930,
+      "memory" : {
+        "end_mb" : 26.939277648925781,
+        "lifetime_peak_mb" : 101.11117553710938,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3274.8888244628906,
+        "peak_at_s" : 53.790159542000765,
+        "peak_exact_mb" : 101.11117553710938,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 101.11117553710938,
+        "samples" : 1113,
+        "seconds" : 55.650138042001345,
+        "start_mb" : 12.611061096191406,
+        "warnings" : 0
+      },
+      "name" : "models",
+      "outcome" : "models: 9 model\/setting pairs timed, 0 refused by their setting, 0 models missing or not compiled",
+      "refused" : 0,
+      "run_id" : "20261212-235025-624f",
+      "seconds" : 55.649990834001073,
+      "status" : "ok",
+      "step" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "step_index" : 0,
+      "step_name" : "models:names=LightGlueF16_B1N256+LightGlueF16_B1N512+LightGlueF16_B1N1024:units=gpu+all+ane:iters=30",
+      "stop_reason" : null,
+      "t_s" : 59.118398375001561,
+      "time" : "2026-12-12T22:51:37Z",
+      "timed" : 9,
+      "valid" : true
+    },
+    {
+      "args" : {
+        "iters" : "20",
+        "names" : "LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16",
+        "units" : "gpu+all"
+      },
+      "count" : 2,
+      "event" : "autorun_step",
+      "index" : 1,
+      "limit_s" : 1020,
+      "name" : "models",
+      "run_id" : "20261212-235025-624f",
+      "step" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 61.125407999999879,
+      "time" : "2026-12-12T22:51:39Z"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10624416700011352,
+      "compiled_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Library\/Application Support\/ProbeModels\/compiled\/LightGlueF32_B1N512-6543c964744b7728.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "LightGlueF32_B1N512",
+      "run_id" : "20261212-235025-624f",
+      "source" : "documents_zip",
+      "source_bytes" : 50366872,
+      "source_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Documents\/models\/LightGlueF32_B1N512.mlpackage.zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 61.493692500000179,
+      "time" : "2026-12-12T22:51:40Z",
+      "unpack_s" : 0.24440937499821302
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10624416700011352,
+      "compute_plan" : {
+        "const_ops" : 682,
+        "cost_by_device" : {
+          "cpu" : 0.0001956597731120377,
+          "gpu" : 0.99980434022688203
+        },
+        "cpu_op_types" : {
+          "tile" : 1
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.45905858300102409,
+        "ops" : 736,
+        "ops_by_device" : {
+          "cpu" : 1,
+          "gpu" : 735
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.27541874999951688,
+      "first_predict_s" : 1.1293531669980439,
+      "memory" : {
+        "end_mb" : 87.908119201660156,
+        "lifetime_peak_mb" : 101.11117553710938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3288.0918807983398,
+        "peak_at_s" : 1.8787241249992803,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 87.908119201660156,
+        "samples" : 38,
+        "seconds" : 1.8787244170016493,
+        "start_mb" : 71.829948425292969,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF32_B1N512",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.011771916997531662,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 63.372465791668219,
+      "time" : "2026-12-12T22:51:41Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10624416700011352,
+      "compute_plan" : {
+        "const_ops" : 682,
+        "cost_by_device" : {
+          "cpu" : 0.0001956597731120377,
+          "gpu" : 0.99980434022688203
+        },
+        "cpu_op_types" : {
+          "tile" : 1
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.45905858300102409,
+        "ops" : 736,
+        "ops_by_device" : {
+          "cpu" : 1,
+          "gpu" : 735
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.27541874999951688,
+      "first_predict_s" : 1.1293531669980439,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 87.908119201660156,
+        "lifetime_peak_mb" : 101.11117553710938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3288.0918807983398,
+        "peak_at_s" : 1.8787241249992803,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 87.908119201660156,
+        "samples" : 38,
+        "seconds" : 1.8787244170016493,
+        "start_mb" : 71.829948425292969,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 83.329971313476562,
+        "lifetime_peak_mb" : 101.11117553710938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3287.9512557983398,
+        "peak_at_s" : 0.081746708001446677,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 88.048744201660156,
+        "samples" : 17,
+        "seconds" : 0.84549695800160407,
+        "start_mb" : 87.908119201660156,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF32_B1N512",
+      "predict_ms" : {
+        "max" : 40.899625000747619,
+        "mean" : 36.888045900013822,
+        "median" : 36.962041498554754,
+        "min" : 33.589665999897989,
+        "n" : 20,
+        "p90" : 37.950833698778297
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.011771916997531662,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 64.218078583333408,
+      "time" : "2026-12-12T22:51:42Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10624416700011352,
+      "compute_plan" : {
+        "const_ops" : 682,
+        "cost_by_device" : {
+          "gpu" : 0.99999999999999445
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.74675079200096661,
+        "ops" : 736,
+        "ops_by_device" : {
+          "gpu" : 736
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.47378995799954282,
+      "first_predict_s" : 0.20583300000362215,
+      "memory" : {
+        "end_mb" : 83.220573425292969,
+        "lifetime_peak_mb" : 101.11117553710938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3292.779426574707,
+        "peak_at_s" : 1.4690514579997398,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 83.220573425292969,
+        "samples" : 30,
+        "seconds" : 1.4782537499995669,
+        "start_mb" : 39.111152648925781,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF32_B1N512",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.040363625001191394,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 65.713948791668372,
+      "time" : "2026-12-12T22:51:44Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10624416700011352,
+      "compute_plan" : {
+        "const_ops" : 682,
+        "cost_by_device" : {
+          "gpu" : 0.99999999999999445
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.74675079200096661,
+        "ops" : 736,
+        "ops_by_device" : {
+          "gpu" : 736
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.47378995799954282,
+      "first_predict_s" : 0.20583300000362215,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 83.220573425292969,
+        "lifetime_peak_mb" : 101.11117553710938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3292.779426574707,
+        "peak_at_s" : 1.4690514579997398,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 83.220573425292969,
+        "samples" : 30,
+        "seconds" : 1.4782537499995669,
+        "start_mb" : 39.111152648925781,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 80.986198425292969,
+        "lifetime_peak_mb" : 101.11117553710938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3291.763801574707,
+        "peak_at_s" : 0.040485541998350527,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 84.236198425292969,
+        "samples" : 16,
+        "seconds" : 0.83271966699976474,
+        "start_mb" : 83.220573425292969,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF32_B1N512",
+      "predict_ms" : {
+        "max" : 37.339083002734696,
+        "mean" : 36.62460830018972,
+        "median" : 36.997937999331043,
+        "min" : 33.671000001049833,
+        "n" : 20,
+        "p90" : 37.220274999344838
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.040363625001191394,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 66.546794708334346,
+      "time" : "2026-12-12T22:51:45Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.092377250002755318,
+      "compiled_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Library\/Application Support\/ProbeModels\/compiled\/LightGlueF32_B1N1024-710bf374b1c3abb4.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "LightGlueF32_B1N1024",
+      "run_id" : "20261212-235025-624f",
+      "source" : "documents_zip",
+      "source_bytes" : 50366878,
+      "source_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Documents\/models\/LightGlueF32_B1N1024.mlpackage.zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 66.886406125002395,
+      "time" : "2026-12-12T22:51:45Z",
+      "unpack_s" : 0.22552387500036275
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.092377250002755318,
+      "compute_plan" : {
+        "const_ops" : 682,
+        "cost_by_device" : {
+          "cpu" : 0.00023577506095928926,
+          "gpu" : 0.99976422493903661
+        },
+        "cpu_op_types" : {
+          "tile" : 1
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.47849270900042029,
+        "ops" : 736,
+        "ops_by_device" : {
+          "cpu" : 1,
+          "gpu" : 735
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.28993629199976567,
+      "first_predict_s" : 0.27315133400043123,
+      "memory" : {
+        "end_mb" : 151.12686920166016,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3214.8731307983398,
+        "peak_at_s" : 0.96832154199728393,
+        "peak_exact_mb" : 161.12686920166016,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 161.12686920166016,
+        "samples" : 21,
+        "seconds" : 1.0584984169981908,
+        "start_mb" : 85.204948425292969,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF32_B1N1024",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.013598875000752741,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 67.944982958335459,
+      "time" : "2026-12-12T22:51:46Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.092377250002755318,
+      "compute_plan" : {
+        "const_ops" : 682,
+        "cost_by_device" : {
+          "cpu" : 0.00023577506095928926,
+          "gpu" : 0.99976422493903661
+        },
+        "cpu_op_types" : {
+          "tile" : 1
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.47849270900042029,
+        "ops" : 736,
+        "ops_by_device" : {
+          "cpu" : 1,
+          "gpu" : 735
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.28993629199976567,
+      "first_predict_s" : 0.27315133400043123,
+      "inputs" : {
+        "cos0" : "array 1x1024x64 type 65568",
+        "cos1" : "array 1x1024x64 type 65568",
+        "desc0" : "array 1x1024x128 type 65568",
+        "desc1" : "array 1x1024x128 type 65568",
+        "mask0" : "array 1x1024 type 65568",
+        "mask1" : "array 1x1024 type 65568",
+        "sin0" : "array 1x1024x64 type 65568",
+        "sin1" : "array 1x1024x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 151.12686920166016,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3214.8731307983398,
+        "peak_at_s" : 0.96832154199728393,
+        "peak_exact_mb" : 161.12686920166016,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 161.12686920166016,
+        "samples" : 21,
+        "seconds" : 1.0584984169981908,
+        "start_mb" : 85.204948425292969,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 104.62686920166016,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3220.7793579101562,
+        "peak_at_s" : 0.009586415999365272,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 155.22064208984375,
+        "samples" : 48,
+        "seconds" : 2.4050439999991795,
+        "start_mb" : 151.12686920166016,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF32_B1N1024",
+      "predict_ms" : {
+        "max" : 108.42170799878659,
+        "mean" : 104.79015194996464,
+        "median" : 104.50660449896532,
+        "min" : 103.347541000403,
+        "n" : 20,
+        "p90" : 105.53536280276603
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.013598875000752741,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 70.35023266666758,
+      "time" : "2026-12-12T22:51:48Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.092377250002755318,
+      "compute_plan" : {
+        "const_ops" : 682,
+        "cost_by_device" : {
+          "gpu" : 0.99999999999999623
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.7785646660013299,
+        "ops" : 736,
+        "ops_by_device" : {
+          "gpu" : 736
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.48521270800119964,
+      "first_predict_s" : 0.28599354099787888,
+      "memory" : {
+        "end_mb" : 108.93936920166016,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3267.0606307983398,
+        "peak_at_s" : 1.5350272499999846,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 108.93936920166016,
+        "samples" : 32,
+        "seconds" : 1.6019858330000716,
+        "start_mb" : 44.033050537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF32_B1N1024",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.040985249997902429,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 71.97127679166806,
+      "time" : "2026-12-12T22:51:50Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.092377250002755318,
+      "compute_plan" : {
+        "const_ops" : 682,
+        "cost_by_device" : {
+          "gpu" : 0.99999999999999623
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.7785646660013299,
+        "ops" : 736,
+        "ops_by_device" : {
+          "gpu" : 736
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.48521270800119964,
+      "first_predict_s" : 0.28599354099787888,
+      "inputs" : {
+        "cos0" : "array 1x1024x64 type 65568",
+        "cos1" : "array 1x1024x64 type 65568",
+        "desc0" : "array 1x1024x128 type 65568",
+        "desc1" : "array 1x1024x128 type 65568",
+        "mask0" : "array 1x1024 type 65568",
+        "mask1" : "array 1x1024 type 65568",
+        "sin0" : "array 1x1024x64 type 65568",
+        "sin1" : "array 1x1024x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 108.93936920166016,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3267.0606307983398,
+        "peak_at_s" : 1.5350272499999846,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 108.93936920166016,
+        "samples" : 32,
+        "seconds" : 1.6019858330000716,
+        "start_mb" : 44.033050537109375,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 109.75186920166016,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3265.0450057983398,
+        "peak_at_s" : 0.03357358300127089,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 110.95499420166016,
+        "samples" : 53,
+        "seconds" : 2.6377787910023471,
+        "start_mb" : 108.93936920166016,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF32_B1N1024",
+      "predict_ms" : {
+        "max" : 124.17900000218651,
+        "mean" : 116.30799794911582,
+        "median" : 119.19693749769067,
+        "min" : 104.49995800081524,
+        "n" : 20,
+        "p90" : 123.14961279953422
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.040985249997902429,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 74.609241916667088,
+      "time" : "2026-12-12T22:51:53Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10099950000221725,
+      "compiled_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Library\/Application Support\/ProbeModels\/compiled\/LightGlueF16_B1-3672781fbced91f4.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "LightGlueF16_B1",
+      "run_id" : "20261212-235025-624f",
+      "source" : "documents_zip",
+      "source_bytes" : 25325831,
+      "source_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Documents\/models\/LightGlueF16_B1.mlpackage.zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 74.852506375002122,
+      "time" : "2026-12-12T22:51:53Z",
+      "unpack_s" : 0.11514054199869861
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10099950000221725,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.00068750482835068017,
+          "gpu" : 0.99931249517165055
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 4,
+          "tile" : 3
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 1.0614590000004682,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 7,
+          "gpu" : 741
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.84293725000316044,
+      "first_predict_s" : 0.038094750001619104,
+      "memory" : {
+        "end_mb" : 113.36122131347656,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3262.6387786865234,
+        "peak_at_s" : 2.1374179159975029,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 113.36122131347656,
+        "samples" : 43,
+        "seconds" : 2.1374182079998718,
+        "start_mb" : 71.970596313476562,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.19034783299866831,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 76.989977291668765,
+      "time" : "2026-12-12T22:51:55Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10099950000221725,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.00068750482835068017,
+          "gpu" : 0.99931249517165055
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 4,
+          "tile" : 3
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 1.0614590000004682,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 7,
+          "gpu" : 741
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.84293725000316044,
+      "first_predict_s" : 0.038094750001619104,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 113.36122131347656,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3262.6387786865234,
+        "peak_at_s" : 2.1374179159975029,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 113.36122131347656,
+        "samples" : 43,
+        "seconds" : 2.1374182079998718,
+        "start_mb" : 71.970596313476562,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 89.548698425292969,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3261.6544036865234,
+        "peak_at_s" : 0.014773582999623613,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 114.34559631347656,
+        "samples" : 14,
+        "seconds" : 0.66642441600197344,
+        "start_mb" : 113.36122131347656,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1",
+      "predict_ms" : {
+        "max" : 30.931457997212419,
+        "mean" : 29.373958249743737,
+        "median" : 30.001188000824186,
+        "min" : 26.609041000483558,
+        "n" : 20,
+        "p90" : 30.470103798870696
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.19034783299866831,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 77.656515875001787,
+      "time" : "2026-12-12T22:51:56Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10099950000221725,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 33.714421625001705,
+        "ops" : 748,
+        "ops_by_device" : {
+          "gpu" : 712,
+          "none" : 36
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 31.296341000001121,
+      "first_predict_s" : 0.92393508300301619,
+      "memory" : {
+        "end_mb" : 80.454971313476562,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3295.5450286865234,
+        "peak_at_s" : 96.41368041700116,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 80.454971313476562,
+        "samples" : 1928,
+        "seconds" : 96.413680875000864,
+        "start_mb" : 53.079925537109375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 30.473436749998655,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 174.08757350000087,
+      "time" : "2026-12-12T22:53:32Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.10099950000221725,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 33.714421625001705,
+        "ops" : 748,
+        "ops_by_device" : {
+          "gpu" : 712,
+          "none" : 36
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 31.296341000001121,
+      "first_predict_s" : 0.92393508300301619,
+      "inputs" : {
+        "cos0" : "array 1x512x64 type 65568",
+        "cos1" : "array 1x512x64 type 65568",
+        "desc0" : "array 1x512x128 type 65568",
+        "desc1" : "array 1x512x128 type 65568",
+        "mask0" : "array 1x512 type 65568",
+        "mask1" : "array 1x512 type 65568",
+        "sin0" : "array 1x512x64 type 65568",
+        "sin1" : "array 1x512x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 80.454971313476562,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3295.5450286865234,
+        "peak_at_s" : 96.41368041700116,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 80.454971313476562,
+        "samples" : 1928,
+        "seconds" : 96.413680875000864,
+        "start_mb" : 53.079925537109375,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 81.220596313476562,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3293.3731536865234,
+        "peak_at_s" : 0.21697012499862467,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 82.626846313476562,
+        "samples" : 18,
+        "seconds" : 0.87865570800204296,
+        "start_mb" : 80.454971313476562,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B1",
+      "predict_ms" : {
+        "max" : 52.485666998109082,
+        "mean" : 39.962706299957063,
+        "median" : 39.585541999258567,
+        "min" : 27.610749999439577,
+        "n" : 20,
+        "p90" : 49.308279100296204
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 30.473436749998655,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 174.96639841666911,
+      "time" : "2026-12-12T22:53:33Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099512750002759276,
+      "compiled_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Library\/Application Support\/ProbeModels\/compiled\/LightGlueF16_B4-3fe79b1fc282617b.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "LightGlueF16_B4",
+      "run_id" : "20261212-235025-624f",
+      "source" : "documents_zip",
+      "source_bytes" : 25325831,
+      "source_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Documents\/models\/LightGlueF16_B4.mlpackage.zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 175.21028395833491,
+      "time" : "2026-12-12T22:53:33Z",
+      "unpack_s" : 0.11376370799916913
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099512750002759276,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 7.6388215059870074e-05,
+          "gpu" : 0.9999236117849406
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 1
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 1.2239466249993711,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 1,
+          "gpu" : 747
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.74909437500173226,
+      "first_predict_s" : 1.3184087080007885,
+      "memory" : {
+        "end_mb" : 123.23624420166016,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3251.7793807983398,
+        "peak_at_s" : 3.494246791000478,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 124.22061920166016,
+        "samples" : 70,
+        "seconds" : 3.4997474999981932,
+        "start_mb" : 70.954971313476562,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B4",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.20280137500230921,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 178.71010704166838,
+      "time" : "2026-12-12T22:53:37Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099512750002759276,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 7.6388215059870074e-05,
+          "gpu" : 0.9999236117849406
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 1
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 1.2239466249993711,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 1,
+          "gpu" : 747
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.74909437500173226,
+      "first_predict_s" : 1.3184087080007885,
+      "inputs" : {
+        "cos0" : "array 4x512x64 type 65568",
+        "cos1" : "array 4x512x64 type 65568",
+        "desc0" : "array 4x512x128 type 65568",
+        "desc1" : "array 4x512x128 type 65568",
+        "mask0" : "array 4x512 type 65568",
+        "mask1" : "array 4x512 type 65568",
+        "sin0" : "array 4x512x64 type 65568",
+        "sin1" : "array 4x512x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 123.23624420166016,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3251.7793807983398,
+        "peak_at_s" : 3.494246791000478,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 124.22061920166016,
+        "samples" : 70,
+        "seconds" : 3.4997474999981932,
+        "start_mb" : 70.954971313476562,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 122.06436920166016,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3245.8262557983398,
+        "peak_at_s" : 0.14438208299907274,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 130.17374420166016,
+        "samples" : 92,
+        "seconds" : 4.6260127919995284,
+        "start_mb" : 123.23624420166016,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B4",
+      "predict_ms" : {
+        "max" : 231.92854099761462,
+        "mean" : 208.99064165005257,
+        "median" : 206.01437500044995,
+        "min" : 179.99825000151759,
+        "n" : 20,
+        "p90" : 227.70616279849492
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.20280137500230921,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 183.33635029166908,
+      "time" : "2026-12-12T22:53:41Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099512750002759276,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 38.292911374999676,
+        "ops" : 748,
+        "ops_by_device" : {
+          "gpu" : 712,
+          "none" : 36
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 32.803039665999677,
+      "first_predict_s" : 0.93388554199918872,
+      "memory" : {
+        "end_mb" : 123.61126708984375,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3252.3887329101562,
+        "peak_at_s" : 106.58667541700197,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 123.61126708984375,
+        "samples" : 2131,
+        "seconds" : 106.58667591700214,
+        "start_mb" : 58.720573425292969,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B4",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 34.550650458000746,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 289.94425729166687,
+      "time" : "2026-12-12T22:55:28Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099512750002759276,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 38.292911374999676,
+        "ops" : 748,
+        "ops_by_device" : {
+          "gpu" : 712,
+          "none" : 36
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 32.803039665999677,
+      "first_predict_s" : 0.93388554199918872,
+      "inputs" : {
+        "cos0" : "array 4x512x64 type 65568",
+        "cos1" : "array 4x512x64 type 65568",
+        "desc0" : "array 4x512x128 type 65568",
+        "desc1" : "array 4x512x128 type 65568",
+        "mask0" : "array 4x512 type 65568",
+        "mask1" : "array 4x512 type 65568",
+        "sin0" : "array 4x512x64 type 65568",
+        "sin1" : "array 4x512x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 123.61126708984375,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3252.3887329101562,
+        "peak_at_s" : 106.58667541700197,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 123.61126708984375,
+        "samples" : 2131,
+        "seconds" : 106.58667591700214,
+        "start_mb" : 58.720573425292969,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 133.20501708984375,
+        "lifetime_peak_mb" : 161.12686920166016,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3240.0137329101562,
+        "peak_at_s" : 3.0643870829990192,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 135.98626708984375,
+        "samples" : 96,
+        "seconds" : 4.8117113750013232,
+        "start_mb" : 123.61126708984375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B4",
+      "predict_ms" : {
+        "max" : 256.25399999989895,
+        "mean" : 221.76317914945685,
+        "median" : 219.19412500210456,
+        "min" : 160.00908299974981,
+        "n" : 20,
+        "p90" : 252.85629139762023
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 34.550650458000746,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 294.75614887499978,
+      "time" : "2026-12-12T22:55:33Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099909750002552755,
+      "compiled_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Library\/Application Support\/ProbeModels\/compiled\/LightGlueF16_B16-c175b2fb59108bf6.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "LightGlueF16_B16",
+      "run_id" : "20261212-235025-624f",
+      "source" : "documents_zip",
+      "source_bytes" : 25324301,
+      "source_path" : "\/var\/mobile\/Containers\/Data\/Application\/E5C50325-AC21-4B0B-A46D-703AEB4CF71B\/Documents\/models\/LightGlueF16_B16.mlpackage.zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 295.00149770833377,
+      "time" : "2026-12-12T22:55:33Z",
+      "unpack_s" : 0.11431520800033468
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099909750002552755,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.00097315668054601286,
+          "gpu" : 0.99902684331946257
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 7,
+          "ios18.expand_dims" : 4,
+          "tile" : 4
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.87954679100221256,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 15,
+          "gpu" : 733
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 0.60116512500098906,
+      "first_predict_s" : 0.73438016599902767,
+      "memory" : {
+        "end_mb" : 265.01751708984375,
+        "lifetime_peak_mb" : 276.25189208984375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3099.7481079101562,
+        "peak_at_s" : 1.8549840840023535,
+        "peak_exact_mb" : 276.25189208984375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 276.25189208984375,
+        "samples" : 48,
+        "seconds" : 2.4043855840027391,
+        "start_mb" : 100.90811920166016,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B16",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.1829148750002787,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 297.40603558333532,
+      "time" : "2026-12-12T22:55:35Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099909750002552755,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+          "cpu" : 0.00097315668054601286,
+          "gpu" : 0.99902684331946257
+        },
+        "cpu_op_types" : {
+          "ios18.cast" : 7,
+          "ios18.expand_dims" : 4,
+          "tile" : 4
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 0.87954679100221256,
+        "ops" : 748,
+        "ops_by_device" : {
+          "cpu" : 15,
+          "gpu" : 733
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 0.60116512500098906,
+      "first_predict_s" : 0.73438016599902767,
+      "inputs" : {
+        "cos0" : "array 16x512x64 type 65568",
+        "cos1" : "array 16x512x64 type 65568",
+        "desc0" : "array 16x512x128 type 65568",
+        "desc1" : "array 16x512x128 type 65568",
+        "mask0" : "array 16x512 type 65568",
+        "mask1" : "array 16x512 type 65568",
+        "sin0" : "array 16x512x64 type 65568",
+        "sin1" : "array 16x512x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 265.01751708984375,
+        "lifetime_peak_mb" : 276.25189208984375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3099.7481079101562,
+        "peak_at_s" : 1.8549840840023535,
+        "peak_exact_mb" : 276.25189208984375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 276.25189208984375,
+        "samples" : 48,
+        "seconds" : 2.4043855840027391,
+        "start_mb" : 100.90811920166016,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 253.04876708984375,
+        "lifetime_peak_mb" : 302.20501708984375,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3086.8106079101562,
+        "peak_at_s" : 0.050359417000436224,
+        "peak_exact_mb" : 302.20501708984375,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 289.18939208984375,
+        "samples" : 334,
+        "seconds" : 16.743997750003473,
+        "start_mb" : 265.01751708984375,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B16",
+      "predict_ms" : {
+        "max" : 794.75308300243341,
+        "mean" : 713.75787084980402,
+        "median" : 705.36818750042585,
+        "min" : 667.04762500012293,
+        "n" : 20,
+        "p90" : 769.12269200038281
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 0.1829148750002787,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 314.15038050000294,
+      "time" : "2026-12-12T22:55:52Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099909750002552755,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 19.648405166997691,
+        "ops" : 748,
+        "ops_by_device" : {
+          "gpu" : 712,
+          "none" : 36
+        },
+        "structure" : "program"
+      },
+      "event" : "model_load",
+      "first_load_s" : 16.659660041997995,
+      "first_predict_s" : 0.91783587500322028,
+      "memory" : {
+        "end_mb" : 316.92381286621094,
+        "lifetime_peak_mb" : 324.84568786621094,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3059.0761871337891,
+        "peak_at_s" : 52.703925625002739,
+        "peak_exact_mb" : 324.84568786621094,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 316.92381286621094,
+        "samples" : 1054,
+        "seconds" : 52.703930333002063,
+        "start_mb" : 128.87684631347656,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B16",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 15.47052637500019,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 366.87878995833307,
+      "time" : "2026-12-12T22:56:45Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : false,
+      "compile_s" : 0.099909750002552755,
+      "compute_plan" : {
+        "const_ops" : 694,
+        "cost_by_device" : {
+
+        },
+        "cpu_op_types" : {
+
+        },
+        "functions" : [
+          "main"
+        ],
+        "load_s" : 19.648405166997691,
+        "ops" : 748,
+        "ops_by_device" : {
+          "gpu" : 712,
+          "none" : 36
+        },
+        "structure" : "program"
+      },
+      "event" : "model_timing",
+      "first_load_s" : 16.659660041997995,
+      "first_predict_s" : 0.91783587500322028,
+      "inputs" : {
+        "cos0" : "array 16x512x64 type 65568",
+        "cos1" : "array 16x512x64 type 65568",
+        "desc0" : "array 16x512x128 type 65568",
+        "desc1" : "array 16x512x128 type 65568",
+        "mask0" : "array 16x512 type 65568",
+        "mask1" : "array 16x512 type 65568",
+        "sin0" : "array 16x512x64 type 65568",
+        "sin1" : "array 16x512x64 type 65568"
+      },
+      "iters" : 20,
+      "memory" : {
+        "end_mb" : 316.92381286621094,
+        "lifetime_peak_mb" : 324.84568786621094,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3059.0761871337891,
+        "peak_at_s" : 52.703925625002739,
+        "peak_exact_mb" : 324.84568786621094,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 316.92381286621094,
+        "samples" : 1054,
+        "seconds" : 52.703930333002063,
+        "start_mb" : 128.87684631347656,
+        "warnings" : 0
+      },
+      "memory_timing" : {
+        "end_mb" : 310.81446075439453,
+        "lifetime_peak_mb" : 341.36133575439453,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3034.6386642456055,
+        "peak_at_s" : 0.28214408299754723,
+        "peak_exact_mb" : 341.36133575439453,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 341.36133575439453,
+        "samples" : 383,
+        "seconds" : 19.148313582998526,
+        "start_mb" : 316.92381286621094,
+        "warnings" : 0
+      },
+      "model" : "LightGlueF16_B16",
+      "predict_ms" : {
+        "max" : 925.53629100075341,
+        "mean" : 786.42270839955017,
+        "median" : 774.52541699858557,
+        "min" : 712.42145799988066,
+        "n" : 20,
+        "p90" : 855.77835029835114
+      },
+      "result" : "timed",
+      "run_id" : "20261212-235025-624f",
+      "second_load_s" : 15.47052637500019,
+      "source" : "documents_zip",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 386.02739395833487,
+      "time" : "2026-12-12T22:57:04Z",
+      "units" : "all"
+    },
+    {
+      "bytes" : 25411,
+      "event" : "out_file",
+      "file" : "out\/20261212-235025-624f\/models-1.json",
+      "run_id" : "20261212-235025-624f",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "t_s" : 386.06418950000079,
+      "time" : "2026-12-12T22:57:04Z"
+    },
+    {
+      "event" : "autorun_step_end",
+      "failures" : 0,
+      "index" : 1,
+      "invalid_reasons" : [
+
+      ],
+      "limit_s" : 1020,
+      "memory" : {
+        "end_mb" : 122.84566497802734,
+        "lifetime_peak_mb" : 341.36133575439453,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 3034.6386642456055,
+        "peak_at_s" : 306.02693720799653,
+        "peak_exact_mb" : 341.36133575439453,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 341.36133575439453,
+        "samples" : 6499,
+        "seconds" : 324.93359833299837,
+        "start_mb" : 22.283027648925781,
+        "warnings" : 0
+      },
+      "name" : "models",
+      "outcome" : "models: 10 model\/setting pairs timed, 0 refused by their setting, 0 models missing or not compiled",
+      "refused" : 0,
+      "run_id" : "20261212-235025-624f",
+      "seconds" : 324.93358145800084,
+      "status" : "ok",
+      "step" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "step_index" : 1,
+      "step_name" : "models:names=LightGlueF32_B1N512+LightGlueF32_B1N1024+LightGlueF16_B1+LightGlueF16_B4+LightGlueF16_B16:units=gpu+all:iters=20",
+      "stop_reason" : null,
+      "t_s" : 386.06780575000084,
+      "time" : "2026-12-12T22:57:04Z",
+      "timed" : 10,
+      "valid" : true
+    },
+    {
+      "event" : "autorun_done",
+      "run_id" : "20261212-235025-624f",
+      "statuses" : [
+        "models: ok",
+        "models: ok"
+      ],
+      "steps" : 2,
+      "t_s" : 386.07384575000106,
+      "time" : "2026-12-12T22:57:04Z",
+      "valid_steps" : 2
+    }
+  ],
+  "run_id" : "20261212-235025-624f"
+}
