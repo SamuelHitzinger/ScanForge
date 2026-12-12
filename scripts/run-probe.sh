@@ -257,7 +257,11 @@ PY
 }
 
 running() {
-  xcrun devicectl device info processes --device "$udid" 2>/dev/null | grep -q "/$app.app/"
+  # Read the whole list first: with pipefail, "devicectl | grep -q" fails when grep exits on its
+  # first match and devicectl gets SIGPIPE. If the list cannot be read, count the app as running.
+  local procs
+  procs="$(xcrun devicectl device info processes --device "$udid" 2>/dev/null)" || return 0
+  grep -q "/$app.app/" <<< "$procs"
 }
 
 if ! xcrun devicectl device process launch --device "$udid" --terminate-existing "$bundle" \
