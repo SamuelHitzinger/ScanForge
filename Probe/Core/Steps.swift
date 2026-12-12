@@ -339,6 +339,7 @@ enum CommonSteps {
             // fail: throws at once; checks that an error is logged and the next step still runs.
             StepDef(name: "fail", limit: { _ in 10 }) { _ in throw ProbeError("deliberate failure (step 'fail')") },
             ModelsStep.def(),
+            ReplayStep.def(),
             EdgeTAMBench.def(),
         ]
     }
