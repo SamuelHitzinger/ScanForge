@@ -6,6 +6,7 @@ on:
     branches: [main-iphone]
     paths:
       - "Probe/**"
+      - "!Probe/results/**"
       - "project.yml"
       - ".github/workflows/probe-build.yml"
   workflow_dispatch:
