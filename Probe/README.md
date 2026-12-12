@@ -152,6 +152,14 @@ Every step's end has a memory window (sampled peak = lower bound; `peak_exact_mb
 process's lifetime peak rose in it). Results: the log `Documents/probe-<run id>.json` and
 `Documents/out/<run id>/`, both copied to `Probe/results/` by the script.
 
+`replay:data=<folder>:units=gpu+ane` runs saved inputs (`Documents/data/<folder>/manifest.json` +
+`tensors.bin`, format `probe-tensors/1`, float32) through the named models on each setting and
+writes every output as float32 to `out/<run id>/replay-<step>-<units>.bin` + `.json` (per sample:
+id, model, predict_ms, output shapes and offsets). LightGlue: `server/scripts/phone_models/`
+`replay_pack.py --out lgF16` makes the pack (and `lgF16.pairs.json`), then
+`scripts/run-probe.sh --models <each LightGlue*_B1N*.zip> --data lgF16 "replay:data=lgF16:units=gpu+ane"`,
+then `replay_score.py --pairs lgF16.pairs.json --data <test sets> Probe/results/<run id>` scores it.
+
 Run on the phone on 2026-12-13: copying models into the container, compiling them there, the
 compute plan, all three settings, both steps. `--models` takes one path, so repeat it per file.
 Still untested on a device: `--data`, the 20 Hz sampler's cost, and the time-limit/abandon path

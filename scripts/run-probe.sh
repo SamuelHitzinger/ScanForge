@@ -10,7 +10,7 @@
 #
 # Steps are separated by commas; a step takes arguments as name:key=value:key=value (lists
 # joined with +). Every step takes limit=<seconds>. Known steps: memory, burst, sustained,
-# idle, sleep, fail, models, edgetam.
+# idle, sleep, fail, models, edgetam, replay.
 #
 # --models PATH (repeatable): a .mlpackage.zip / .zip / .mlmodel file, or an .mlpackage or
 #   .mlmodelc folder (packed here as one stored ZIP), copied to the app's Documents/models/.
@@ -90,7 +90,18 @@ step_limit() {
       isoff "$(arg "$s" floor 1)" || t=$(( t + 90 ))
       isoff "$(arg "$s" sustained 1)" || t=$(( t + 2 * (secs + 40) ))
       echo "$t" ;;
-    *) echo "unknown step: $name (known: memory, burst, sustained, idle, sleep, fail, models, edgetam)" >&2; return 1 ;;
+    replay)
+      # 120 + 60 per setting + 1 s per sample and setting; samples counted in the --data folder of that name.
+      local d n=0 want; want="$(arg "$s" data "")"
+      u="$(count "$(arg "$s" units gpu)")"; [ "$u" -lt 1 ] && u=1
+      for d in ${datas[@]+"${datas[@]}"}; do
+        if [ "$(basename "$d")" = "$want" ] && [ -f "$d/manifest.json" ]; then
+          n="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["samples"]))' "$d/manifest.json")"
+        fi
+      done
+      [ "$n" -gt 0 ] || { echo "replay: no --data folder named '$want' with a manifest.json; limit without samples" >&2; }
+      echo $(( 120 + 60 * u + n * u )) ;;
+    *) echo "unknown step: $name (known: memory, burst, sustained, idle, sleep, fail, models, edgetam, replay)" >&2; return 1 ;;
   esac
 }
 
