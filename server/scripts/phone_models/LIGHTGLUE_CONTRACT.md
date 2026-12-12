@@ -17,7 +17,7 @@ ML Program packages, minimum deployment target iOS 18, built by `convert_lightgl
 `%USERPROFILE%\ScanForgeServer\data\experiments\iphone-phase0-20261211\networks\coreml\packages\`: each
 `<name>.mlpackage` folder, a single-file `<name>.mlpackage.zip` next to it (ZIP_STORED, the folder as top-level
 entry, no data descriptors, no Zip64) and `MANIFEST.json` (name, precision, batch, shapes, input and output names,
-bytes, SHA-256 of each zip). **Not yet run on any Core ML runtime: numerical agreement with PyTorch is unchecked.**
+bytes, SHA-256 of each zip). **Checked with coremltools on a Mac M2 (CHECK-RESULTS.md, fixed-size B1 packages, 900 real pairs): float32 on CPU reproduces 99.99 to 100 % of the PyTorch float32 matches, float16 on GPU 99.06 to 99.32 %, float16 on the Mac's Neural Engine only 97.5 to 98.5 % (below the line; the phone's Neural Engine is unchecked).**
 A CI workflow that converts and checks them on macOS (artifact `lightglue-coreml`) is planned, not written.
 
 | Package | Precision | Batch B | Keypoint shapes (N0, N1) |
