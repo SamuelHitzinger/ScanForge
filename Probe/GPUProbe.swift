@@ -80,33 +80,6 @@ struct DoneBuffer {
     var error: String?
 }
 
-/// Why a run must end early. Set from any thread (Stop button, app leaving the foreground,
-/// a failed command buffer); the first reason is kept. Read by the submit loop.
-final class StopToken: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: String?
-
-    var reason: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
-
-    var isSet: Bool { reason != nil }
-
-    func set(_ why: String) {
-        lock.lock()
-        if value == nil { value = why }
-        lock.unlock()
-    }
-
-    func clear() {
-        lock.lock()
-        value = nil
-        lock.unlock()
-    }
-}
-
 /// Hands out bands of image rows, top to bottom over the masked rows, again and again.
 final class BandCursor {
     let top: Int

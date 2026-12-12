@@ -2,38 +2,6 @@ import Darwin
 import Foundation
 import os
 
-enum Mem {
-    static let mb = 1024.0 * 1024.0
-
-    /// Bytes this app can still dirty before it reaches its memory limit (iOS 13+).
-    static func available() -> UInt64 { UInt64(os_proc_available_memory()) }
-
-    /// phys_footprint from task_vm_info: what the system counts against the app's limit.
-    static func footprint() -> UInt64 {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let kr = withUnsafeMutablePointer(to: &info) { ptr in
-            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
-        }
-        return kr == KERN_SUCCESS ? info.phys_footprint : 0
-    }
-
-    static func modelIdentifier() -> String {
-        var u = utsname()
-        uname(&u)
-        return withUnsafeBytes(of: u.machine) { raw in
-            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
-        }
-    }
-
-    static func osVersion() -> String {
-        let v = ProcessInfo.processInfo.operatingSystemVersion
-        return "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
-    }
-}
-
 struct MemoryResult {
     var availableStartMB = 0.0
     var footprintStartMB = 0.0

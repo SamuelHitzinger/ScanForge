@@ -24,3 +24,6 @@ ScanForge/.review-tools/
 /.playwright-cli/
 /test-build/
 
+
+# EdgeTAM / test models fetched for SF Probe (scripts/fetch-edgetam.sh); never committed.
+/probe-models/

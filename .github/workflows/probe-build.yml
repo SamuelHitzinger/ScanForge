@@ -1,6 +1,9 @@
 name: Probe build
 
-# Compile check of the SF Probe test app only (Probe/README.md): unsigned Release device build.
+# SF Probe test app (Probe/README.md): unsigned Release device build of the two probe schemes,
+# and a dry run of the shared code (Probe/Core) as a macOS command-line tool on the runner's
+# CPU with the real EdgeTAM packages. The dry run's timings mean nothing; it checks that
+# loading, compute plans, timing loops, the memory sampler and the logs run for real.
 on:
   push:
     branches: [main-iphone]
@@ -8,6 +11,7 @@ on:
       - "Probe/**"
       - "!Probe/results/**"
       - "project.yml"
+      - "scripts/fetch-edgetam.sh"
       - ".github/workflows/probe-build.yml"
   workflow_dispatch:
 
@@ -44,3 +48,85 @@ jobs:
               build
             echo "::endgroup::"
           done
+
+  dryrun:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          sw_vers
+          uname -m
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build the command-line dry run
+        run: |
+          xcodebuild \
+            -project ScanForge.xcodeproj \
+            -scheme ProbeCLI \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          cli=build/Build/Products/Release/ProbeCLI
+          codesign -s - -f "$cli"
+          ls -l "$cli"
+
+      - name: Cache EdgeTAM packages
+        uses: actions/cache@v4
+        with:
+          path: probe-models
+          key: edgetam-6bfdd4765e42508c7707566fff52e65add8b8e3a-${{ hashFiles('scripts/fetch-edgetam.sh') }}
+
+      - name: Fetch EdgeTAM packages (pinned revision, SHA-256 checked)
+        run: scripts/fetch-edgetam.sh probe-models
+
+      - name: Put the models where the app looks, in three forms
+        run: |
+          docs="$RUNNER_TEMP/docs"
+          mkdir -p "$docs/models"
+          # Stored ZIPs, as scripts/fetch-edgetam.sh makes them.
+          cp probe-models/EdgeTAMVideoImageEncoder.mlpackage.zip probe-models/EdgeTAMVideoPropagator.mlpackage.zip "$docs/models/"
+          # A deflated ZIP, as Finder or ditto make them.
+          ditto -c -k --keepParent probe-models/src/EdgeTAMVideoInitializer.mlpackage "$docs/models/EdgeTAMVideoInitializer.mlpackage.zip"
+          # A plain .mlpackage folder.
+          cp -R probe-models/src/EdgeTAMVideoMemoryEncoder.mlpackage "$docs/models/"
+          ls -la "$docs/models"
+
+      - name: Dry run 1 (steps, failures, time limit, models, EdgeTAM)
+        shell: bash
+        run: |
+          build/Build/Products/Release/ProbeCLI --docs "$RUNNER_TEMP/docs" --runid ci-${{ github.run_id }}-1 \
+            --steps "idle,fail,sleep:s=30:limit=3,models:names=EdgeTAMVideoMemoryEncoder+NoSuchModel:units=cpu:iters=3,edgetam:units=cpu+gpu:iters=5:warmup=1:seconds=12:floor=0" \
+            | grep -v '^\[edgetam_sample\]' | cut -c1-400
+
+      - name: Dry run 2 (compiled model from the cache)
+        shell: bash
+        run: |
+          build/Build/Products/Release/ProbeCLI --docs "$RUNNER_TEMP/docs" --runid ci-${{ github.run_id }}-2 \
+            --steps "models:names=EdgeTAMVideoImageEncoder:units=cpu:iters=2" | cut -c1-400
+
+      - name: Summary and checks
+        run: |
+          python3 Probe/summarize.py "$RUNNER_TEMP"/docs/probe-cli-*.json
+          python3 Probe/check_dryrun.py "$RUNNER_TEMP/docs"
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-dryrun-logs
+          path: |
+            ${{ runner.temp }}/docs/*.json
+            ${{ runner.temp }}/docs/out/
+          if-no-files-found: warn
