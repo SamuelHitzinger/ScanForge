@@ -13,8 +13,12 @@ mutual nearest neighbour, score threshold) runs on the host in single precision 
 ## 1. Packages
 
 ML Program packages, minimum deployment target iOS 18, built by `convert_lightglue.py` (coremltools 9.0, torch
-2.7.0). The CI workflow `probe-models.yml` builds them and uploads them as the workflow artifact
-**`lightglue-coreml`** (with `conversion.json` and the check report `check.json`).
+2.7.0, in WSL Ubuntu) and archived by `package_models.py`. They are on the PC in
+`%USERPROFILE%\ScanForgeServer\data\experiments\iphone-phase0-20261211\networks\coreml\packages\`: each
+`<name>.mlpackage` folder, a single-file `<name>.mlpackage.zip` next to it (ZIP_STORED, the folder as top-level
+entry, no data descriptors, no Zip64) and `MANIFEST.json` (name, precision, batch, shapes, input and output names,
+bytes, SHA-256 of each zip). **Not yet run on any Core ML runtime: numerical agreement with PyTorch is unchecked.**
+A CI workflow that converts and checks them on macOS (artifact `lightglue-coreml`) is planned, not written.
 
 | Package | Precision | Batch B | Keypoint shapes (N0, N1) |
 |---|---|---:|---|
@@ -22,8 +26,14 @@ ML Program packages, minimum deployment target iOS 18, built by `convert_lightgl
 | `LightGlueF32_B4.mlpackage` | float32 | 4 | every pair of buckets: 49 shapes |
 | `LightGlueF32_B16.mlpackage` | float32 | 16 | N0, N1 <= 1024: 5 x 5 = 25 shapes |
 | `LightGlueF16_B1.mlpackage`, `_B4`, `_B16` | float16 program | as above | as above |
-| `LightGlueF32_B1N512.mlpackage` | float32 | 1 | fixed (512, 512): control for what flexibility costs |
-| `LightGlueF16_B1N512.mlpackage` | float16 | 1 | fixed (512, 512) |
+| `LightGlueF32_B1N256`, `_B1N512`, `_B1N1024` `.mlpackage` | float32 | 1 | fixed (N, N): controls for what flexibility costs |
+| `LightGlueF16_B1N256`, `_B1N512`, `_B1N1024` `.mlpackage` | float16 | 1 | fixed (N, N) |
+
+Sizes: float32 packages 50.4 MB, float16 25.3 MB (weights dominate; the shapes add a few kB). Operations: 1,418
+(float32) and 1,442 (float16, 24 casts) in every package; all 36 attentions (9 layers x 2 self + 2 cross) are the
+fused iOS 18 `scaled_dot_product_attention` op, none was expanded. A model fed zeros of its declared (default)
+shape is a valid timing input (default shape of the enumerated packages: (B, 512, 512)); real inputs are needed for
+correctness only.
 
 Buckets: **256, 384, 512, 768, 1024, 1536, 2048**. N0 and N1 are chosen independently (asymmetric shapes are
 enumerated). Batch sizes are separate packages (an enumerated batch dimension made the converter add shape
@@ -55,7 +65,7 @@ Per batch item b with n0 real keypoints in image 0 and n1 in image 1 (n0 <= N0, 
   the matches refer to). Rows n .. N-1 are padding.
 - **Descriptors**: ALIKED-N16ROT descriptors exactly as the extractor produced them (on the PC: COLMAP's database,
   128 float32 per keypoint, unchanged). Padding rows: zeros recommended; any finite value is allowed (the masks
-  remove them; tested: changing padded rows does not move the matches of real keypoints).
+  remove them; see section 6 for what was tested).
 - **Masks**: exactly `0.0` for rows < n, exactly `-30000.0` for rows >= n. No other values (not minus infinity:
   it gives NaN in half precision).
 - **Rotary cos/sin**, computed on the host in float32 (or double, then rounded to float):
@@ -157,16 +167,16 @@ image_id1 < image_id2, image 0 = image_id1.
 
 For a pair: N0 = the smallest bucket >= n0, N1 = the smallest bucket >= n1 (independently). Group pairs with the
 same (N0, N1) and run them through the B=16 package (if N0, N1 <= 1024), else B=4, with B=1 for the rest or for
-latency. A float32 test on padding: the matches of real keypoints do not depend on N (checked in
-`check_lightglue.py`).
+latency. Padding tested in PyTorch on CUDA only (51 duck pairs, not yet in Core ML): random instead of zero padded rows
+gave the same match counts and the same overlap with the reference in float32 and float16; padding to a larger N
+left float32 unchanged and changed 1 of 3,170 float16 matches (float noise of a longer reduction).
 
 Bucket counts of the saved scans (larger endpoint of a pair, from the test sets): duck CX 256: 71, 384: 966,
 512: 847, 768: 141; fixture_b CX 256: 8, 384: 60, 512: 213, 768: 1611, 1024: 206; turn_a CX 256: 949, 384: 253.
 
 ## 7. Test data
 
-- `fixtures/lightglue_pairs/` (in this folder, about 1.6 MB): a few real pairs in the test-set format (README.md),
-  used by CI.
+- A small real fixture in the repo for CI is planned, not made yet.
 - Full test sets of the three saved scans (duck 2,025 pairs, fixture_b 2,098, turn_a 1,202; same format):
   `%USERPROFILE%\ScanForgeServer\data\experiments\iphone-phase0-20261211\networks\data\<case>\` on the PC.
   `ref_fp32_*` are the PyTorch single-precision matches (before the 15-match rule) and `colmap_*` COLMAP's own stored
@@ -174,6 +184,9 @@ Bucket counts of the saved scans (larger endpoint of a pair, from the test sets)
 
 ## 8. Agreement to expect
 
-Set by the CI check (`check.json` in the artifact; numbers in REPORT.md of the experiment). A phone result is
-correct if it agrees with the PyTorch float32 reference on the same inputs at least as well as the macOS CPU run
-of the same package did.
+Not measured for the packages yet (no Core ML run). What the PyTorch versions of the same graph reach against the
+PyTorch float32 reference on the full test sets (REPORT.md of the experiment): float32 export network 99.9 % of the
+matches identical (51 duck pairs); float16 network with this float32 post-processing (CUDA) 99.23 % (duck),
+99.40 % (fixture_b), 99.44 % (turn_a) of the reference matches, 99.95 % of pairs agreeing on matched or not. For
+scale: the PC's own float32 batched matcher reproduces 99.1 to 99.6 % of COLMAP's ONNX matches. A phone result far
+below these is a bug, not precision.

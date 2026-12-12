@@ -10,11 +10,14 @@ run (no Core ML runtime); ``check_lightglue.py`` runs them on macOS.
 Packages written to ``--out`` (names are part of the contract), for P in F32, F16:
   LightGlue{P}_B1, _B4, _B16 .mlpackage   batch size fixed per package, (N0, N1) enumerated: every pair of
                                           buckets with B * max(N0, N1)^2 <= 16 * 1024^2 (49, 49, 25 shapes)
-  LightGlue{P}_B1N512.mlpackage           fixed-shape control, B=1, N0=N1=512
+  LightGlue{P}_B1N256, _B1N512, _B1N1024 .mlpackage   fixed shapes, B=1, N0=N1=N (controls for what flexibility
+                                          costs; a timing app can feed zeros of the declared shape)
 One package per batch size because an enumerated batch dimension makes the converter (coremltools 9.0) insert
 shape arithmetic and a tile in front of each of the 36 attentions (3,380 operations instead of 1,418): every input
 gets its own symbolic batch size and the fused attention op broadcasts them at run time.
-and ``conversion.json``: versions, ONNX hash, per package the shapes, size on disk and operation counts."""
+Also ``conversion.json`` (versions, ONNX hash, per package the shapes, size on disk and operation counts; entries
+of packages converted earlier into the same folder are kept) and ``rotary_wr.json``. ``package_models.py`` then
+writes the single-file archives and MANIFEST.json."""
 
 from __future__ import annotations
 
@@ -42,6 +45,7 @@ def enumerated_shapes() -> list[tuple[int, int, int]]:
 
 SHAPES = enumerated_shapes()
 DEFAULT = (1, 512, 512)
+FIXED_N = (256, 512, 1024)
 
 
 def default_for(shapes) -> tuple:
@@ -146,11 +150,17 @@ def main():
             for b in BATCHES:
                 jobs.append(([s for s in SHAPES if s[0] == b], p, args.out / f"LightGlue{suffix}_B{b}.mlpackage"))
         if args.packages in ("all", "fixed"):
-            jobs.append(([DEFAULT], p, args.out / f"LightGlue{suffix}_B1N512.mlpackage"))
+            for n in FIXED_N:
+                jobs.append(([(1, n, n)], p, args.out / f"LightGlue{suffix}_B1N{n}.mlpackage"))
+    old = args.out / "conversion.json"
+    kept = json.loads(old.read_text())["packages"] if old.is_file() else []
     for shapes, p, path in jobs:
         info = convert(net, shapes, p, path)
         print(json.dumps({k: v for k, v in info.items() if k not in ("shapes", "operation_types")}), flush=True)
         record["packages"].append(info)
+    done = {i["package"] for i in record["packages"]}
+    record["packages"] = [i for i in kept if i["package"] not in done and (args.out / i["package"]).is_dir()] \
+        + record["packages"]
     (args.out / "conversion.json").write_text(json.dumps(record, indent=1))
     # The rotary projection the host needs (LIGHTGLUE_CONTRACT.md, "Rotary encoding"), from the same file.
     (args.out / "rotary_wr.json").write_text(json.dumps({"shape": [32, 2], "row_major": X.split_weights(weights)["wr"]
