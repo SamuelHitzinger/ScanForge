@@ -5,7 +5,8 @@ Status: **plan, 2026-12-10, revised after a challenge round by two planning part
 two checks on saved PC data ran on 2026-12-11 (section 7.1), and a test app measured the memory limit
 and the stereo rate on the user's iPhone 16 Pro Max on 2026-12-12 (section 7.2); a second partner
 round the same day corrected budgets (section 12); on 2026-12-13 the same app timed the matcher and
-the mask tracker on the phone (section 7.3).** It answers
+the mask tracker on the phone (section 7.3), and the converted matcher was checked against the PC's
+matches on a Mac (section 7.4).** It answers
 one request: turn the whole repo and process into a pipeline that runs on the iPhone and is as good as
 or better than today's PC pipeline for small detailed objects, stationary scans, in-hand scans and
 scene scans. The request named an iPhone 17 Pro Max and 7 minutes from start to finish. The user has
@@ -503,7 +504,7 @@ Notes:
 | Layer | Choice |
 |---|---|
 | App, capture, UI, results | Swift; AVFoundation as today; ARKit only for Scene unless N says otherwise |
-| Networks | Core ML with fixed keypoint counts. Until 7.3 the design was single precision on the GPU (half precision gave 91 % match agreement here). Measured, that does not fit: LightGlue fits its budget only in half precision on the Neural Engine, one pair per call, one package per keypoint size (7.3). EdgeTAM is 2.5 to 3 times faster there than on the GPU, but its masks failed the acceptance check there, so it has no working setting inside its budget yet (7.3). Experiment H therefore decides the design: with the final assignment kept in single precision, half precision reproduced 99.2 to 99.4 % of the matches on the PC; on the phone it is unchecked. ALIKED: open. Core AI on iOS 27 only if it measures faster |
+| Networks | Core ML with fixed keypoint counts. Until 7.3 the design was single precision on the GPU (half precision gave 91 % match agreement here). Measured, that does not fit: LightGlue fits its budget only in half precision, one pair per call, one package per keypoint size; on the GPU its matches are confirmed on a Mac and the harder test scan is 15 s over, on the Neural Engine it is twice as fast and its matches are in doubt (7.3, 7.4). EdgeTAM is 2.5 to 3 times faster there than on the GPU, but its masks failed the acceptance check there, so it has no working setting inside its budget yet (7.3). With the final assignment kept in single precision, half precision reproduced 99.2 to 99.4 % of the matches on the PC and 99.1 to 99.3 % in Core ML on a Mac's GPU; on the phone it is unchecked. ALIKED: open. Core AI on iOS 27 only if it measures faster |
 | Detectors | Vision: hand pose, person masks |
 | Geometry | C++17: Eigen, Ceres with Accelerate's sparse solvers, PoseLib; our own deterministic track builder and solver. COLMAP on the CPU as a reference solver on the Mac and, if its build recipe carries over, on the phone |
 | GPU kernels | Metal compute: hull vote, stereo, fusion, visibility, colour. Each has a CPU reference in C++ and golden-vector tests taken from today's analytic unit tests |
@@ -886,10 +887,8 @@ off, build of 9118642, started from the Mac. Logs:
 Measured on the phone unless marked.
 
 **What these are not.** They are times, not results: the inputs were zeros and a synthetic image.
-**The converted matcher has not been compared with the PC's matcher on any Core ML runtime, so
-whether its matches are right is open.** On the PC the same cut network in half precision (on CUDA)
-reproduced 99.2 to 99.4 % of the single-precision matches
-(`iphone-phase0-20261211/networks/REPORT.md`); the Neural Engine's arithmetic is not CUDA's. A
+Whether the converted matcher's matches are right was checked afterwards on a Mac, not on the phone
+(7.4): right in single precision and in half precision on the GPU, in doubt on the Neural Engine. A
 call's time is the network alone, without building its inputs, the assignment after it or
 geometric verification.
 
@@ -928,6 +927,7 @@ sets, where the larger side of a pair falls into the sizes 256 / 384 / 512 / 768
 | Neural Engine, half precision, the three measured sizes (a pair padded up to the next one) | 18.5 ms, 37 s | 52.8 ms, 111 s |
 | The same with packages for 384 and 768 added (times interpolated: 9.4 and 34.1 ms) | 13.7 ms, 28 s | 33.8 ms, 71 s |
 | GPU, half precision, the three measured sizes | 30.9 ms, 63 s | 59.7 ms, 125 s |
+| The same with packages for 384 and 768 added (times interpolated: 20.9 and 46.3 ms) | 25.8 ms, 52 s | 45.5 ms, 95 s |
 | GPU, single precision (512 and 1,024 measured) | 41.7 ms, 84 s | 95.5 ms, 200 s |
 
 - On the Neural Engine in half precision, with five package sizes, the matcher's own time fits the
@@ -935,8 +935,11 @@ sets, where the larger side of a pair falls into the sizes 256 / 384 / 512 / 768
   `fixture_b`. The 9 s left on `fixture_b` have to cover the work around each call and whatever
   heat costs, so the skeleton matched while recording is still wanted there.
 - In single precision on the GPU, which was 5.9's design, `fixture_b` needs 200 s, 2.5 times the
-  budget. The matcher fits only in half precision on the Neural Engine, so experiment H's question,
-  whether half precision changes the result, now decides the design.
+  budget. So the matcher fits only in half precision, and experiment H's question, whether half
+  precision changes the result, decides the design (7.4).
+- In half precision on the GPU, with five package sizes, the duck takes 52 s and `fixture_b` 95 s.
+  `fixture_b` is then 15 s over unless the skeleton is matched while recording (its budget per pair
+  is then 60.7 ms against 45.5) or stereo gives up time it does not need (5.10).
 - Standing (5.4, about 4,500 pairs in 55 s, 12 ms per pair): a pair costs 4.5 ms at up to 256
   keypoints a side and 15.9 ms at up to 512, and standing views carry a median of 230 to 406. With
   every frame capped at 256 keypoints the pairs take 20 s, at 384 about 42 s (interpolated), at 512
@@ -983,24 +986,55 @@ What this does not show:
 
 What it changes:
 
-- The matcher's design is now: half precision on the Neural Engine, one pair per call, one
-  fixed-size package per keypoint size (five sizes, about 25 MB each), each pair padded up to the
-  next size, if its matches hold there (next check). That would leave the GPU free for stereo and
-  the other Metal kernels, the separation 5.2 asks for.
+- The matcher's design is now: half precision, one pair per call, one fixed-size package per
+  keypoint size (five sizes, about 25 MB each), each pair padded up to the next size. On the GPU
+  its matches are confirmed (on a Mac, 7.4) and its time is 52 to 95 s for the two test scans. On
+  the Neural Engine it is about twice as fast (28 to 71 s) and would leave the GPU free, the
+  separation 5.2 asks for, but its matches there are not confirmed (7.4).
 - The tracker is open again. As ported it gives accepted masks only on the GPU, at 4.4 frames per
   second, under the 5 Hz of 5.2 and on the unit stereo and the Metal kernels need. The ways out, in
   order of cost: find which value fails on the Neural Engine (log it; compare the two settings'
   outputs on the Mac) and whether a different conversion of the failing model fixes it; masks at a
   lower rate with propagation between; another tracker. The same question applies to the matcher on
   the Neural Engine, which is why its matches are checked before anything is built on its times.
-- The next checks, in this order: the Core ML matcher's matches against the PC's on the saved test
-  sets (on the Mac, then on the phone's Neural Engine), judged by the share of matches reproduced
-  and then by solves over several verification draws, because one draw cannot judge the duck
-  (`networks/REPORT.md`); the whole real pair lists timed on the warm phone with the work around
-  each call; ALIKED converted and timed.
+- The next checks: the matcher's matches on the phone's own GPU and Neural Engine on real pairs
+  (the test app has to learn to read inputs from files and save outputs); why the tracker's masks
+  fail on the Neural Engine; ALIKED converted and timed; the whole real pair lists timed on the
+  warm phone with the work around each call. Solves are judged over several verification draws,
+  because one draw cannot judge the duck (`networks/REPORT.md`).
 - 5.10's estimate for the matcher (30 to 80 ms per pair) is replaced by the table above.
 - `scripts/run-probe.sh` ran both tests. Its check whether the app is still running reported a
   running app as stopped and restarted it, twice; fixed in 94dbf55.
+
+### 7.4 The converted matcher against the PC's matches (2026-12-13, on a Mac)
+
+`server/scripts/phone_models/check_lightglue.py` ran the fixed-size packages with coremltools on a
+MacBook Air M2 on 300 pairs from each of the three test sets (duck, `fixture_b`, `turn_a`; drawn
+with a fixed seed), each pair padded to the smallest of 256 / 512 / 1,024, and compared the matches
+with the PC's single-precision matches for the same pairs. The lines were set before the run.
+Table and details: `server/scripts/phone_models/CHECK-RESULTS.md`. Measured, on the Mac.
+
+| Configuration | PC matches reproduced | Matches not in the PC's | Pairs agreeing on kept or dropped (15-match rule) | Line | Verdict |
+|---|---|---|---|---|---|
+| Single precision, CPU | 99.99 to 100 % | 0 to 0.01 % | 100 % | 99.5 % reproduced | passes |
+| Half precision, GPU | 99.06 to 99.32 % | 0.67 to 0.89 % | 100 % | 98.5 % reproduced, 99.5 % of pairs | passes |
+| Half precision, Neural Engine | 97.50 to 98.53 % | 1.59 to 2.57 % | 99.0 to 99.7 % | the same | fails |
+
+- The conversion and the host steps around the network are right: in single precision 1 match of
+  97,131 differs. Padding a pair into a larger package gave the same matches; a pair with very
+  unequal keypoint counts gave the PC's matches.
+- Half precision on the GPU loses as much as half precision did on the PC's GPU (99.2 to 99.4 %
+  there). The PC's own batched matcher reproduces 99.1 to 99.6 % of COLMAP's matches, so this is
+  inside what the PC pipeline already lives with.
+- On the Neural Engine the loss is two to three times larger, and 3 of 300 pairs change sides of
+  the 15-match rule on two cases. At load Core ML logged that compiling for the Neural Engine had
+  failed, while its plan still assigned the operations to it and the calls ran faster than on the
+  GPU; what ran where is unsettled. It is the M2's Neural Engine, not the phone's.
+- Whether a loss of this size moves poses is not known. On the PC the whole network in half
+  precision, which reproduced only 95.2 to 97.9 %, stayed inside the bounds on `fixture_b` and
+  `turn_a`, the two cases every arm passed, and the duck could not judge any arm (7.3's source,
+  `networks/REPORT.md`). So this line is a caution, not a measured harm.
+- Not shown: the phone. Its GPU and its Neural Engine have run the packages only on zeros.
 
 ## 8. Roadmap
 

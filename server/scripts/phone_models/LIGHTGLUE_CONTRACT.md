@@ -64,8 +64,11 @@ Per batch item b with n0 real keypoints in image 0 and n1 in image 1 (n0 <= N0, 
 - **Rows 0 .. n-1 are the real keypoints, in the image's feature order** (the row index is the keypoint index that
   the matches refer to). Rows n .. N-1 are padding.
 - **Descriptors**: ALIKED-N16ROT descriptors exactly as the extractor produced them (on the PC: COLMAP's database,
-  128 float32 per keypoint, unchanged). Padding rows: zeros recommended; any finite value is allowed (the masks
-  remove them; see section 6 for what was tested).
+  128 float32 per keypoint, unchanged). Padding rows: **zeros** (what `prepare` writes). The mask is a finite
+  penalty of -30000 on the attention logits, not a removal: padded descriptors with large values can outweigh it,
+  and values beyond the half-precision range become infinite inside a float16 package (seen in PyTorch with padded
+  descriptors of 100000: real rows changed, float16 outputs not finite). Padded rows with values of the size of
+  real descriptors were tested and changed nothing (section 6).
 - **Masks**: exactly `0.0` for rows < n, exactly `-30000.0` for rows >= n. No other values (not minus infinity:
   it gives NaN in half precision).
 - **Rotary cos/sin**, computed on the host in float32 (or double, then rounded to float):
@@ -74,9 +77,9 @@ Per batch item b with n0 real keypoints in image 0 and n1 in image 1 (n0 <= N0, 
   2. Normalise: `u = (x - w/2) / (max(w, h)/2)`, `v = (y - h/2) / (max(w, h)/2)`.
   3. For j = 0 .. 31: `a_j = Wr[j][0] * u + Wr[j][1] * v` (table below).
   4. `cos[n][2j] = cos[n][2j+1] = cos(a_j)`, `sin[n][2j] = sin[n][2j+1] = sin(a_j)` (each value twice, interleaved).
-  Padding rows: zeros recommended (any finite value).
-- **Unused batch items** (a batch with fewer than B pairs): any finite inputs with both masks all `-30000.0`, or a
-  copy of a real item; ignore their outputs.
+  Padding rows: zeros (any value in [-1, 1] is harmless).
+- **Unused batch items** (a batch with fewer than B pairs): zeros with both masks all `-30000.0`, or a copy of a
+  real item; ignore their outputs.
 
 `Wr` [32, 2] (float32, row-major; also written as `rotary_wr.json` next to the packages by `convert_lightglue.py`;
 `posenc.Wr.weight` of the ONNX file):
@@ -167,7 +170,10 @@ image_id1 < image_id2, image 0 = image_id1.
 
 For a pair: N0 = the smallest bucket >= n0, N1 = the smallest bucket >= n1 (independently). Group pairs with the
 same (N0, N1) and run them through the B=16 package (if N0, N1 <= 1024), else B=4, with B=1 for the rest or for
-latency. Padding tested in PyTorch on CUDA only (51 duck pairs, not yet in Core ML): random instead of zero padded rows
+latency. **On the iPhone 16 Pro Max batching did not pay** (2026-12-13: 4 pairs cost 6.9 times one pair and 16 pairs
+23.5 times on the GPU), and only the fixed-size packages went to the Neural Engine; there, use one pair per call in
+a fixed-size package (plan section 7.3). Padding to a larger size was checked in Core ML on one pair
+(`CHECK-RESULTS.md`). Padding tested in PyTorch on CUDA (51 duck pairs): random instead of zero padded rows
 gave the same match counts and the same overlap with the reference in float32 and float16; padding to a larger N
 left float32 unchanged and changed 1 of 3,170 float16 matches (float noise of a longer reduction).
 
@@ -184,8 +190,11 @@ Bucket counts of the saved scans (larger endpoint of a pair, from the test sets)
 
 ## 8. Agreement to expect
 
-Not measured for the packages yet (no Core ML run). What the PyTorch versions of the same graph reach against the
-PyTorch float32 reference on the full test sets (REPORT.md of the experiment): float32 export network 99.9 % of the
+Measured for the fixed-size packages on a Mac on 300 pairs per case (`CHECK-RESULTS.md`, 2026-12-13): float32 on
+the CPU 99.99 to 100 % of the reference matches; float16 on the GPU 99.06 to 99.32 %; float16 on that Mac's Neural
+Engine 97.50 to 98.53 %, with a compile error logged at load, so what ran there is unsettled. Not measured on the
+phone. What the PyTorch versions of the same graph reach against the PyTorch float32 reference on the full test
+sets (REPORT.md of the experiment): float32 export network 99.9 % of the
 matches identical (51 duck pairs); float16 network with this float32 post-processing (CUDA) 99.23 % (duck),
 99.40 % (fixture_b), 99.44 % (turn_a) of the reference matches, 99.95 % of pairs agreeing on matched or not. For
 scale: the PC's own float32 batched matcher reproduces 99.1 to 99.6 % of COLMAP's ONNX matches. A phone result far
