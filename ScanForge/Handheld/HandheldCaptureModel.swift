@@ -180,7 +180,8 @@ final class HandheldCaptureModel {
     }
 
     var readyToRecord: Bool {
-        guard state == .ready, isScene || live.feedback?.tracking == true, lostObjectNumber == nil,
+        // A box that lost the object still allows Record: the PC's tracker follows it from the last box (2026-12-13 scans).
+        guard state == .ready, isScene || live.feedback?.roi != nil, lostObjectNumber == nil,
               pendingObjectAdditions == 0 else { return false }
         if usesSurfaceViewMap && workflow == .inHand {
             return guidance.segmentation.state == .tracking && guidance.segmentation.mask != nil
@@ -786,10 +787,9 @@ final class HandheldCaptureModel {
         if awaitingRecordedSeed, !recordedSeedRequested, !(usesSurfaceViewMap && workflow == .inHand),
            let frame = live.seedFrame, frame.id >= 0,
            frame.recordingID == recordingID, let source, let roi = live.feedback?.roi,
-           live.feedback?.tracking == true
-            || (HostClock.now() - startedAt > 1.5 && (live.feedback?.lostSeconds ?? .infinity) < 3.5) {
-            // After a 1.5 s grace a box lost less than 2 s before Record still anchors the recording: the user held
-            // still for the countdown, and the PC's tracker takes it from there.
+           live.feedback?.tracking == true || HostClock.now() - startedAt > 1.5 {
+            // After a 1.5 s grace the last box anchors the recording even when the live tracker lost the object:
+            // the user is aiming at it, and the PC's tracker takes it from there.
             // A fresh encoded frame anchors the PC bundle. The earlier preview
             // tap is never assigned a recording frame ID or timestamp. Every added object's
             // box centre on this same frame goes with it (multi-tap).
