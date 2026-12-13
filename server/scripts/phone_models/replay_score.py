@@ -23,7 +23,7 @@ HEADER = ("| Setting | Case | Pairs | Ref matches | Reproduced | Produced, not i
           "| Score diff max / median | ms per call by size (calls) |\n|---|---|---:|---:|---:|---:|---:|---|---|")
 
 
-def score(rep: Path, info: dict, cases: dict) -> list[str]:
+def score(rep: Path, info: dict, cases: dict, flips: list) -> list[str]:
     meta = json.loads(rep.read_text())
     blob = np.fromfile(rep.with_name(meta["bin"]), "<f4")
     out = lambda o: blob[o["offset"] // 4: o["offset"] // 4 + int(np.prod(o["shape"]))].reshape(o["shape"])
@@ -38,7 +38,10 @@ def score(rep: Path, info: dict, cases: dict) -> list[str]:
         r, co, pr, ex, d = compare(rm, rs, m, sc)
         a = acc.setdefault(p["case"], {"n": 0, "ref": 0, "co": 0, "pr": 0, "ex": 0, "keep": 0, "d": [], "ms": {}})
         a["n"] += 1; a["ref"] += r; a["co"] += co; a["pr"] += pr; a["ex"] += ex; a["d"] += d
-        a["keep"] += (len(keep_rule(rm)) > 0) == (len(keep_rule(m)) > 0)
+        same = (len(keep_rule(rm)) > 0) == (len(keep_rule(m)) > 0)
+        a["keep"] += same
+        if not same:
+            flips.append((meta["units"], p["case"], p["pair"], len(rm), len(m)))
         a["ms"].setdefault(p["size"], []).append(s["predict_ms"])
     rows = []
     for case in sorted(acc, key=list(cases).index):
@@ -64,9 +67,12 @@ def main():
     names = list(dict.fromkeys(v["case"] for v in info["pairs"].values()))
     cases = {n: Case(args.data / n) for n in names}
     for d in args.outs:
-        lines = [HEADER]
+        lines, flips = [HEADER], []
         for rep in sorted(d.glob("replay-*.json")):
-            lines += score(rep, info, cases)
+            lines += score(rep, info, cases, flips)
+        lines.append("\nPairs on the other side of the 15-match rule (setting, case, pair index, reference matches, "
+                     "matches here):" + ("" if flips else " none"))
+        lines += [f"- {u}, {c}, pair {p}: reference {r}, here {n}" for u, c, p, r, n in flips]
         text = "\n".join(lines)
         print(f"{d}:\n{text}\n")
         (d / "replay-score.md").write_text(text + "\n")

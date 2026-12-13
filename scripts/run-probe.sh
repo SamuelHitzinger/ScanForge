@@ -84,9 +84,11 @@ step_limit() {
       [ "$n" -lt 1 ] && n=1; [ "$u" -lt 1 ] && u=1
       echo $(( 120 + n * u * 90 )) ;;
     edgetam)
+      local mixes; mixes="$(count "$(arg "$s" mix "")")"
       u="$(count "$(arg "$s" units gpu+all+ane)")"; [ "$u" -lt 1 ] && u=1
       secs="$(int "$(arg "$s" seconds 60)")"
-      t=$(( 120 + 200 * u ))
+      if [ "$mixes" -gt 0 ] && [ -z "$(arg "$s" units "")" ]; then echo $(( 120 + mixes * (80 + secs) )); return; fi
+      t=$(( 120 + 200 * u + mixes * (80 + secs) ))
       isoff "$(arg "$s" floor 1)" || t=$(( t + 90 ))
       isoff "$(arg "$s" sustained 1)" || t=$(( t + 2 * (secs + 40) ))
       echo "$t" ;;

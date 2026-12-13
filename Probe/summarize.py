@@ -218,6 +218,16 @@ def print_models(by):
                 print(f"      MASKS FAILED the acceptance check: {rejected} of {r.get('frames', 0)} frames"
                       + (f" ({why})" if why else " (reasons not logged by this build)")
                       + (f"; first rejected values {first}" if first else ""))
+            fill = r.get("fill_gate") or []
+            failed = [g for g in fill if not g.get("passed")]
+            if fill:
+                if failed:
+                    g = failed[0]
+                    print(f"      fill frames (6 after the seed): {len(failed)} of {len(fill)} failed; first failed: fill {g.get('fill')} "
+                          f"(iou {g.get('iou')}, score {g.get('object_score')}, area {g.get('mask_area')}"
+                          + (f", error {g['error']}" if g.get("error") else "") + ")")
+                else:
+                    print(f"      fill frames (6 after the seed): all {len(fill)} passed")
             if r.get("seed_errors"):
                 print("      seed errors: " + "; ".join(r["seed_errors"]))
             parts = r.get("parts_ms") or {}

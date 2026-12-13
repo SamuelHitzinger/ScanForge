@@ -5,6 +5,7 @@ import CoreVideo
 import Foundation
 
 /// `edgetam[:units=gpu+all+ane][:floor=1][:iters=50][:warmup=3][:seconds=60][:memenc=0][:sustained=1]`
+/// `edgetam:mix=ane.ane.ane.gpu+gpu.gpu.gpu.ane[:seconds=60]`
 ///
 /// Times the four-model EdgeTAM video port (server/scripts/edgetam/edgetam_contract.json;
 /// AhmadYarAI/EdgeTAM-CoreML-Video @ 6bfdd47) the way ScanForge's LiveSegmenter runs it.
@@ -26,6 +27,10 @@ import Foundation
 ///    memory encoder runs only at the seed in LiveSegmenter; `memenc=1` adds it per frame as
 ///    an upper bound). Frames per second and thermal state every 5 s; first and last 30 s and
 ///    the worst 5 s window, as the sustained stereo run.
+/// 3. `mix=<enc>.<ini>.<mem>.<prop>` (several joined by +; each cpu, gpu, ane or all): per mix the
+///    four models on their own units, then the same tracked-frames run as in 2 (seed, six fill
+///    propagations, `seconds` of frames). Given without `units`, parts 1 and 2 are skipped.
+/// Every tracked-frames run logs `fill_gate`: the gate values of the six fill propagations.
 enum EdgeTAMBench {
     static let encoder = "EdgeTAMVideoImageEncoder"
     static let initializer = "EdgeTAMVideoInitializer"
@@ -38,8 +43,12 @@ enum EdgeTAMBench {
         StepDef(name: "edgetam", limit: { spec in
             let units = max(1, spec.list("units", ["gpu", "all", "ane"]).count)
             let seconds = spec.double("seconds", 60)
+            let mixes = Double(spec.list("mix", []).count)
+            // Per mix: four loads (up to ~10 s each on the Neural Engine), seed, fill, frames.
+            let mixPart = mixes * (80 + seconds)
+            if mixes > 0 && spec.string("units") == nil { return 120 + mixPart }
             let sustained = spec.flag("sustained", true) ? 2 * (seconds + 40) : 0
-            return 120 + 200 * Double(units) + (spec.flag("floor", true) ? 90 : 0) + sustained
+            return 120 + 200 * Double(units) + (spec.flag("floor", true) ? 90 : 0) + sustained + mixPart
         }) { ctx in try Bench(ctx).run() }
     }
 }
@@ -107,6 +116,24 @@ final class TrackerState {
 private final class Bench {
     typealias E = EdgeTAMBench
 
+    /// Compute units per model: encoder, initializer, memory encoder, propagator.
+    struct Mix {
+        var enc: Units, ini: Units, mem: Units, prop: Units
+        var isMix = false
+        init(_ u: Units) { enc = u; ini = u; mem = u; prop = u }
+        init?(arg: String) {
+            let p = arg.split(separator: ".").map(String.init)
+            guard p.count == 4, let a = Units(arg: p[0]), let b = Units(arg: p[1]), let c = Units(arg: p[2]),
+                  let d = Units(arg: p[3]) else { return nil }
+            enc = a; ini = b; mem = c; prop = d; isMix = true
+        }
+        static func short(_ u: Units) -> String { u.rawValue }
+        var label: String {
+            isMix ? "enc=\(Self.short(enc)) ini=\(Self.short(ini)) mem=\(Self.short(mem)) prop=\(Self.short(prop))" : enc.label
+        }
+        var names: [String] { [enc, ini, mem, prop].map { $0.label } }
+    }
+
     struct ModelSet {
         var enc: MLModel?
         var ini: MLModel?
@@ -156,14 +183,21 @@ private final class Bench {
     }
 
     func run() throws -> StepResult {
-        let (units, bad) = Units.parse(spec.list("units", ["gpu", "all", "ane"]))
-        guard bad.isEmpty, !units.isEmpty else { throw ProbeError("edgetam: unknown units \(bad); use cpu, gpu, ane, all") }
+        let mixArgs = spec.list("mix", [])
+        var mixes: [Mix] = []
+        for a in mixArgs {
+            guard let m = Mix(arg: a) else { throw ProbeError("edgetam: bad mix '\(a)'; use <enc>.<ini>.<mem>.<prop>, each cpu, gpu, ane or all") }
+            mixes.append(m)
+        }
+        let mixOnly = !mixes.isEmpty && spec.string("units") == nil
+        let (units, bad) = Units.parse(mixOnly ? [] : spec.list("units", ["gpu", "all", "ane"]))
+        guard bad.isEmpty, mixOnly || !units.isEmpty else { throw ProbeError("edgetam: unknown units \(bad); use cpu, gpu, ane, all") }
         let iters = spec.int("iters", 50), warmup = spec.int("warmup", 3)
-        let floor = spec.flag("floor", true) && !units.contains(.cpu)
+        let floor = spec.flag("floor", true) && !units.contains(.cpu) && !mixOnly
         let seconds = spec.double("seconds", 60)
         let memenc = spec.flag("memenc", false)
         record("edgetam_start", ["units": units.map { $0.label }, "iters": iters, "warmup": warmup, "floor_cpu_encoder": floor,
-                                 "seconds": seconds, "memenc": memenc, "note": E.note,
+                                 "seconds": seconds, "memenc": memenc, "note": E.note, "mixes": mixes.map { $0.label },
                                  "thermal": thermalName(ProcessInfo.processInfo.thermalState)])
         // Compile (or find) all four first, so compile time is not inside any load figure.
         for n in E.names {
@@ -190,9 +224,9 @@ private final class Bench {
         }
         let working = results.filter { $0.perFrame != nil }
         let fastest = working.min { $0.perFrame! < $1.perFrame! }
-        if fastest == nil { failures += 1 }   // no setting ran both encoder and propagator
+        if fastest == nil && !mixOnly { failures += 1 }   // no setting ran both encoder and propagator
         var sustainedRuns: [Units] = []
-        if spec.flag("sustained", true), let f = fastest {
+        if spec.flag("sustained", true), !mixOnly, let f = fastest {
             sustainedRuns.append(f.units)
             if f.units != .gpu, working.contains(where: { $0.units == .gpu }) { sustainedRuns.append(.gpu) }
         }
@@ -201,16 +235,21 @@ private final class Bench {
         var summary: [String] = []
         for u in sustainedRuns where !ctx.stopped {
             lastSustainedValid = false
-            if let fps = sustained(u, seconds: seconds, memenc: memenc) { summary.append("\(u.label) \(fmt(fps, 1)) fps\(lastSustainedNote)") }
+            if let fps = sustained(Mix(u), seconds: seconds, memenc: memenc) { summary.append("\(u.label) \(fmt(fps, 1)) fps\(lastSustainedNote)") }
             // A back-to-back run that did not run as meant (seed failed, a call failed, no frame)
             // is a failure of the step, unless the step was stopped from outside.
+            if !lastSustainedValid && !ctx.stopped { failures += 1 }
+        }
+        for m in mixes where !ctx.stopped {
+            lastSustainedValid = false
+            if let fps = sustained(m, seconds: seconds, memenc: memenc) { summary.append("\(m.label) \(fmt(fps, 1)) fps\(lastSustainedNote)") }
             if !lastSustainedValid && !ctx.stopped { failures += 1 }
         }
         record("edgetam_done", ["failures": failures, "refused": refused, "fastest": fastest?.units.label ?? NSNull(),
                                 "note": E.note])
         ctx.writeJSON(["step": spec.raw, "contract_revision": "6bfdd4765e42508c7707566fff52e65add8b8e3a",
                        "note": E.note, "records": records], to: "edgetam-\(ctx.index).json")
-        let best = fastest.map { "fastest \($0.units.label) \(fmt(($0.perFrame ?? .nan) * 1000, 1)) ms/frame (enc+prop, caller)" } ?? "no setting ran encoder and propagator"
+        let best = fastest.map { "fastest \($0.units.label) \(fmt(($0.perFrame ?? .nan) * 1000, 1)) ms/frame (enc+prop, caller)" } ?? (mixOnly ? "mixes only" : "no setting ran encoder and propagator")
         return StepResult(message: "EdgeTAM: \(best); sustained: \(summary.isEmpty ? "none" : summary.joined(separator: ", "))"
                           + (refused > 0 ? "; \(refused) model/setting pairs refused (see model_load_failed)" : ""),
                           failures: failures, fields: ["refused": refused])
@@ -218,12 +257,14 @@ private final class Bench {
 
     // MARK: One setting
 
-    func loadSet(_ u: Units, label: String, plan: Bool) -> ModelSet {
+    func loadSet(_ u: Units, label: String, plan: Bool) -> ModelSet { loadSet(Mix(u), label: label, plan: plan) }
+
+    func loadSet(_ m: Mix, label: String, plan: Bool) -> ModelSet {
         var s = ModelSet()
-        s.enc = ModelStore.shared.loadReport(E.encoder, units: u, label: label, plan: plan).model
-        s.ini = ModelStore.shared.loadReport(E.initializer, units: u, label: label, plan: plan).model
-        s.mem = ModelStore.shared.loadReport(E.memoryEncoder, units: u, label: label, plan: plan).model
-        s.prop = ModelStore.shared.loadReport(E.propagator, units: u, label: label, plan: plan).model
+        s.enc = ModelStore.shared.loadReport(E.encoder, units: m.enc, label: label, plan: plan).model
+        s.ini = ModelStore.shared.loadReport(E.initializer, units: m.ini, label: label, plan: plan).model
+        s.mem = ModelStore.shared.loadReport(E.memoryEncoder, units: m.mem, label: label, plan: plan).model
+        s.prop = ModelStore.shared.loadReport(E.propagator, units: m.prop, label: label, plan: plan).model
         // A model that does not load on a setting is a logged result (model_load_failed), not
         // a failure of the step: the Neural Engine may refuse parts of these graphs.
         refused += [s.enc, s.ini, s.mem, s.prop].filter { $0 == nil }.count
@@ -238,7 +279,7 @@ private final class Bench {
         ctx.status("EdgeTAM: seed and timing on \(u.label)")
         let state = TrackerState()
         let enc: [String: MLFeatureValue]
-        do { enc = try seed(set, u, state) } catch {
+        do { enc = try seed(set, Mix(u), state) } catch {
             failures += 1
             record("edgetam_seed", ["units": u.label, "errors": ["seed: \(StepRunner.describe(error))"], "chained": false])
             return result
@@ -260,7 +301,7 @@ private final class Bench {
 
     /// Encoder outputs of the synthetic frame (real if the encoder ran on this setting, zeros
     /// of the contract's shapes otherwise), and the seed memory in `state`.
-    func seed(_ set: ModelSet, _ u: Units, _ state: TrackerState) throws -> [String: MLFeatureValue] {
+    func seed(_ set: ModelSet, _ u: Mix, _ state: TrackerState) throws -> [String: MLFeatureValue] {
         gateLast = [:]
         var errors: [String] = []
         var times: [String: Double] = [:]
@@ -334,8 +375,10 @@ private final class Bench {
         state.temporal = temporal
         lastSeedErrors = errors
         // mask_values: what the initializer's mask read as (empty if it did not run).
-        record("edgetam_seed", ["units": u.label, "times": times, "errors": errors,
-                                "chained": errors.isEmpty, "mask_values": gateLast])
+        var seedRec: [String: Any] = ["units": u.label, "times": times, "errors": errors,
+                                      "chained": errors.isEmpty, "mask_values": gateLast]
+        if u.isMix { seedRec["mix"] = u.names }
+        record("edgetam_seed", seedRec)
         return enc
     }
 
@@ -497,24 +540,40 @@ private final class Bench {
     // MARK: Sustained
 
     /// Returns the mean frames per second, or nil if no frame ran.
-    func sustained(_ u: Units, seconds: Double, memenc: Bool) -> Double? {
+    func sustained(_ u: Mix, seconds: Double, memenc: Bool) -> Double? {
         let label = "EdgeTAM tracked frames \(u.label)" + (memenc ? " + memory encoder" : "")
         ctx.status("EdgeTAM: \(Int(seconds)) s of tracked frames on \(u.label)")
         let memWindow = MemorySampler.shared.begin()
         let set = loadSet(u, label: "edgetam sustained", plan: false)
+        let mixField: Any = u.isMix ? u.names : NSNull()
         guard let enc0 = set.enc, let prop = set.prop else {
-            record("edgetam_sustained", ["label": label, "units": u.label, "valid": false, "error": "encoder or propagator did not load",
+            record("edgetam_sustained", ["label": label, "units": u.label, "mix": mixField, "valid": false,
+                                         "error": "encoder or propagator did not load",
                                          "memory": MemorySampler.shared.end(memWindow)])
             lastSustainedValid = true      // the setting refused a model: counted by loadSet, not a failure
             return nil
         }
         let state = TrackerState()
         guard let seedEnc = try? seed(set, u, state) else {
-            record("edgetam_sustained", ["label": label, "units": u.label, "valid": false, "error": "seed failed",
+            record("edgetam_sustained", ["label": label, "units": u.label, "mix": mixField, "valid": false, "error": "seed failed",
                                          "memory": MemorySampler.shared.end(memWindow)])
             return nil
         }
-        for _ in 0..<6 { _ = try? propagate(prop, seedEnc, state) }
+        // The six fill propagations: their gate values, in order (frames 1 to 6 after the seed).
+        var fillGate: [[String: Any]] = []
+        for i in 0..<6 {
+            let before = gateRejects
+            gateLast = [:]
+            do {
+                _ = try propagate(prop, seedEnc, state)
+                var g = gateLast
+                g["passed"] = gateRejects == before
+                g["fill"] = i + 1
+                fillGate.append(g)
+            } catch {
+                fillGate.append(["fill": i + 1, "passed": false, "error": StepRunner.describe(error)])
+            }
+        }
         let rejectsBefore = gateRejects
         let seedErrors = lastSeedErrors
         gateReasons = [:]
@@ -591,7 +650,8 @@ private final class Bench {
         }
         let end = clockNow() - start
         sample(end)
-        var r: [String: Any] = ["label": label, "units": u.label, "seconds": seconds, "wall_seconds": end,
+        var r: [String: Any] = ["label": label, "units": u.label, "mix": mixField, "fill_gate": fillGate,
+                                "seconds": seconds, "wall_seconds": end,
                                 "frames": frameEnds.count, "fps": Double(frameEnds.count) / max(end, 1e-6),
                                 "frame_ms": Stats.ms(frameTimes), "errors": errors, "first_error": firstError ?? NSNull(),
                                 "memenc": memenc, "worst_thermal": thermalName(worst),
