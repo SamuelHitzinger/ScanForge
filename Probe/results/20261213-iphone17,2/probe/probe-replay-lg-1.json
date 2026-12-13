@@ -1,0 +1,99 @@
+{
+  "bundle_id" : "com.scanforge.probe",
+  "events" : [
+    {
+      "autorun" : "replay:data=lgF16:units=gpu+ane",
+      "available_mb" : 3370.1703033447266,
+      "bundle_id" : "com.scanforge.probe",
+      "event" : "launch",
+      "footprint_mb" : 5.8296966552734375,
+      "ios" : "27.2.1",
+      "limit_estimate_mb" : 3376,
+      "low_power_mode" : false,
+      "model" : "iPhone17,2",
+      "physical_mb" : 7622.015625,
+      "run_id" : "replay-lg-1",
+      "t_s" : 0.001768333328072913,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T11:51:43Z"
+    },
+    {
+      "event" : "app_active",
+      "run_id" : "replay-lg-1",
+      "t_s" : 0.2288083750026999,
+      "time" : "2026-12-13T11:51:44Z"
+    },
+    {
+      "archive" : "lgF16.zip",
+      "event" : "data_unpacked",
+      "files" : 2,
+      "run_id" : "replay-lg-1",
+      "seconds" : 0.43158762498933356,
+      "t_s" : 3.6907369999971706,
+      "time" : "2026-12-13T11:51:47Z"
+    },
+    {
+      "args" : {
+        "data" : "lgF16",
+        "units" : "gpu+ane"
+      },
+      "count" : 1,
+      "event" : "autorun_step",
+      "index" : 0,
+      "limit_s" : 240,
+      "name" : "replay",
+      "run_id" : "replay-lg-1",
+      "step" : "replay:data=lgF16:units=gpu+ane",
+      "step_index" : 0,
+      "step_name" : "replay:data=lgF16:units=gpu+ane",
+      "t_s" : 3.6914499583363067,
+      "time" : "2026-12-13T11:51:47Z"
+    },
+    {
+      "event" : "autorun_step_end",
+      "failures" : 0,
+      "index" : 0,
+      "invalid_reasons" : [
+
+      ],
+      "limit_s" : 240,
+      "memory" : {
+        "end_mb" : 159.03305053710938,
+        "lifetime_peak_mb" : 159.17378997802734,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 3216.9669494628906,
+        "peak_at_s" : 0.00023666600463911891,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 159.03305053710938,
+        "samples" : 0,
+        "seconds" : 0.00023708300432190299,
+        "start_mb" : 159.01742553710938,
+        "warnings" : 0
+      },
+      "name" : "replay",
+      "outcome" : "error: The file “manifest.json” couldn’t be opened because there is no such file. [NSCocoaErrorDomain 260] (underlying: The operation couldn’t be completed. No such file or directory) | NOT VALID (error)",
+      "run_id" : "replay-lg-1",
+      "seconds" : 0.00021637500321958214,
+      "status" : "error",
+      "step" : "replay:data=lgF16:units=gpu+ane",
+      "step_index" : 0,
+      "step_name" : "replay:data=lgF16:units=gpu+ane",
+      "stop_reason" : null,
+      "t_s" : 3.6996415416651871,
+      "time" : "2026-12-13T11:51:47Z",
+      "valid" : false
+    },
+    {
+      "event" : "autorun_done",
+      "run_id" : "replay-lg-1",
+      "statuses" : [
+        "replay: error"
+      ],
+      "steps" : 1,
+      "t_s" : 3.7002734166599112,
+      "time" : "2026-12-13T11:51:47Z",
+      "valid_steps" : 0
+    }
+  ],
+  "run_id" : "replay-lg-1"
+}

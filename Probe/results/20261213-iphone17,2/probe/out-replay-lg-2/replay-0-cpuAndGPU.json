@@ -1,0 +1,4448 @@
+{
+  "bin" : "replay-0-cpuAndGPU.bin",
+  "data" : "lgF16",
+  "samples" : [
+    {
+      "id" : "duck-5",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 0,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 4096,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 8192,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 1056768,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 60.301958001218736
+    },
+    {
+      "id" : "duck-32",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 2105344,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 2109440,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 2113536,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 3162112,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 61.009249999187887
+    },
+    {
+      "id" : "duck-44",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 4210688,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 4214784,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 4218880,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 5267456,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 61.361750005744398
+    },
+    {
+      "id" : "duck-67",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 6316032,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 6320128,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 6324224,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 7372800,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 63.36300000839401
+    },
+    {
+      "id" : "duck-81",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 8421376,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 8425472,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 8429568,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 9478144,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.298124998458661
+    },
+    {
+      "id" : "duck-149",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 10526720,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 10528768,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 10530816,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 11055104,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.123999996343628
+    },
+    {
+      "id" : "duck-162",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 11579392,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 11581440,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 11583488,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 12107776,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.165832998231053
+    },
+    {
+      "id" : "duck-180",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 12632064,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 12634112,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 12636160,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 13160448,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.009957990027033
+    },
+    {
+      "id" : "duck-349",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 13684736,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 13686784,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 13688832,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 14213120,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.011416994151659
+    },
+    {
+      "id" : "duck-354",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 14737408,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 14739456,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 14741504,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 15265792,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.043000005302019
+    },
+    {
+      "id" : "duck-536",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 15790080,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 15792128,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 15794176,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 16318464,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.214084005914629
+    },
+    {
+      "id" : "duck-556",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 16842752,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 16844800,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 16846848,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 17371136,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.545208995230496
+    },
+    {
+      "id" : "duck-606",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 17895424,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 17896448,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 17897472,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 18159616,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 12.829416999011301
+    },
+    {
+      "id" : "duck-612",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 18421760,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 18422784,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 18423808,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 18685952,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 12.635000006412156
+    },
+    {
+      "id" : "duck-792",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 18948096,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 18950144,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 18952192,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 19476480,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.016791991423815
+    },
+    {
+      "id" : "duck-855",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 20000768,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 20002816,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 20004864,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 20529152,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.042833007522859
+    },
+    {
+      "id" : "duck-973",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 21053440,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 21055488,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 21057536,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 21581824,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.22258300834801
+    },
+    {
+      "id" : "duck-1006",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 22106112,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 22108160,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 22110208,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 22634496,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.153290993534029
+    },
+    {
+      "id" : "duck-1016",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 23158784,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 23160832,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 23162880,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 23687168,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.051292006741278
+    },
+    {
+      "id" : "duck-1088",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 24211456,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 24213504,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 24215552,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 24739840,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.016500007244758
+    },
+    {
+      "id" : "duck-1094",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 25264128,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 25266176,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 25268224,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 25792512,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.453166996361688
+    },
+    {
+      "id" : "duck-1115",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 26316800,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 26318848,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 26320896,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 26845184,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.13833399664145
+    },
+    {
+      "id" : "duck-1122",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 27369472,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 27371520,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 27373568,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 27897856,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.206333990558051
+    },
+    {
+      "id" : "duck-1212",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 28422144,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 28424192,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 28426240,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 28950528,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.530582996201701
+    },
+    {
+      "id" : "duck-1265",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 29474816,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 29476864,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 29478912,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 30003200,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.574999996228144
+    },
+    {
+      "id" : "duck-1296",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 30527488,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 30529536,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 30531584,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 31055872,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.530959003139287
+    },
+    {
+      "id" : "duck-1347",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 31580160,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 31582208,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 31584256,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 32108544,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.094833989394829
+    },
+    {
+      "id" : "duck-1459",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 32632832,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 32634880,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 32636928,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 33161216,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.799874991411343
+    },
+    {
+      "id" : "duck-1470",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 33685504,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 33687552,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 33689600,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 34213888,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.238292008405551
+    },
+    {
+      "id" : "duck-1540",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 34738176,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 34740224,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 34742272,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 35266560,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.93458300200291
+    },
+    {
+      "id" : "duck-1622",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 35790848,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 35792896,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 35794944,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 36319232,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.260540999122895
+    },
+    {
+      "id" : "duck-1637",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 36843520,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 36845568,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 36847616,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 37371904,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.902500001597218
+    },
+    {
+      "id" : "duck-1689",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 37896192,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 37898240,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 37900288,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 38424576,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.019458007998765
+    },
+    {
+      "id" : "duck-1706",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 38948864,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 38950912,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 38952960,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 39477248,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.764000009279698
+    },
+    {
+      "id" : "duck-1724",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 40001536,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 40003584,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 40005632,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 40529920,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.855957999941893
+    },
+    {
+      "id" : "duck-1742",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 41054208,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 41056256,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 41058304,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 41582592,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.884791994234547
+    },
+    {
+      "id" : "duck-1822",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 42106880,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 42108928,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 42110976,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 42635264,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.276749999145977
+    },
+    {
+      "id" : "duck-1874",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 43159552,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 43161600,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 43163648,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 43687936,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.886084000580013
+    },
+    {
+      "id" : "duck-1941",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 44212224,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 44214272,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 44216320,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 44740608,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.801957996212877
+    },
+    {
+      "id" : "duck-2001",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 45264896,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 45266944,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 45268992,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 45793280,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.797541999258101
+    },
+    {
+      "id" : "fixture_b-5",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 46317568,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 46321664,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 46325760,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 47374336,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 60.909334002644755
+    },
+    {
+      "id" : "fixture_b-34",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 48422912,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 48427008,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 48431104,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 49479680,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 63.765083003090695
+    },
+    {
+      "id" : "fixture_b-46",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 50528256,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 50532352,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 50536448,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 51585024,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 63.718207995407283
+    },
+    {
+      "id" : "fixture_b-70",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 52633600,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 52637696,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 52641792,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 53690368,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.215207996312529
+    },
+    {
+      "id" : "fixture_b-84",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 54738944,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 54743040,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 54747136,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 55795712,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 63.831833002041094
+    },
+    {
+      "id" : "fixture_b-155",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 56844288,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 56848384,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 56852480,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 57901056,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 65.266499994322658
+    },
+    {
+      "id" : "fixture_b-168",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 58949632,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 58953728,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 58957824,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 60006400,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 63.951541989808902
+    },
+    {
+      "id" : "fixture_b-186",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 61054976,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 61059072,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 61063168,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 62111744,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.067709012306295
+    },
+    {
+      "id" : "fixture_b-362",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 63160320,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 63164416,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 63168512,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 64217088,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 63.632290999521501
+    },
+    {
+      "id" : "fixture_b-367",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 65265664,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 65269760,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 65273856,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 66322432,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 65.526499995030463
+    },
+    {
+      "id" : "fixture_b-556",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 67371008,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 67375104,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 67379200,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 68427776,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.211207994958386
+    },
+    {
+      "id" : "fixture_b-576",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 69476352,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 69480448,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 69484544,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 70533120,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.328375010518357
+    },
+    {
+      "id" : "fixture_b-628",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 71581696,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 71585792,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 71589888,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 72638464,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.564125001197681
+    },
+    {
+      "id" : "fixture_b-635",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 73687040,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 73691136,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 73695232,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 74743808,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 65.484459002618678
+    },
+    {
+      "id" : "fixture_b-821",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 75792384,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 75796480,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 75800576,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 76849152,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.036916999612004
+    },
+    {
+      "id" : "fixture_b-886",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 77897728,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 77901824,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 77905920,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 78954496,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.007791996118613
+    },
+    {
+      "id" : "fixture_b-1008",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 80003072,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 80007168,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 80011264,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 81059840,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.682833006372675
+    },
+    {
+      "id" : "fixture_b-1043",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 82108416,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 82110464,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 82112512,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 82636800,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 30.478250002488494
+    },
+    {
+      "id" : "fixture_b-1053",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 83161088,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 83165184,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 83169280,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 84217856,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 63.35758299974259
+    },
+    {
+      "id" : "fixture_b-1128",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 85266432,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 85270528,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 85274624,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 86323200,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.162333001149818
+    },
+    {
+      "id" : "fixture_b-1133",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 87371776,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 87375872,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 87379968,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 88428544,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.200542008620687
+    },
+    {
+      "id" : "fixture_b-1155",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 89477120,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 89481216,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 89485312,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 90533888,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.822208005352877
+    },
+    {
+      "id" : "fixture_b-1162",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 91582464,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 91586560,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 91590656,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 92639232,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.726291995611973
+    },
+    {
+      "id" : "fixture_b-1256",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 93687808,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 93691904,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 93696000,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 94744576,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.576250006211922
+    },
+    {
+      "id" : "fixture_b-1311",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 95793152,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 95797248,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 95801344,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 96849920,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.263374995789491
+    },
+    {
+      "id" : "fixture_b-1312",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 97898496,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 97902592,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 97906688,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 98955264,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.610083005391061
+    },
+    {
+      "id" : "fixture_b-1343",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 100003840,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 100007936,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 100012032,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 101060608,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.104750010301359
+    },
+    {
+      "id" : "fixture_b-1396",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 102109184,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 102111232,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 102113280,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 102637568,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 30.436084009124897
+    },
+    {
+      "id" : "fixture_b-1512",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 103161856,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 103165952,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 103170048,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 104218624,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.342875004513189
+    },
+    {
+      "id" : "fixture_b-1523",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 105267200,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 105271296,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 105275392,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 106323968,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 63.391458999831229
+    },
+    {
+      "id" : "fixture_b-1596",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 107372544,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 107376640,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 107380736,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 108429312,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 61.694707997958176
+    },
+    {
+      "id" : "fixture_b-1681",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 109477888,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 109481984,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 109486080,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 110534656,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.590249996399507
+    },
+    {
+      "id" : "fixture_b-1696",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 111583232,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 111587328,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 111591424,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 112640000,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 67.209792003268376
+    },
+    {
+      "id" : "fixture_b-1751",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 113688576,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 113692672,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 113696768,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 114745344,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.324374994612299
+    },
+    {
+      "id" : "fixture_b-1768",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 115793920,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 115798016,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 115802112,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 116850688,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.9011669884203
+    },
+    {
+      "id" : "fixture_b-1786",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 117899264,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 117901312,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 117903360,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 118427648,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 30.588624998927116
+    },
+    {
+      "id" : "fixture_b-1805",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 118951936,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 118953984,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 118956032,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 119480320,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 29.536542002460919
+    },
+    {
+      "id" : "fixture_b-1889",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 120004608,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 120006656,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 120008704,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 120532992,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 29.480041994247586
+    },
+    {
+      "id" : "fixture_b-1943",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 121057280,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 121061376,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 121065472,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 122114048,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 63.897583007928915
+    },
+    {
+      "id" : "fixture_b-2012",
+      "model" : "LightGlueF16_B1N1024",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 123162624,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "logit1" : {
+          "offset" : 123166720,
+          "shape" : [
+            1,
+            1024
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 123170816,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 124219392,
+          "shape" : [
+            1,
+            1024,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 64.880792007897981
+    },
+    {
+      "id" : "syn_turn_a-3",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 125267968,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 125268992,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 125270016,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 125532160,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 19.791707993135788
+    },
+    {
+      "id" : "syn_turn_a-19",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 125794304,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 125796352,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 125798400,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 126322688,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 28.291291993809864
+    },
+    {
+      "id" : "syn_turn_a-26",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 126846976,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 126848000,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 126849024,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 127111168,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 16.843957986566238
+    },
+    {
+      "id" : "syn_turn_a-39",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 127373312,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 127374336,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 127375360,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 127637504,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 15.459792004548945
+    },
+    {
+      "id" : "syn_turn_a-47",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 127899648,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 127900672,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 127901696,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 128163840,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.772249996894971
+    },
+    {
+      "id" : "syn_turn_a-87",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 128425984,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 128427008,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 128428032,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 128690176,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.9563750019297
+    },
+    {
+      "id" : "syn_turn_a-96",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 128952320,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 128953344,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 128954368,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 129216512,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.183833001879975
+    },
+    {
+      "id" : "syn_turn_a-106",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 129478656,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 129479680,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 129480704,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 129742848,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.881375009077601
+    },
+    {
+      "id" : "syn_turn_a-205",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 130004992,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 130006016,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 130007040,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 130269184,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.215707997209392
+    },
+    {
+      "id" : "syn_turn_a-209",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 130531328,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 130533376,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 130535424,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 131059712,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.836207995074801
+    },
+    {
+      "id" : "syn_turn_a-314",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 131584000,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 131585024,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 131586048,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 131848192,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.323957992019132
+    },
+    {
+      "id" : "syn_turn_a-328",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 132110336,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 132111360,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 132112384,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 132374528,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.21058300184086
+    },
+    {
+      "id" : "syn_turn_a-359",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 132636672,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 132637696,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 132638720,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 132900864,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.072332996875048
+    },
+    {
+      "id" : "syn_turn_a-467",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 133163008,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 133165056,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 133167104,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 133691392,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.590207999106497
+    },
+    {
+      "id" : "syn_turn_a-508",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 134215680,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 134216704,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 134217728,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 134479872,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.377792002051137
+    },
+    {
+      "id" : "syn_turn_a-577",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 134742016,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 134744064,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 134746112,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 135270400,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.506499998504296
+    },
+    {
+      "id" : "syn_turn_a-591",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 135794688,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 135796736,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 135798784,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 136323072,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.056208011345007
+    },
+    {
+      "id" : "syn_turn_a-595",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 136847360,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 136849408,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 136851456,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 137375744,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.093665994470939
+    },
+    {
+      "id" : "syn_turn_a-641",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 137900032,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 137902080,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 137904128,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 138428416,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.869875000556931
+    },
+    {
+      "id" : "syn_turn_a-648",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 138952704,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 138954752,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 138956800,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 139481088,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.046083996538073
+    },
+    {
+      "id" : "syn_turn_a-659",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 140005376,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 140007424,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 140009472,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 140533760,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.185208004084416
+    },
+    {
+      "id" : "syn_turn_a-661",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 141058048,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 141060096,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 141062144,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 141586432,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.369082992663607
+    },
+    {
+      "id" : "syn_turn_a-713",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 142110720,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 142112768,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 142114816,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 142639104,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.980249996995553
+    },
+    {
+      "id" : "syn_turn_a-741",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 143163392,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 143165440,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 143167488,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 143691776,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 26.864208004553802
+    },
+    {
+      "id" : "syn_turn_a-745",
+      "model" : "LightGlueF16_B1N512",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 144216064,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "logit1" : {
+          "offset" : 144218112,
+          "shape" : [
+            1,
+            512
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 144220160,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 144744448,
+          "shape" : [
+            1,
+            512,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 27.001291993656196
+    },
+    {
+      "id" : "syn_turn_a-761",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 145268736,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 145269760,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 145270784,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 145532928,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.509500004351139
+    },
+    {
+      "id" : "syn_turn_a-794",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 145795072,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 145796096,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 145797120,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 146059264,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 14.24066600156948
+    },
+    {
+      "id" : "syn_turn_a-859",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 146321408,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 146322432,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 146323456,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 146585600,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.623499995446764
+    },
+    {
+      "id" : "syn_turn_a-869",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 146847744,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 146848768,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 146849792,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 147111936,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.70383299945388
+    },
+    {
+      "id" : "syn_turn_a-910",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 147374080,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 147375104,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 147376128,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 147638272,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.375750000705011
+    },
+    {
+      "id" : "syn_turn_a-953",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 147900416,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 147901440,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 147902464,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 148164608,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.3675839897478
+    },
+    {
+      "id" : "syn_turn_a-965",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 148426752,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 148427776,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 148428800,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 148690944,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.3054999896558
+    },
+    {
+      "id" : "syn_turn_a-989",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 148953088,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 148954112,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 148955136,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 149217280,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.259207989904098
+    },
+    {
+      "id" : "syn_turn_a-1009",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 149479424,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 149480448,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 149481472,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 149743616,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.176708991522901
+    },
+    {
+      "id" : "syn_turn_a-1018",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 150005760,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 150006784,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 150007808,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 150269952,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.154167012544349
+    },
+    {
+      "id" : "syn_turn_a-1032",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 150532096,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 150533120,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 150534144,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 150796288,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.190500001655892
+    },
+    {
+      "id" : "syn_turn_a-1071",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 151058432,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 151059456,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 151060480,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 151322624,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.305207990924828
+    },
+    {
+      "id" : "syn_turn_a-1105",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 151584768,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 151585792,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 151586816,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 151848960,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.158166999346577
+    },
+    {
+      "id" : "syn_turn_a-1142",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 152111104,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 152112128,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 152113152,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 152375296,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.142666997737251
+    },
+    {
+      "id" : "syn_turn_a-1199",
+      "model" : "LightGlueF16_B1N256",
+      "outputs" : {
+        "logit0" : {
+          "offset" : 152637440,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "logit1" : {
+          "offset" : 152638464,
+          "shape" : [
+            1,
+            256
+          ]
+        },
+        "mdesc0" : {
+          "offset" : 152639488,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        },
+        "mdesc1" : {
+          "offset" : 152901632,
+          "shape" : [
+            1,
+            256,
+            256
+          ]
+        }
+      },
+      "predict_ms" : 13.151042003300972
+    }
+  ],
+  "step" : "replay:data=lgF16:units=gpu+ane",
+  "units" : "cpuAndGPU"
+}
