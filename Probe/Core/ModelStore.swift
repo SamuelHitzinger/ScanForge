@@ -477,6 +477,16 @@ enum DataStore {
                 try fm.createDirectory(at: dest, withIntermediateDirectories: true)
                 let t0 = clockNow()
                 let files = try ZipReader.extract(zip, to: dest)
+                // run-probe.sh zips the folder itself (<name>/...): move its contents up so
+                // they land in Documents/data/<name>/, not <name>/<name>/.
+                let inner = dest.appendingPathComponent(dest.lastPathComponent, isDirectory: true)
+                let top = (try? fm.contentsOfDirectory(atPath: dest.path))?.filter { $0 != ".DS_Store" } ?? []
+                if top == [dest.lastPathComponent] {
+                    for item in try fm.contentsOfDirectory(atPath: inner.path) {
+                        try fm.moveItem(at: inner.appendingPathComponent(item), to: dest.appendingPathComponent(item))
+                    }
+                    try fm.removeItem(at: inner)
+                }
                 fm.createFile(atPath: stamp.path, contents: nil)
                 ProbeLog.shared.add("data_unpacked", ["archive": zip.lastPathComponent, "files": files.count, "seconds": clockNow() - t0])
             } catch {
