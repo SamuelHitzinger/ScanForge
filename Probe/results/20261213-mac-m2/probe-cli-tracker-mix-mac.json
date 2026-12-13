@@ -1,0 +1,2334 @@
+{
+  "bundle_id" : "",
+  "events" : [
+    {
+      "autorun" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "available_mb" : null,
+      "bundle_id" : "cli",
+      "event" : "launch",
+      "footprint_mb" : 3.0005035400390625,
+      "ios" : "26.6.2",
+      "limit_estimate_mb" : null,
+      "model" : "Mac14,2",
+      "physical_mb" : 8192,
+      "platform" : "macOS",
+      "run_id" : "tracker-mix-mac",
+      "steps" : [
+        "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0"
+      ],
+      "t_s" : 0.010440833342727274,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:03:40Z"
+    },
+    {
+      "args" : {
+        "floor" : "0",
+        "mix" : "ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all",
+        "seconds" : "10"
+      },
+      "count" : 1,
+      "event" : "autorun_step",
+      "index" : 0,
+      "limit_s" : 660,
+      "name" : "edgetam",
+      "run_id" : "tracker-mix-mac",
+      "step" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 0.013055125018581748,
+      "time" : "2026-12-13T12:03:40Z"
+    },
+    {
+      "event" : "edgetam_start",
+      "floor_cpu_encoder" : false,
+      "iters" : 50,
+      "memenc" : false,
+      "mixes" : [
+        "enc=ane ini=ane mem=ane prop=ane",
+        "enc=ane ini=ane mem=ane prop=gpu",
+        "enc=gpu ini=gpu mem=gpu prop=ane",
+        "enc=ane ini=ane mem=gpu prop=ane",
+        "enc=ane ini=gpu mem=gpu prop=gpu",
+        "enc=all ini=all mem=all prop=all"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "run_id" : "tracker-mix-mac",
+      "seconds" : 10,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 0.064235041674692184,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:03:40Z",
+      "units" : [
+
+      ],
+      "warmup" : 3
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compiled_path" : "\/Users\/samuelhitzinger\/.t3\/worktrees\/ScanForge\/t3-217c86d1-721237b99d19618f\/probe-models\/macdocs-tracker\/.cache\/compiled\/EdgeTAMVideoImageEncoder-8e7777be3624a996.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "EdgeTAMVideoImageEncoder",
+      "run_id" : "tracker-mix-mac",
+      "source" : "documents_zip",
+      "source_bytes" : 10039395,
+      "source_path" : "\/Users\/samuelhitzinger\/.t3\/worktrees\/ScanForge\/t3-217c86d1-721237b99d19618f\/probe-models\/macdocs-tracker\/models\/EdgeTAMVideoImageEncoder.mlpackage.zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 0.065055208338890225,
+      "time" : "2026-12-13T12:03:40Z",
+      "unpack_s" : 0
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compiled_path" : "\/Users\/samuelhitzinger\/.t3\/worktrees\/ScanForge\/t3-217c86d1-721237b99d19618f\/probe-models\/macdocs-tracker\/.cache\/compiled\/EdgeTAMVideoInitializer-766eb321b52f8f57.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "EdgeTAMVideoInitializer",
+      "run_id" : "tracker-mix-mac",
+      "source" : "documents_zip",
+      "source_bytes" : 13114738,
+      "source_path" : "\/Users\/samuelhitzinger\/.t3\/worktrees\/ScanForge\/t3-217c86d1-721237b99d19618f\/probe-models\/macdocs-tracker\/models\/EdgeTAMVideoInitializer.mlpackage.zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 0.065372625016607344,
+      "time" : "2026-12-13T12:03:40Z",
+      "unpack_s" : 0
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compiled_path" : "\/Users\/samuelhitzinger\/.t3\/worktrees\/ScanForge\/t3-217c86d1-721237b99d19618f\/probe-models\/macdocs-tracker\/.cache\/compiled\/EdgeTAMVideoMemoryEncoder-f6306f9eb094d1d9.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "run_id" : "tracker-mix-mac",
+      "source" : "documents_zip",
+      "source_bytes" : 4003667,
+      "source_path" : "\/Users\/samuelhitzinger\/.t3\/worktrees\/ScanForge\/t3-217c86d1-721237b99d19618f\/probe-models\/macdocs-tracker\/models\/EdgeTAMVideoMemoryEncoder.mlpackage.zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 0.065659958345349878,
+      "time" : "2026-12-13T12:03:40Z",
+      "unpack_s" : 0
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "compiled_path" : "\/Users\/samuelhitzinger\/.t3\/worktrees\/ScanForge\/t3-217c86d1-721237b99d19618f\/probe-models\/macdocs-tracker\/.cache\/compiled\/EdgeTAMVideoPropagator-0092017e2afae943.mlmodelc",
+      "event" : "model_prepare",
+      "model" : "EdgeTAMVideoPropagator",
+      "run_id" : "tracker-mix-mac",
+      "source" : "documents_zip",
+      "source_bytes" : 27623598,
+      "source_path" : "\/Users\/samuelhitzinger\/.t3\/worktrees\/ScanForge\/t3-217c86d1-721237b99d19618f\/probe-models\/macdocs-tracker\/models\/EdgeTAMVideoPropagator.mlpackage.zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 0.065924833354074508,
+      "time" : "2026-12-13T12:03:40Z",
+      "unpack_s" : 0
+    },
+    {
+      "estimates" : [
+
+      ],
+      "event" : "edgetam_choice",
+      "fastest" : null,
+      "run_id" : "tracker-mix-mac",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "sustained_on" : [
+
+      ],
+      "t_s" : 0.065946333343163133,
+      "time" : "2026-12-13T12:03:40Z"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 1.3124749580165371,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 30.469345092773438,
+        "lifetime_peak_mb" : 30.469345092773438,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : null,
+        "peak_at_s" : 1.3440660419873893,
+        "peak_exact_mb" : 30.469345092773438,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 30.469345092773438,
+        "samples" : 27,
+        "seconds" : 1.3440663330256939,
+        "start_mb" : 16.109947204589844,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoImageEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.030331084039062262,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 1.4100847083609551,
+      "time" : "2026-12-13T12:03:41Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 1.2677844580030069,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 78.938140869140625,
+        "lifetime_peak_mb" : 78.969390869140625,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : null,
+        "peak_at_s" : 1.457769166037906,
+        "peak_exact_mb" : 78.969390869140625,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 78.969390869140625,
+        "samples" : 30,
+        "seconds" : 1.5028403330361471,
+        "start_mb" : 30.469345092773438,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoInitializer",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.23297266697045416,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 2.9129841667017899,
+      "time" : "2026-12-13T12:03:43Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 1.4061264579650015,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 79.625640869140625,
+        "lifetime_peak_mb" : 79.625640869140625,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : null,
+        "peak_at_s" : 1.426260041014757,
+        "peak_exact_mb" : 79.625640869140625,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 79.625640869140625,
+        "samples" : 29,
+        "seconds" : 1.4262604159885086,
+        "start_mb" : 78.938140869140625,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.018805624975357205,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 4.3393069583689794,
+      "time" : "2026-12-13T12:03:44Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 4.883770500018727,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 109.42256164550781,
+        "lifetime_peak_mb" : 109.42256164550781,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : null,
+        "peak_at_s" : 4.9239741250057705,
+        "peak_exact_mb" : 109.42256164550781,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 109.42256164550781,
+        "samples" : 98,
+        "seconds" : 4.9239743329817429,
+        "start_mb" : 79.625640869140625,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoPropagator",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.038201957999262959,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 9.2633540416718461,
+      "time" : "2026-12-13T12:03:49Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26606,
+        "mask_not_finite" : 0,
+        "object_score" : 25.21875
+      },
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine"
+      ],
+      "run_id" : "tracker-mix-mac",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 9.3780643333448097,
+      "time" : "2026-12-13T12:03:49Z",
+      "times" : {
+        "encoder_ms" : 30.671333021018654,
+        "initializer_ms" : 53.763542033266276,
+        "memory_encoder_ms" : 10.575917025562376
+      },
+      "units" : "enc=ane ini=ane mem=ane prop=ane"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 13.593315372967357,
+      "frame_ms_mean" : 73.489847955951362,
+      "frames" : 68,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=ane",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 5.0024587920051999,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 14.777423291699961,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:03:55Z",
+      "units" : "enc=ane ini=ane mem=ane prop=ane"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 13.57758781520571,
+      "frame_ms_mean" : 73.559111514923117,
+      "frames" : 68,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=ane",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 5.0082533750100993,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 19.785657625005115,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:00Z",
+      "units" : "enc=ane ini=ane mem=ane prop=ane"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 0,
+      "frame_ms_mean" : null,
+      "frames" : 0,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=ane",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 0.0011143750161863863,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 19.786751875013579,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:00Z",
+      "units" : "enc=ane ini=ane mem=ane prop=ane"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.20703125,
+          "passed" : false
+        },
+        {
+          "fill" : 2,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.296875,
+          "passed" : false
+        },
+        {
+          "fill" : 3,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.44140625,
+          "passed" : false
+        },
+        {
+          "fill" : 4,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.66015625,
+          "passed" : false
+        },
+        {
+          "fill" : 5,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.375,
+          "passed" : false
+        },
+        {
+          "fill" : 6,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.626953125,
+          "passed" : false
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 13.583934902292507,
+      "frame_ms" : {
+        "max" : 76.909375027753413,
+        "mean" : 73.524479735437239,
+        "median" : 73.404978989856318,
+        "min" : 72.915582975838333,
+        "n" : 136,
+        "p90" : 73.810603993479162
+      },
+      "frames" : 136,
+      "gate_first" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.822265625
+      },
+      "gate_last" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.5537109375
+      },
+      "gate_reasons" : {
+        "area_below_64" : 136,
+        "iou_below_0.5" : 136,
+        "score_not_positive" : 136
+      },
+      "gate_rejects" : 136,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=ane",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 213.92269897460938,
+        "lifetime_peak_mb" : 225.89144897460938,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : null,
+        "peak_at_s" : 19.721427500015125,
+        "peak_exact_mb" : 225.89144897460938,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 213.92269897460938,
+        "samples" : 395,
+        "seconds" : 19.721427584008779,
+        "start_mb" : 16.109947204589844,
+        "warnings" : 0
+      },
+      "min5s_fps" : 13.57758781520571,
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.25033304700627923,
+          "mean" : 0.13852943127002457,
+          "median" : 0.13508347910828888,
+          "min" : 0.13187498552724719,
+          "n" : 136,
+          "p90" : 0.13960449723526835
+        },
+        "encoder" : {
+          "max" : 14.113250013906509,
+          "mean" : 13.53194300121258,
+          "median" : 13.520603999495506,
+          "min" : 13.366625003982335,
+          "n" : 136,
+          "p90" : 13.573062024079263
+        },
+        "propagator" : {
+          "max" : 62.123292009346187,
+          "mean" : 58.71277728232706,
+          "median" : 58.619771007215604,
+          "min" : 57.978833036031574,
+          "n" : 136,
+          "p90" : 58.946582983480766
+        },
+        "read" : {
+          "max" : 0.11837499914690852,
+          "mean" : 0.071443912234184712,
+          "median" : 0.068937486503273249,
+          "min" : 0.065916974563151598,
+          "n" : 136,
+          "p90" : 0.075833522714674473
+        },
+        "resize" : {
+          "max" : 2.2338750422932208,
+          "mean" : 1.0643994845689604,
+          "median" : 1.0419790050946176,
+          "min" : 0.98608399275690317,
+          "n" : 136,
+          "p90" : 1.1239794839639217
+        }
+      },
+      "run_id" : "tracker-mix-mac",
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "stop_reason" : null,
+      "t_s" : 19.787439666688442,
+      "time" : "2026-12-13T12:04:00Z",
+      "units" : "enc=ane ini=ane mem=ane prop=ane",
+      "valid" : true,
+      "wall_seconds" : 10.011826542031486,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.029795249982271343,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 133.36015319824219,
+        "lifetime_peak_mb" : 225.89144897460938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.060249917034525424,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 133.36015319824219,
+        "samples" : 1,
+        "seconds" : 0.060250083042774349,
+        "start_mb" : 133.15702819824219,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoImageEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.029290290956851095,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 19.857359250017907,
+      "time" : "2026-12-13T12:04:00Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.23277916695224121,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 129.53202819824219,
+        "lifetime_peak_mb" : 225.89144897460938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.060643458971753716,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 133.42265319824219,
+        "samples" : 10,
+        "seconds" : 0.46481891698203981,
+        "start_mb" : 133.36015319824219,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoInitializer",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.23020491696661338,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 20.322225958341733,
+      "time" : "2026-12-13T12:04:00Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.019200709008146077,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 129.59452819824219,
+        "lifetime_peak_mb" : 225.89144897460938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.038991790963336825,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 129.59452819824219,
+        "samples" : 0,
+        "seconds" : 0.038991999987047166,
+        "start_mb" : 129.53202819824219,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.018543499987572432,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 20.361271041678265,
+      "time" : "2026-12-13T12:04:00Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.10442425002111122,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 156.43830108642578,
+        "lifetime_peak_mb" : 225.89144897460938,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.14250720798736438,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 156.43830108642578,
+        "samples" : 3,
+        "seconds" : 0.14250741602154449,
+        "start_mb" : 129.59452819824219,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoPropagator",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.03747462498722598,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 20.503827375010587,
+      "time" : "2026-12-13T12:04:00Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26606,
+        "mask_not_finite" : 0,
+        "object_score" : 25.21875
+      },
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndGPU"
+      ],
+      "run_id" : "tracker-mix-mac",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 20.558602125034668,
+      "time" : "2026-12-13T12:04:00Z",
+      "times" : {
+        "encoder_ms" : 19.634333031717688,
+        "initializer_ms" : 26.875875017140061,
+        "memory_encoder_ms" : 6.6690410021692514
+      },
+      "units" : "enc=ane ini=ane mem=ane prop=gpu"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 9.6626931306720056,
+      "frame_ms_mean" : 103.39570580031344,
+      "frames" : 49,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=gpu",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 5.0710499999695458,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 26.28540833335137,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:06Z",
+      "units" : "enc=ane ini=ane mem=ane prop=gpu"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 9.6544142093132237,
+      "frame_ms_mean" : 103.46016839563769,
+      "frames" : 48,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=gpu",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 4.9718190000276081,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 31.257219041697681,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:11Z",
+      "units" : "enc=ane ini=ane mem=ane prop=gpu"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 0,
+      "frame_ms_mean" : null,
+      "frames" : 0,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=gpu",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 0.0014487919979728758,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 31.258650625008158,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:11Z",
+      "units" : "enc=ane ini=ane mem=ane prop=gpu"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0.99560546875,
+          "mask_area" : 26646,
+          "mask_not_finite" : 0,
+          "object_score" : 5.234375,
+          "passed" : true
+        },
+        {
+          "fill" : 2,
+          "iou" : 0.99365234375,
+          "mask_area" : 26665,
+          "mask_not_finite" : 0,
+          "object_score" : 6.1171875,
+          "passed" : true
+        },
+        {
+          "fill" : 3,
+          "iou" : 0.994140625,
+          "mask_area" : 26661,
+          "mask_not_finite" : 0,
+          "object_score" : 5.84765625,
+          "passed" : true
+        },
+        {
+          "fill" : 4,
+          "iou" : 0.994140625,
+          "mask_area" : 26652,
+          "mask_not_finite" : 0,
+          "object_score" : 5.35546875,
+          "passed" : true
+        },
+        {
+          "fill" : 5,
+          "iou" : 0.99560546875,
+          "mask_area" : 26652,
+          "mask_not_finite" : 0,
+          "object_score" : 5.06640625,
+          "passed" : true
+        },
+        {
+          "fill" : 6,
+          "iou" : 0.99609375,
+          "mask_area" : 26650,
+          "mask_not_finite" : 0,
+          "object_score" : 5.01953125,
+          "passed" : true
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 9.6572014156406585,
+      "frame_ms" : {
+        "max" : 105.46770796645433,
+        "mean" : 103.42760481655637,
+        "median" : 103.21170795941725,
+        "min" : 102.85999998450279,
+        "n" : 97,
+        "p90" : 104.10132501274347
+      },
+      "frames" : 97,
+      "gate_first" : null,
+      "gate_last" : {
+        "iou" : 0.9970703125,
+        "mask_area" : 26651,
+        "mask_not_finite" : 0,
+        "object_score" : 5.265625
+      },
+      "gate_reasons" : {
+
+      },
+      "gate_rejects" : 0,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=gpu",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 290.39147186279297,
+        "lifetime_peak_mb" : 306.32897186279297,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : null,
+        "peak_at_s" : 11.070938249991741,
+        "peak_exact_mb" : 306.32897186279297,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 294.32897186279297,
+        "samples" : 229,
+        "seconds" : 11.462799750035629,
+        "start_mb" : 133.15702819824219,
+        "warnings" : 0
+      },
+      "min5s_fps" : 9.6544142093132237,
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndGPU"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.25462498888373375,
+          "mean" : 0.14000511596209764,
+          "median" : 0.13504200614988804,
+          "min" : 0.13158400543034077,
+          "n" : 97,
+          "p90" : 0.14588304329663518
+        },
+        "encoder" : {
+          "max" : 15.02945797983557,
+          "mean" : 13.669842813936897,
+          "median" : 13.578457990661263,
+          "min" : 13.355000002775341,
+          "n" : 97,
+          "p90" : 14.03545819921419
+        },
+        "propagator" : {
+          "max" : 90.116083039902151,
+          "mean" : 88.562144758659841,
+          "median" : 88.454124983400106,
+          "min" : 88.20145798381418,
+          "n" : 97,
+          "p90" : 89.013999805320054
+        },
+        "read" : {
+          "max" : 0.10637502418830991,
+          "mean" : 0.07692999902574979,
+          "median" : 0.075209012720733881,
+          "min" : 0.070207985118031502,
+          "n" : 97,
+          "p90" : 0.085774785839021206
+        },
+        "resize" : {
+          "max" : 1.198125013615936,
+          "mean" : 0.9743685782502991,
+          "median" : 0.95683400286361575,
+          "min" : 0.88500004494562745,
+          "n" : 97,
+          "p90" : 1.0705915745347738
+        }
+      },
+      "run_id" : "tracker-mix-mac",
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "stop_reason" : null,
+      "t_s" : 31.259910624998156,
+      "time" : "2026-12-13T12:04:11Z",
+      "units" : "enc=ane ini=ane mem=ane prop=gpu",
+      "valid" : true,
+      "wall_seconds" : 10.044317791995127,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.051759957976173609,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 235.32897186279297,
+        "lifetime_peak_mb" : 306.32897186279297,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.081871375034097582,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 235.32897186279297,
+        "samples" : 1,
+        "seconds" : 0.081871583999600261,
+        "start_mb" : 234.76647186279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoImageEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.029708917019888759,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 31.352036333351862,
+      "time" : "2026-12-13T12:04:11Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.14891033299500123,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 244.62584686279297,
+        "lifetime_peak_mb" : 306.32897186279297,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.29761604202212766,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 244.62584686279297,
+        "samples" : 6,
+        "seconds" : 0.29761662503005937,
+        "start_mb" : 235.32897186279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoInitializer",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.14700870797969401,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 31.649703750037588,
+      "time" : "2026-12-13T12:04:11Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.02900470799067989,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 245.01647186279297,
+        "lifetime_peak_mb" : 306.32897186279297,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.047688832972198725,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 245.01647186279297,
+        "samples" : 1,
+        "seconds" : 0.047688999969977885,
+        "start_mb" : 244.62584686279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.018261666991747916,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 31.697440500021912,
+      "time" : "2026-12-13T12:04:11Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.069877625035587698,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 253.17272186279297,
+        "lifetime_peak_mb" : 306.32897186279297,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.11041629203828052,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 253.17272186279297,
+        "samples" : 2,
+        "seconds" : 0.11041658301837742,
+        "start_mb" : 245.01647186279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoPropagator",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.038393333030398935,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 31.807909708353691,
+      "time" : "2026-12-13T12:04:12Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.994140625,
+        "mask_area" : 26597,
+        "mask_not_finite" : 0,
+        "object_score" : 24.84375
+      },
+      "mix" : [
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndNeuralEngine"
+      ],
+      "run_id" : "tracker-mix-mac",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 32.000217541703023,
+      "time" : "2026-12-13T12:04:12Z",
+      "times" : {
+        "encoder_ms" : 88.809499982744455,
+        "initializer_ms" : 64.676458016037941,
+        "memory_encoder_ms" : 37.249666987918317
+      },
+      "units" : "enc=gpu ini=gpu mem=gpu prop=ane"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 9.6372102509128847,
+      "frame_ms_mean" : 103.66062331013381,
+      "frames" : 49,
+      "label" : "EdgeTAM tracked frames enc=gpu ini=gpu mem=gpu prop=ane",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 5.0844589589978568,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 37.455515041656327,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:17Z",
+      "units" : "enc=gpu ini=gpu mem=gpu prop=ane"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 9.6757675491442381,
+      "frame_ms_mean" : 103.21402612316888,
+      "frames" : 48,
+      "label" : "EdgeTAM tracked frames enc=gpu ini=gpu mem=gpu prop=ane",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 4.9608467500074767,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 42.416356333356816,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:22Z",
+      "units" : "enc=gpu ini=gpu mem=gpu prop=ane"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 0,
+      "frame_ms_mean" : null,
+      "frames" : 0,
+      "label" : "EdgeTAM tracked frames enc=gpu ini=gpu mem=gpu prop=ane",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 0.001830791006796062,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 42.418170624994673,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:22Z",
+      "units" : "enc=gpu ini=gpu mem=gpu prop=ane"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.580078125,
+          "passed" : false
+        },
+        {
+          "fill" : 2,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.609375,
+          "passed" : false
+        },
+        {
+          "fill" : 3,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.75390625,
+          "passed" : false
+        },
+        {
+          "fill" : 4,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -5.09765625,
+          "passed" : false
+        },
+        {
+          "fill" : 5,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.8515625,
+          "passed" : false
+        },
+        {
+          "fill" : 6,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.1171875,
+          "passed" : false
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 9.6544921032856372,
+      "frame_ms" : {
+        "max" : 120.7226249971427,
+        "mean" : 103.43962676400683,
+        "median" : 103.14037499483675,
+        "min" : 102.35958400880918,
+        "n" : 97,
+        "p90" : 103.68056681472808
+      },
+      "frames" : 97,
+      "gate_first" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.8525390625
+      },
+      "gate_last" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.6357421875
+      },
+      "gate_reasons" : {
+        "area_below_64" : 97,
+        "iou_below_0.5" : 97,
+        "score_not_positive" : 97
+      },
+      "gate_rejects" : 97,
+      "label" : "EdgeTAM tracked frames enc=gpu ini=gpu mem=gpu prop=ane",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 366.96961975097656,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : null,
+        "peak_at_s" : 1.243957832979504,
+        "peak_exact_mb" : 414.89149475097656,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 414.89149475097656,
+        "samples" : 223,
+        "seconds" : 11.149257040990051,
+        "start_mb" : 234.76647186279297,
+        "warnings" : 0
+      },
+      "min5s_fps" : 9.6372102509128847,
+      "mix" : [
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndNeuralEngine"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.1842080382630229,
+          "mean" : 0.13090640044838345,
+          "median" : 0.12949999654665589,
+          "min" : 0.12312503531575203,
+          "n" : 97,
+          "p90" : 0.1349835772998631
+        },
+        "encoder" : {
+          "max" : 57.989958033431321,
+          "mean" : 42.314720370677136,
+          "median" : 42.092708987183869,
+          "min" : 41.820249985903502,
+          "n" : 97,
+          "p90" : 42.193275189492851
+        },
+        "propagator" : {
+          "max" : 62.070374959148467,
+          "mean" : 59.873021858235454,
+          "median" : 59.792499989271164,
+          "min" : 59.138166019693017,
+          "n" : 97,
+          "p90" : 60.20324140554294
+        },
+        "read" : {
+          "max" : 0.1075830077752471,
+          "mean" : 0.070859948725237987,
+          "median" : 0.070124980993568897,
+          "min" : 0.065833039116114378,
+          "n" : 97,
+          "p90" : 0.074274581857025623
+        },
+        "resize" : {
+          "max" : 1.3954999740235507,
+          "mean" : 1.0457616275387633,
+          "median" : 1.0251659550704062,
+          "min" : 0.97983301384374499,
+          "n" : 97,
+          "p90" : 1.1235253885388374
+        }
+      },
+      "run_id" : "tracker-mix-mac",
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "stop_reason" : null,
+      "t_s" : 42.419429000001401,
+      "time" : "2026-12-13T12:04:22Z",
+      "units" : "enc=gpu ini=gpu mem=gpu prop=ane",
+      "valid" : true,
+      "wall_seconds" : 10.04713650001213,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.035019124974496663,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 141.67269897460938,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.065771333000157028,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 141.67269897460938,
+        "samples" : 1,
+        "seconds" : 0.065771541965659708,
+        "start_mb" : 141.59457397460938,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoImageEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.029455583018716425,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 42.50220083334716,
+      "time" : "2026-12-13T12:04:22Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.2391156250378117,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 185.54772186279297,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.47379691700916737,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 185.54772186279297,
+        "samples" : 10,
+        "seconds" : 0.4737970830174163,
+        "start_mb" : 141.67269897460938,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoInitializer",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.23277895804494619,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 42.976048041658942,
+      "time" : "2026-12-13T12:04:23Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.019207749981433153,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 185.54772186279297,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 185.54772186279297,
+        "samples" : 0,
+        "seconds" : 0.038168625032994896,
+        "start_mb" : 185.54772186279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.018529292021412402,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 43.014264833356719,
+      "time" : "2026-12-13T12:04:23Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.038915792014449835,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 205.54772186279297,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.078778000024612993,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 205.54772186279297,
+        "samples" : 2,
+        "seconds" : 0.078778291994240135,
+        "start_mb" : 185.54772186279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoPropagator",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.037915333989076316,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 43.093091208371334,
+      "time" : "2026-12-13T12:04:23Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26606,
+        "mask_not_finite" : 0,
+        "object_score" : 25.21875
+      },
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndGPU",
+        "cpuAndNeuralEngine"
+      ],
+      "run_id" : "tracker-mix-mac",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 43.180836791696493,
+      "time" : "2026-12-13T12:04:23Z",
+      "times" : {
+        "encoder_ms" : 18.417167011648417,
+        "initializer_ms" : 27.1597919636406,
+        "memory_encoder_ms" : 40.591375029180199
+      },
+      "units" : "enc=ane ini=ane mem=gpu prop=ane"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 13.571851865226792,
+      "frame_ms_mean" : 73.612008562229349,
+      "frames" : 68,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=gpu prop=ane",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 5.0103700420004316,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 48.548909500008449,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:28Z",
+      "units" : "enc=ane ini=ane mem=gpu prop=ane"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 13.505493955498544,
+      "frame_ms_mean" : 73.939301469020876,
+      "frames" : 68,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=gpu prop=ane",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 5.03498799999943,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 53.583898125041742,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:33Z",
+      "units" : "enc=ane ini=ane mem=gpu prop=ane"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 0,
+      "frame_ms_mean" : null,
+      "frames" : 0,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=gpu prop=ane",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 0.0021082499879412353,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 53.585989166691434,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:33Z",
+      "units" : "enc=ane ini=ane mem=gpu prop=ane"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.17578125,
+          "passed" : false
+        },
+        {
+          "fill" : 2,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.29296875,
+          "passed" : false
+        },
+        {
+          "fill" : 3,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.43359375,
+          "passed" : false
+        },
+        {
+          "fill" : 4,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.65234375,
+          "passed" : false
+        },
+        {
+          "fill" : 5,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.375,
+          "passed" : false
+        },
+        {
+          "fill" : 6,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.626953125,
+          "passed" : false
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 13.535750809977944,
+      "frame_ms" : {
+        "max" : 82.464040955528617,
+        "mean" : 73.775655015625119,
+        "median" : 73.522062535630539,
+        "min" : 73.23108398122713,
+        "n" : 136,
+        "p90" : 74.166563019389287
+      },
+      "frames" : 136,
+      "gate_first" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.82421875
+      },
+      "gate_last" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.5595703125
+      },
+      "gate_reasons" : {
+        "area_below_64" : 136,
+        "iou_below_0.5" : 136,
+        "score_not_positive" : 136
+      },
+      "gate_rejects" : 136,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=gpu prop=ane",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 239.64149475097656,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 1.0816192090278491,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 328.98524475097656,
+        "samples" : 223,
+        "seconds" : 11.151129125035368,
+        "start_mb" : 141.59457397460938,
+        "warnings" : 0
+      },
+      "min5s_fps" : 13.505493955498544,
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndGPU",
+        "cpuAndNeuralEngine"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.197957968339324,
+          "mean" : 0.13869825146256892,
+          "median" : 0.13647900777868927,
+          "min" : 0.13258401304483414,
+          "n" : 136,
+          "p90" : 0.13983302051201463
+        },
+        "encoder" : {
+          "max" : 15.397000010125339,
+          "mean" : 13.587900704913087,
+          "median" : 13.556104036979377,
+          "min" : 13.440582959447056,
+          "n" : 136,
+          "p90" : 13.666145969182253
+        },
+        "propagator" : {
+          "max" : 66.812000004574656,
+          "mean" : 58.923957437561029,
+          "median" : 58.702104492112994,
+          "min" : 58.384375006426126,
+          "n" : 136,
+          "p90" : 59.185021003941074
+        },
+        "read" : {
+          "max" : 0.12816599337384105,
+          "mean" : 0.071051453928435773,
+          "median" : 0.069146015448495746,
+          "min" : 0.066250038798898458,
+          "n" : 136,
+          "p90" : 0.074062496423721313
+        },
+        "resize" : {
+          "max" : 2.2899589966982603,
+          "mean" : 1.0485766114845105,
+          "median" : 1.0330630175303668,
+          "min" : 0.944750034250319,
+          "n" : 136,
+          "p90" : 1.0810205130837858
+        }
+      },
+      "run_id" : "tracker-mix-mac",
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "stop_reason" : null,
+      "t_s" : 53.587557208375074,
+      "time" : "2026-12-13T12:04:33Z",
+      "units" : "enc=ane ini=ane mem=gpu prop=ane",
+      "valid" : true,
+      "wall_seconds" : 10.047466291987803,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.030532542034052312,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 159.11022186279297,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.061202957993373275,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 159.11022186279297,
+        "samples" : 1,
+        "seconds" : 0.061203290999401361,
+        "start_mb" : 158.86022186279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoImageEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.029525791993364692,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 53.660217125026975,
+      "time" : "2026-12-13T12:04:33Z",
+      "units" : "cpuAndNeuralEngine"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.15090345800854266,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 167.31334686279297,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.30038141703698784,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 167.31334686279297,
+        "samples" : 6,
+        "seconds" : 0.30038175004301593,
+        "start_mb" : 159.12584686279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoInitializer",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.14769395795883611,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 53.960647125029936,
+      "time" : "2026-12-13T12:04:34Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.018865249992813915,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 167.31334686279297,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 167.31334686279297,
+        "samples" : 1,
+        "seconds" : 0.037687916017603129,
+        "start_mb" : 167.31334686279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.018409458978567272,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 53.998379875032697,
+      "time" : "2026-12-13T12:04:34Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.093780666997190565,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 170.59459686279297,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.13109145796624944,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 170.59459686279297,
+        "samples" : 3,
+        "seconds" : 0.13109170796815306,
+        "start_mb" : 167.31334686279297,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoPropagator",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.036795167019590735,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 54.129516833345406,
+      "time" : "2026-12-13T12:04:34Z",
+      "units" : "cpuAndGPU"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26604,
+        "mask_not_finite" : 0,
+        "object_score" : 25.34375
+      },
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndGPU"
+      ],
+      "run_id" : "tracker-mix-mac",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 54.24755495833233,
+      "time" : "2026-12-13T12:04:34Z",
+      "times" : {
+        "encoder_ms" : 15.928833978250623,
+        "initializer_ms" : 60.72124995989725,
+        "memory_encoder_ms" : 39.914875000249594
+      },
+      "units" : "enc=ane ini=gpu mem=gpu prop=gpu"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 9.6668666233019636,
+      "frame_ms_mean" : 103.35480863447016,
+      "frames" : 49,
+      "label" : "EdgeTAM tracked frames enc=ane ini=gpu mem=gpu prop=gpu",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 5.0688606670009904,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 59.907678625022527,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:40Z",
+      "units" : "enc=ane ini=gpu mem=gpu prop=gpu"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 9.6715064453661483,
+      "frame_ms_mean" : 103.266473957774,
+      "frames" : 48,
+      "label" : "EdgeTAM tracked frames enc=ane ini=gpu mem=gpu prop=gpu",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 4.9630324160098098,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 64.87071579170879,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:45Z",
+      "units" : "enc=ane ini=gpu mem=gpu prop=gpu"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 0,
+      "frame_ms_mean" : null,
+      "frames" : 0,
+      "label" : "EdgeTAM tracked frames enc=ane ini=gpu mem=gpu prop=gpu",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 0.0022050000261515379,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 64.872902458359022,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:04:45Z",
+      "units" : "enc=ane ini=gpu mem=gpu prop=gpu"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0.99560546875,
+          "mask_area" : 26647,
+          "mask_not_finite" : 0,
+          "object_score" : 5.23828125,
+          "passed" : true
+        },
+        {
+          "fill" : 2,
+          "iou" : 0.994140625,
+          "mask_area" : 26665,
+          "mask_not_finite" : 0,
+          "object_score" : 6.15625,
+          "passed" : true
+        },
+        {
+          "fill" : 3,
+          "iou" : 0.994140625,
+          "mask_area" : 26661,
+          "mask_not_finite" : 0,
+          "object_score" : 5.91015625,
+          "passed" : true
+        },
+        {
+          "fill" : 4,
+          "iou" : 0.994140625,
+          "mask_area" : 26653,
+          "mask_not_finite" : 0,
+          "object_score" : 5.43359375,
+          "passed" : true
+        },
+        {
+          "fill" : 5,
+          "iou" : 0.99560546875,
+          "mask_area" : 26652,
+          "mask_not_finite" : 0,
+          "object_score" : 5.125,
+          "passed" : true
+        },
+        {
+          "fill" : 6,
+          "iou" : 0.99609375,
+          "mask_area" : 26651,
+          "mask_not_finite" : 0,
+          "object_score" : 5.04296875,
+          "passed" : true
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 9.6670372560920459,
+      "frame_ms" : {
+        "max" : 106.21550003997982,
+        "mean" : 103.31109662950711,
+        "median" : 103.18712500156835,
+        "min" : 102.83333400730044,
+        "n" : 97,
+        "p90" : 103.78258321434259
+      },
+      "frames" : 97,
+      "gate_first" : null,
+      "gate_last" : {
+        "iou" : 0.9970703125,
+        "mask_area" : 26651,
+        "mask_not_finite" : 0,
+        "object_score" : 5.28515625
+      },
+      "gate_reasons" : {
+
+      },
+      "gate_rejects" : 0,
+      "label" : "EdgeTAM tracked frames enc=ane ini=gpu mem=gpu prop=gpu",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 317.73524475097656,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 1.2690558329923078,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 357.67274475097656,
+        "samples" : 226,
+        "seconds" : 11.275855083018541,
+        "start_mb" : 158.86022186279297,
+        "warnings" : 0
+      },
+      "min5s_fps" : 9.6668666233019636,
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndGPU"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.19054196309298277,
+          "mean" : 0.13690156809332751,
+          "median" : 0.13533298624679446,
+          "min" : 0.13216602383181453,
+          "n" : 97,
+          "p90" : 0.13785839546471834
+        },
+        "encoder" : {
+          "max" : 14.632833015639335,
+          "mean" : 13.626420976637297,
+          "median" : 13.564000022597611,
+          "min" : 13.376417045947164,
+          "n" : 97,
+          "p90" : 13.878591591492295
+        },
+        "propagator" : {
+          "max" : 90.263292018789798,
+          "mean" : 88.510317553900492,
+          "median" : 88.443708955310285,
+          "min" : 88.201792037580162,
+          "n" : 97,
+          "p90" : 88.587033213116229
+        },
+        "read" : {
+          "max" : 0.092333008069545031,
+          "mean" : 0.076085414267001078,
+          "median" : 0.075792020652443171,
+          "min" : 0.065625004936009645,
+          "n" : 97,
+          "p90" : 0.081024609971791506
+        },
+        "resize" : {
+          "max" : 1.2829170445911586,
+          "mean" : 0.95686081259213773,
+          "median" : 0.94441697001457214,
+          "min" : 0.8562500006519258,
+          "n" : 97,
+          "p90" : 1.0260753682814538
+        }
+      },
+      "run_id" : "tracker-mix-mac",
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "stop_reason" : null,
+      "t_s" : 64.874862708325963,
+      "time" : "2026-12-13T12:04:45Z",
+      "units" : "enc=ane ini=gpu mem=gpu prop=gpu",
+      "valid" : true,
+      "wall_seconds" : 10.034098083036952,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 1.1807712499867193,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 265.06336975097656,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 1.2134722920018248,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 265.06336975097656,
+        "samples" : 24,
+        "seconds" : 1.2134727080119774,
+        "start_mb" : 263.61024475097656,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoImageEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.030997957976069301,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 66.102231708355248,
+      "time" : "2026-12-13T12:04:46Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 0.24743441701866686,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 265.20399475097656,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 0.21574349998263642,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 265.29774475097656,
+        "samples" : 10,
+        "seconds" : 0.49503133294638246,
+        "start_mb" : 265.06336975097656,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoInitializer",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.24575629096943885,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 66.597319625027012,
+      "time" : "2026-12-13T12:04:46Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 2.0056342500029132,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 266.81339263916016,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 2.6640100000076927,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 266.81339263916016,
+        "samples" : 53,
+        "seconds" : 2.6640102079836652,
+        "start_mb" : 265.20399475097656,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoMemoryEncoder",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 0.65424329199595377,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 69.261380250041839,
+      "time" : "2026-12-13T12:04:49Z",
+      "units" : "all"
+    },
+    {
+      "cache_hit" : true,
+      "compile_s" : 0,
+      "event" : "model_load",
+      "first_load_s" : 12.222365583002102,
+      "label" : "edgetam sustained",
+      "memory" : {
+        "end_mb" : 278.09471130371094,
+        "lifetime_peak_mb" : 414.89149475097656,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : null,
+        "peak_at_s" : 10.553519374981988,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 281.68846130371094,
+        "samples" : 337,
+        "seconds" : 16.803235042025335,
+        "start_mb" : 266.81339263916016,
+        "warnings" : 0
+      },
+      "model" : "EdgeTAMVideoPropagator",
+      "run_id" : "tracker-mix-mac",
+      "second_load_s" : 4.5736551249865443,
+      "source" : "documents_zip",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 86.064674791705329,
+      "time" : "2026-12-13T12:05:06Z",
+      "units" : "all"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26606,
+        "mask_not_finite" : 0,
+        "object_score" : 25.21875
+      },
+      "mix" : [
+        "all",
+        "all",
+        "all",
+        "all"
+      ],
+      "run_id" : "tracker-mix-mac",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 86.76306150003802,
+      "time" : "2026-12-13T12:05:07Z",
+      "times" : {
+        "encoder_ms" : 101.54204198624939,
+        "initializer_ms" : 31.639833003282547,
+        "memory_encoder_ms" : 559.88770897965878
+      },
+      "units" : "enc=all ini=all mem=all prop=all"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 7.6163306628636356,
+      "frame_ms_mean" : 131.17243156123621,
+      "frames" : 39,
+      "label" : "EdgeTAM tracked frames enc=all ini=all mem=all prop=all",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 5.1205759999575093,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 92.614723041653633,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:05:12Z",
+      "units" : "enc=all ini=all mem=all prop=all"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 7.6629001495834039,
+      "frame_ms_mean" : 130.30365465429463,
+      "frames" : 38,
+      "label" : "EdgeTAM tracked frames enc=all ini=all mem=all prop=all",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 4.9589580000028946,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 97.573679166671354,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:05:17Z",
+      "units" : "enc=all ini=all mem=all prop=all"
+    },
+    {
+      "event" : "edgetam_sample",
+      "fps" : 0,
+      "frame_ms_mean" : null,
+      "frames" : 0,
+      "label" : "EdgeTAM tracked frames enc=all ini=all mem=all prop=all",
+      "run_id" : "tracker-mix-mac",
+      "span_s" : 0.0027670839917846024,
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 97.576425750041381,
+      "thermal" : "nominal",
+      "time" : "2026-12-13T12:05:17Z",
+      "units" : "enc=all ini=all mem=all prop=all"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0.99560546875,
+          "mask_area" : 26644,
+          "mask_not_finite" : 0,
+          "object_score" : 5.3046875,
+          "passed" : true
+        },
+        {
+          "fill" : 2,
+          "iou" : 0.994140625,
+          "mask_area" : 26659,
+          "mask_not_finite" : 0,
+          "object_score" : 6.20703125,
+          "passed" : true
+        },
+        {
+          "fill" : 3,
+          "iou" : 0.994140625,
+          "mask_area" : 26658,
+          "mask_not_finite" : 0,
+          "object_score" : 5.9296875,
+          "passed" : true
+        },
+        {
+          "fill" : 4,
+          "iou" : 0.994140625,
+          "mask_area" : 26648,
+          "mask_not_finite" : 0,
+          "object_score" : 5.40234375,
+          "passed" : true
+        },
+        {
+          "fill" : 5,
+          "iou" : 0.99609375,
+          "mask_area" : 26644,
+          "mask_not_finite" : 0,
+          "object_score" : 5.09375,
+          "passed" : true
+        },
+        {
+          "fill" : 6,
+          "iou" : 0.99609375,
+          "mask_area" : 26643,
+          "mask_not_finite" : 0,
+          "object_score" : 5.05078125,
+          "passed" : true
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 7.6371454649930532,
+      "frame_ms" : {
+        "max" : 140.00229199882597,
+        "mean" : 130.74368451625205,
+        "median" : 130.35812502494082,
+        "min" : 129.73662494914606,
+        "n" : 77,
+        "p90" : 131.43081661546603
+      },
+      "frames" : 77,
+      "gate_first" : null,
+      "gate_last" : {
+        "iou" : 0.9970703125,
+        "mask_area" : 26648,
+        "mask_not_finite" : 0,
+        "object_score" : 5.328125
+      },
+      "gate_reasons" : {
+
+      },
+      "gate_rejects" : 0,
+      "label" : "EdgeTAM tracked frames enc=all ini=all mem=all prop=all",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 445.03225708007812,
+        "lifetime_peak_mb" : 470.81350708007812,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : null,
+        "peak_at_s" : 22.627682582999114,
+        "peak_exact_mb" : 470.81350708007812,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 470.81350708007812,
+        "samples" : 654,
+        "seconds" : 32.689883458020631,
+        "start_mb" : 263.61024475097656,
+        "warnings" : 0
+      },
+      "min5s_fps" : 7.6163306628636356,
+      "mix" : [
+        "all",
+        "all",
+        "all",
+        "all"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.2049999893642962,
+          "mean" : 0.13747938089193656,
+          "median" : 0.13491697609424591,
+          "min" : 0.13100000796839595,
+          "n" : 77,
+          "p90" : 0.1429333817213774
+        },
+        "encoder" : {
+          "max" : 16.208833956625313,
+          "mean" : 13.652415677010046,
+          "median" : 13.562084001023322,
+          "min" : 13.441375049296767,
+          "n" : 77,
+          "p90" : 14.057425397913903
+        },
+        "propagator" : {
+          "max" : 122.02424998395145,
+          "mean" : 115.75965746003506,
+          "median" : 115.42920797364786,
+          "min" : 114.92191697470844,
+          "n" : 77,
+          "p90" : 116.01027501747012
+        },
+        "read" : {
+          "max" : 0.12091698590666056,
+          "mean" : 0.087650960716479404,
+          "median" : 0.086291984189301729,
+          "min" : 0.080166035331785679,
+          "n" : 77,
+          "p90" : 0.090509001165628433
+        },
+        "resize" : {
+          "max" : 1.4325830270536244,
+          "mean" : 1.0956206219875579,
+          "median" : 1.0757909622043371,
+          "min" : 1.0188329615630209,
+          "n" : 77,
+          "p90" : 1.184241205919534
+        }
+      },
+      "run_id" : "tracker-mix-mac",
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "stop_reason" : null,
+      "t_s" : 97.578648791706655,
+      "time" : "2026-12-13T12:05:17Z",
+      "units" : "enc=all ini=all mem=all prop=all",
+      "valid" : true,
+      "wall_seconds" : 10.082301083952188,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "event" : "edgetam_done",
+      "failures" : 0,
+      "fastest" : null,
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "refused" : 0,
+      "run_id" : "tracker-mix-mac",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 97.597677375015337,
+      "time" : "2026-12-13T12:05:17Z"
+    },
+    {
+      "bytes" : 31503,
+      "event" : "out_file",
+      "file" : "out\/tracker-mix-mac\/edgetam-0.json",
+      "run_id" : "tracker-mix-mac",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "t_s" : 97.599194166657981,
+      "time" : "2026-12-13T12:05:17Z"
+    },
+    {
+      "event" : "autorun_step_end",
+      "failures" : 0,
+      "index" : 0,
+      "invalid_reasons" : [
+
+      ],
+      "limit_s" : 660,
+      "memory" : {
+        "end_mb" : 329.28218841552734,
+        "lifetime_peak_mb" : 470.81350708007812,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : null,
+        "peak_at_s" : 87.502717417024542,
+        "peak_exact_mb" : 470.81350708007812,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 470.81350708007812,
+        "samples" : 1951,
+        "seconds" : 97.588914124993607,
+        "start_mb" : 3.57867431640625,
+        "warnings" : 0
+      },
+      "name" : "edgetam",
+      "outcome" : "EdgeTAM: mixes only; sustained: enc=ane ini=ane mem=ane prop=ane 13.6 fps (136 of 136 masks failed the acceptance check), enc=ane ini=ane mem=ane prop=gpu 9.7 fps, enc=gpu ini=gpu mem=gpu prop=ane 9.7 fps (97 of 97 masks failed the acceptance check), enc=ane ini=ane mem=gpu prop=ane 13.5 fps (136 of 136 masks failed the acceptance check), enc=ane ini=gpu mem=gpu prop=gpu 9.7 fps, enc=all ini=all mem=all prop=all 7.6 fps",
+      "refused" : 0,
+      "run_id" : "tracker-mix-mac",
+      "seconds" : 97.588898582966067,
+      "status" : "ok",
+      "step" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "step_index" : 0,
+      "step_name" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0",
+      "stop_reason" : null,
+      "t_s" : 97.602640625031199,
+      "time" : "2026-12-13T12:05:17Z",
+      "valid" : true
+    },
+    {
+      "event" : "autorun_done",
+      "run_id" : "tracker-mix-mac",
+      "statuses" : [
+        "edgetam: ok"
+      ],
+      "steps" : 1,
+      "t_s" : 97.605067083321046,
+      "time" : "2026-12-13T12:05:17Z",
+      "valid_steps" : 1
+    }
+  ],
+  "run_id" : "tracker-mix-mac"
+}
