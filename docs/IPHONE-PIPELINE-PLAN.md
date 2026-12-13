@@ -505,7 +505,7 @@ Notes:
 | Layer | Choice |
 |---|---|
 | App, capture, UI, results | Swift; AVFoundation as today; ARKit only for Scene unless N says otherwise |
-| Networks | Core ML with fixed keypoint counts. Until 7.3 the design was single precision on the GPU (half precision gave 91 % match agreement here). Measured, that does not fit: LightGlue fits its budget only in half precision, one pair per call, one package per keypoint size; on the GPU its matches are as close to the PC's on the phone as on a Mac and the harder test scan is 15 s over; on the Neural Engine it is twice as fast, but reproduces fewer of the PC's matches than the line set for it, on the phone as on the Mac (7.3, 7.4). EdgeTAM is 2.5 to 3 times faster there than on the GPU, but every tracked mask is empty there; on the GPU it gives 6.4 frames per second with the phone cool and 4.4 with it hot, against the 5 that 5.2 wants (7.3). With the final assignment kept in single precision, half precision reproduced 99.2 to 99.4 % of the matches on the PC and 99.1 to 99.3 % in Core ML on a Mac's GPU and 99.1 % on the phone's GPU (120 real pairs). ALIKED: open. Core AI on iOS 27 only if it measures faster |
+| Networks | Core ML with fixed keypoint counts. Until 7.3 the design was single precision on the GPU (half precision gave 91 % match agreement here). Measured, that does not fit: LightGlue fits its budget only in half precision, one pair per call, one package per keypoint size; on the GPU its matches are as close to the PC's on the phone as on a Mac and the harder test scan is 20 s over; on the Neural Engine it is faster, but reproduces fewer of the PC's matches than the line set for it, on the phone as on the Mac (7.3, 7.4). EdgeTAM is 2.5 to 3 times faster there than on the GPU, but every tracked mask is empty there; on the GPU it gives 6.4 frames per second with the phone cool and 4.4 with it hot, against the 5 that 5.2 wants (7.3). With the final assignment kept in single precision, half precision reproduced 99.2 to 99.4 % of the matches on the PC and 99.0 to 99.3 % in Core ML on a Mac's GPU and on the phone's GPU (900 real pairs each). ALIKED: open. Core AI on iOS 27 only if it measures faster |
 | Detectors | Vision: hand pose, person masks |
 | Geometry | C++17: Eigen, Ceres with Accelerate's sparse solvers, PoseLib; our own deterministic track builder and solver. COLMAP on the CPU as a reference solver on the Mac and, if its build recipe carries over, on the phone |
 | GPU kernels | Metal compute: hull vote, stereo, fusion, visibility, colour. Each has a CPU reference in C++ and golden-vector tests taken from today's analytic unit tests |
@@ -930,27 +930,35 @@ sets, where the larger side of a pair falls into the sizes 256 / 384 / 512 / 768
 |---|---:|---:|
 | Budget per pair: nothing / the skeleton matched while recording | 39.5 / 64.3 ms | 38.1 / 60.7 ms |
 | Neural Engine, half precision, the three measured sizes (a pair padded up to the next one) | 18.5 ms, 37 s | 52.8 ms, 111 s |
-| The same with packages for 384 and 768 added (times interpolated: 9.4 and 34.1 ms) | 13.7 ms, 28 s | 33.8 ms, 71 s |
+| Neural Engine, five sizes, as measured on 900 real pairs (7.4: 5.6 / 9.4 / 16.9 / 35.4 / 68.0 ms) | 14.2 ms, 29 s | 35.9 ms, 75 s |
 | GPU, half precision, the three measured sizes | 30.9 ms, 63 s | 59.7 ms, 125 s |
-| The same with packages for 384 and 768 added (times interpolated: 20.9 and 46.3 ms) | 25.8 ms, 52 s | 45.5 ms, 95 s |
+| GPU, five sizes, as measured on 900 real pairs (7.4: 16.2 / 21.2 / 29.3 / 48.1 / 70.8 ms) | 26.3 ms, 53 s | 47.5 ms, 100 s |
 | GPU, single precision (512 and 1,024 measured) | 41.7 ms, 84 s | 95.5 ms, 200 s |
 
+- The two five-size rows use the times of the later run on real pairs (7.4), which replaced
+  interpolated ones (they had given 28 and 71 s on the Neural Engine, 52 and 95 s on the GPU). In
+  that run the GPU's calls came out 1 to 24 % slower than in the table above (16.2 against 13.1 ms
+  at 256, 70.8 against 64.5 at 1,024): 27 s of calls back to back, during which the phone went from
+  nominal to fair, and the later calls were the slower ones.
 - On the Neural Engine in half precision, with five package sizes, the matcher's own time fits the
-  80 s on both scans without any pair matched while recording: 28 s for the duck, 71 s for
-  `fixture_b`. The 9 s left on `fixture_b` have to cover the work around each call and whatever
-  heat costs, so the skeleton matched while recording is still wanted there.
+  80 s on both scans without any pair matched while recording: 29 s for the duck, 75 s for
+  `fixture_b`. But its matches there do not meet the line set for them (7.4), so this is not the
+  design.
 - In single precision on the GPU, which was 5.9's design, `fixture_b` needs 200 s, 2.5 times the
   budget. So the matcher fits only in half precision, and experiment H's question, whether half
   precision changes the result, decides the design (7.4).
-- In half precision on the GPU, with five package sizes, the duck takes 52 s and `fixture_b` 95 s.
-  `fixture_b` is then 15 s over unless the skeleton is matched while recording (its budget per pair
-  is then 60.7 ms against 45.5) or stereo gives up time it does not need (5.10).
-- Standing (5.4, about 4,500 pairs in 55 s, 12 ms per pair): a pair costs 4.5 ms at up to 256
-  keypoints a side and 15.9 ms at up to 512, and standing views carry a median of 230 to 406. With
-  every frame capped at 256 keypoints the pairs take 20 s, at 384 about 42 s (interpolated), at 512
-  72 s (Estimated). A cap near 384 keypoints, or a quarter fewer pairs at 512, brings standing
-  inside its budget; before this measurement the estimate of 30 to 80 ms per pair left it two and a
-  half to seven times over. PS has to show what the poses tolerate.
+- In half precision on the GPU, with five package sizes, the duck takes 53 s and `fixture_b`
+  100 s. `fixture_b` is then 20 s over unless the skeleton is matched while recording (its budget
+  per pair is then 60.7 ms against 47.5) or stereo gives up time it does not need (5.10). This is
+  the design (7.4).
+- Standing (5.4, about 4,500 pairs in 55 s, 12 ms per pair), on the GPU: a pair costs 13 to 16 ms
+  at up to 256 keypoints a side, 21 ms at up to 384 and 29 ms at up to 512, and standing views
+  carry a median of 230 to 406. With every frame capped at 256 keypoints the pairs take 59 to 73 s,
+  at 384 about 95 s, at 512 about 132 s (Estimated). So on the GPU standing does not fit its 55 s at
+  any of these caps with 4,500 pairs: it needs about a third fewer pairs at a cap of 256, or more
+  of the pairs matched while recording. (On the Neural Engine it would take 25, 42 and 76 s.) Before
+  these measurements the estimate of 30 to 80 ms per pair left it two and a half to seven times
+  over. PS has to show what the poses tolerate.
 
 Mask tracker (EdgeTAM), milliseconds, median of 50 calls:
 
@@ -1044,7 +1052,7 @@ What this does not show:
 - Hot rates for the matcher, minutes of load on the Neural Engine, or the Neural Engine shared by
   tracker, feature network and matcher while the camera records. ALIKED is not converted or timed.
 - The work around each matcher call: building the inputs, the assignment, verification.
-- The sizes 384 and 768: their times are interpolated between the measured ones.
+- The sizes 384 and 768 were not in this run; they were measured later, on real pairs (7.4).
 - One phone, charging, one evening. The limit with the entitlement is still open (7.2).
 
 What it changes:
@@ -1052,8 +1060,8 @@ What it changes:
 - The matcher's design is now: half precision, one pair per call, one fixed-size package per
   keypoint size (five sizes, about 25 MB each), each pair padded up to the next size. On the GPU
   its matches are as close to the PC's as half precision is anywhere (on a Mac and on the phone,
-  7.4) and its time is 52 to 95 s for the two test scans. On the Neural Engine it is about twice as
-  fast (28 to 71 s) and would leave the GPU free, the separation 5.2 asks for, but there it
+  7.4) and its time is 53 to 100 s for the two test scans. On the Neural Engine it is faster
+  (29 to 75 s) and would leave the GPU free, the separation 5.2 asks for, but there it
   reproduces fewer of the PC's matches than the line allows, on the phone as on the Mac (7.4).
 - The tracker is open again. As ported it gives accepted masks only on the GPU: 6.4 frames per
   second with the phone cool, 4.4 with it hot, around the 5 Hz of 5.2 and on the unit stereo and the
@@ -1121,17 +1129,14 @@ were scored on the Mac against the PC's matches, with the same two lines. Logs a
 - The second line cannot be judged with 40 pairs: one pair is 2.5 %, and the line is 99.5 %. One
   pair did change sides, `turn_a` pair 467: the PC has 14 matches (dropped by the 15-match rule),
   the phone's GPU 16 and its Neural Engine 15 (kept). On the Mac's GPU no pair of 900 changed
-  sides. A run of 300 pairs per set on the phone is prepared and needs the phone unlocked.
+  sides. The run of 300 pairs per set on the phone followed (below).
 - Times on real pairs, median per call: GPU 13.7 / 26.8 / 64.2 ms at 256 / 512 / 1,024 keypoints,
   Neural Engine 4.5 / 16.1 / 58.7 ms. They equal 7.3's times on zeros (13.1 / 29.0 / 64.5 and
   4.5 / 15.9 / 58.6), so 7.3's totals hold for real inputs.
 - A first load takes 0.2 s for the GPU and 4.8 to 7.6 s for the Neural Engine (1.4 s the second
   time). Peak memory of the step 274 MB. No package was refused on either setting.
-- What this decides: the matcher is built for the GPU, in half precision. The Neural Engine stays
-  the faster option that does not meet its line; whether its loss moves poses could only be shown by
-  solving whole scans from its matches, which has not been done.
-- Not shown: the sizes 384 and 768 on the phone (below: on the Mac); the work around each call; a
-  hot phone.
+- Not shown by this run: the sizes 384 and 768, and a sample large enough for the second line.
+  Both follow below.
 
 **Five package sizes, 300 pairs per set, on the Mac** (2026-12-13; packages for 384 and 768
 keypoints added, every pair padded to the smallest of the five sizes that holds it; through the
@@ -1150,7 +1155,40 @@ test app's command-line build on the MacBook Air M2; log and score in
   22.6 / 36.9 / 55.3 ms, Neural Engine 5.2 / 9.8 / 18.0 / 34.8 / 60.8 ms. On the Mac's GPU the two
   new sizes lie below the straight line between their neighbours (384 a third of the way from 256
   to 512, 768 under half of the way from 512 to 1,024), so 7.3's interpolated times for the phone
-  are, if anything, high. The phone's own times for them come with the prepared run.
+  are, if anything, high. The phone's own times are below.
+
+**Five package sizes, 300 pairs per set, on the phone** (2026-12-13 afternoon; the same 900 pairs
+and packages through the `replay` step on the iPhone 16 Pro Max, build of 70a0fca; thermal state
+nominal at the start, fair from 34 s on; Low Power Mode off; log
+`Probe/results/20261213-iphone17,2/probe/probe-replay-lg-300b.json`, score in
+`out-replay-lg-300b/`). Measured, on the phone:
+
+| Setting on the phone | PC matches reproduced (duck / `fixture_b` / `turn_a`) | Matches not in the PC's | Pairs agreeing on kept or dropped | Verdict |
+|---|---|---|---|---|
+| Half precision, GPU | 99.02 / 99.26 / 99.30 % | 0.75 to 0.88 % | 300 / 300 / 299 of 300 | passes both lines |
+| Half precision, Neural Engine | 97.59 / 98.28 / 98.49 % | 1.54 to 2.26 % | 298 / 297 / 297 of 300 | fails both lines on every set |
+
+- **This decides the matcher: it is built for the phone's GPU, in half precision, with five
+  package sizes.** There it reproduces the PC's matches as well as half precision does on the PC's
+  own GPU (99.2 to 99.4 %), and one pair of 900 changes sides of the 15-match rule (`turn_a` pair
+  253: 14 matches on the PC, 15 on the phone).
+- The Neural Engine stays the faster option that does not meet its line. Eight pairs of 900 change
+  sides there, six of them the same pairs as on the Mac's Neural Engine. Whether its loss moves
+  poses could only be shown by solving whole scans from its matches, which has not been done.
+- Median time per call at 256 / 384 / 512 / 768 / 1,024 keypoints (248 / 213 / 154 / 254 / 31
+  calls): GPU 16.2 / 21.2 / 29.3 / 48.1 / 70.8 ms, Neural Engine 5.6 / 9.4 / 16.9 / 35.4 / 68.0 ms.
+  These are the times behind 7.3's five-size totals: 53 s for the duck and 100 s for `fixture_b`
+  on the GPU. The GPU's 27 s of calls ran back to back; the last third of them took about 15 %
+  longer than the first hundred.
+- A first load takes under 0.2 s for the GPU and 5.3 to 9.2 s per package for the Neural Engine
+  (1.6 s the second time). The pack of 928 MB took 34 s to copy to the phone and 4 s to unpack.
+- Peak memory 989 MB, of which about 900 MB were there when the step began, right after the pack
+  was unpacked; it fell to 59 MB by the end of the GPU setting. The step reads its input file
+  mapped, so this looks like the unpacking, not the matcher; not looked into.
+- A first try of this run stopped being valid after 611 pairs: the app left the foreground 30 s
+  after it had become active. The phone was unlocked right after; the cause is not in the log. The
+  repeat ran through.
+- Not shown: the work around each call; a hot phone; whole pair lists in one go.
 
 ## 8. Roadmap
 
