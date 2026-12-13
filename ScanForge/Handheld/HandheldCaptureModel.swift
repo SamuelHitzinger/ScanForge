@@ -786,7 +786,10 @@ final class HandheldCaptureModel {
         if awaitingRecordedSeed, !recordedSeedRequested, !(usesSurfaceViewMap && workflow == .inHand),
            let frame = live.seedFrame, frame.id >= 0,
            frame.recordingID == recordingID, let source, let roi = live.feedback?.roi,
-           live.feedback?.tracking == true {
+           live.feedback?.tracking == true
+            || (HostClock.now() - startedAt > 1.5 && (live.feedback?.lostSeconds ?? .infinity) < 3.5) {
+            // After a 1.5 s grace a box lost less than 2 s before Record still anchors the recording: the user held
+            // still for the countdown, and the PC's tracker takes it from there.
             // A fresh encoded frame anchors the PC bundle. The earlier preview
             // tap is never assigned a recording frame ID or timestamp. Every added object's
             // box centre on this same frame goes with it (multi-tap).
@@ -848,7 +851,9 @@ final class HandheldCaptureModel {
         let text: String
         let distance = feedback.freshDistance(at: HostClock.now())
         let noun = scanMode == .surface ? "region" : "object"
-        if !tracking && lostSeconds > 0 { text = "\(noun.capitalized) lost" }
+        // While recording, a lost live box is not the user's problem: the PC's tracker follows the object by itself
+        // (all 1200 frames on the first composite scan, 2026-12-13, while this box was lost after a quarter turn).
+        if !tracking && lostSeconds > 0 { text = isRecording ? "" : "\(noun.capitalized) lost" }
         else if !feedback.inFrame { text = "Keep the whole \(noun) in view" }
         else if feedback.tooFast { text = "Too fast" }
         else if feedback.tooCloseForFocus { text = "Too close for focus" }
@@ -862,11 +867,11 @@ final class HandheldCaptureModel {
         else if let warning = live.exposureWarning { text = warning }
         else { text = "" }
         feedbackText = text
-        if lostSeconds > 0 && !lossCued {
+        if lostSeconds > 0 && !lossCued && !isRecording {
             lossCued = true
             cue(text, force: true)
         } else if state == .scanning { cue(text) }
-        if isRecording && lostSeconds >= HandheldConfig.lostStopSeconds { stop(reason: "target_lost") }
+        // No automatic stop on a lost live box (it stopped recordings the PC could still use).
     }
 
     private func tick() {

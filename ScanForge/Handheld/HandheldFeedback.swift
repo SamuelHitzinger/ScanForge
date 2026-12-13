@@ -336,9 +336,15 @@ final class HandheldFeedback {
         if state.tracking {
             let warning = warnings.warningForDistance(result.median,
                 minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, focusRange: lockedFocusRange, at: now)
-            state.tooCloseForFocus = warning == .nearerThanFocus
-            state.tooFarForFocus = warning == .fartherThanFocus
-            state.tooClose = warning == .nearLensLimit || state.tooCloseForFocus
+            // Distance alone is not a fault: on the first composite scans (2026-12-13) the frames flagged "too close"
+            // were sharper than the rest (focus had locked at the distance the user held). Warn when the picture is
+            // blurry, or when the object is far inside the lens limit.
+            let minimum = frame.info["minimum_focus_distance_m"] as? Double
+            let veryClose = (result.median ?? .infinity) < 0.8 * CaptureWarnings.nearLimit(minimumFocusMetres: minimum)
+            frame.info["distance_warning_raw"] = warning.map { String(describing: $0) } ?? "none"
+            state.tooCloseForFocus = warning == .nearerThanFocus && (state.blurry || veryClose)
+            state.tooFarForFocus = warning == .fartherThanFocus && state.blurry
+            state.tooClose = (warning == .nearLensLimit && (state.blurry || veryClose)) || state.tooCloseForFocus
             frame.info["warning_too_close"] = state.tooClose
             frame.info["warning_too_close_for_focus"] = state.tooCloseForFocus
             frame.info["warning_too_far_for_focus"] = state.tooFarForFocus
@@ -406,7 +412,9 @@ final class HandheldFeedback {
         if !calibratedRear, let depth = frame.depth, let size = frame.depthSize {
             state.distance = Self.medianDepth(depth, width: size.0, height: size.1, box: box)
             if let distance = state.distance { frame.info["roi_distance_m"] = distance }
-            state.tooClose = warnings.distance(state.distance, minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, at: t)
+            let distanceWarning = warnings.distance(state.distance,     // always called: it keeps its own hold state
+                minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, at: t)
+            state.tooClose = distanceWarning && state.blurry
         }
     }
 
