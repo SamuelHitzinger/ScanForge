@@ -1,6 +1,7 @@
 """Convert COLMAP's ALIKED LightGlue to Core ML ML Program packages (interface: LIGHTGLUE_CONTRACT.md).
 
     python convert_lightglue.py --onnx <...-aliked-lightglue.onnx> --out <dir> [--packages all|fixed|enumerated]
+        [--precisions fp32,fp16] [--fixed-n 256,512,1024]
 
 Runs on Linux and macOS (coremltools has no Windows wheel). Pinned environment (requirements-coreml.txt):
 Python 3.11 or 3.12, torch 2.7.0 (the newest coremltools 9.0 supports: ``coremltools/_deps/__init__.py``
@@ -130,6 +131,8 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--packages", choices=["all", "fixed", "enumerated"], default="all")
     ap.add_argument("--precisions", default="fp32,fp16")
+    ap.add_argument("--fixed-n", default=",".join(str(n) for n in FIXED_N),
+                    help="keypoint counts a side of the fixed-shape packages (default: %(default)s)")
     args = ap.parse_args()
 
     import coremltools as ct
@@ -150,7 +153,7 @@ def main():
             for b in BATCHES:
                 jobs.append(([s for s in SHAPES if s[0] == b], p, args.out / f"LightGlue{suffix}_B{b}.mlpackage"))
         if args.packages in ("all", "fixed"):
-            for n in FIXED_N:
+            for n in (int(n) for n in args.fixed_n.split(",")):
                 jobs.append(([(1, n, n)], p, args.out / f"LightGlue{suffix}_B1N{n}.mlpackage"))
     old = args.out / "conversion.json"
     kept = json.loads(old.read_text())["packages"] if old.is_file() else []
