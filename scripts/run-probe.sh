@@ -18,6 +18,9 @@
 #   <folder>.zip and unpacked by the app into Documents/data/<folder>/.
 # --runid ID: names the run (default: date-time-random); written into every log event.
 # --no-launch-first: skip the plain launch that makes the app create its folders before a push.
+# --stay-awake: leave the app holding the screen on when the run is over, so the phone does not
+#   lock before the next run. The screen then stays on until the app is closed on the phone or
+#   started without this option.
 #
 # The iPhone has to be unlocked when this starts and must then be left alone: a step that
 # leaves the foreground is not valid. The Mac is kept awake while the script waits.
@@ -33,6 +36,7 @@ models=()
 datas=()
 runid=""
 launch_first=1
+stay_awake=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --big) bundle=com.scanforge.probe.big; app=ScanForgeProbeBig; sub=probe-big; tag=probe-big; shift ;;
@@ -40,13 +44,14 @@ while [ $# -gt 0 ]; do
     --data) [ $# -ge 2 ] || { echo "--data needs a path" >&2; exit 2; }; datas+=("$2"); shift 2 ;;
     --runid) [ $# -ge 2 ] || { echo "--runid needs a value" >&2; exit 2; }; runid="$2"; shift 2 ;;
     --no-launch-first) launch_first=0; shift ;;
+    --stay-awake) stay_awake=1; shift ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
 done
 steps="${1:-}"
 if [ -z "$steps" ] || [ $# -ne 1 ]; then
-  sed -n '2,24p' "$0" >&2
+  sed -n '2,27p' "$0" >&2
   exit 2
 fi
 if [ -z "$runid" ]; then
@@ -352,8 +357,13 @@ if extra "out/$runid" "$dest/out-$runid"; then
   find "$dest/out-$runid" -type f | sed 's/^/  /'
 fi
 
-# Start the app plainly again so that it no longer holds the screen on.
-xcrun devicectl device process launch --device "$udid" --terminate-existing "$bundle" >/dev/null 2>&1 || true
+# Start the app plainly again so that it no longer holds the screen on. With --stay-awake the
+# app from the run is left as it is: started from the Mac, it keeps the screen on after its steps.
+if [ "$stay_awake" = 1 ]; then
+  echo "The app is left holding the phone's screen on (--stay-awake)."
+else
+  xcrun devicectl device process launch --device "$udid" --terminate-existing "$bundle" >/dev/null 2>&1 || true
+fi
 
 echo
 if [ "${#copied[@]}" -gt 0 ]; then
