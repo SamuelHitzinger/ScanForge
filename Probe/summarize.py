@@ -236,6 +236,15 @@ def print_models(by):
             m = mem_text(r.get("memory"))
             if m:
                 print(f"      {m}")
+            if r.get("rate_hz"):
+                print(f"      paced at {num(r['rate_hz'], 1)} Hz: {r.get('late_frames', 0)} late frames; frame ms is processing only")
+            windows = [s for s in by["edgetam_sample"] if s.get("label") == r.get("label") and s.get("frames")]
+            if windows:
+                print("      5 s windows: t since launch | fps | frame ms | encoder ms | propagator ms | late | thermal | brightness")
+                for s in windows:
+                    print(f"        {num(s.get('since_launch_s'))} | {num(s.get('fps'), 1)} | {num(s.get('frame_ms_mean'), 1)} | "
+                          f"{num(s.get('encoder_ms_mean'), 1)} | {num(s.get('propagator_ms_mean'), 1)} | {s.get('late_frames', '-')} | "
+                          f"{s.get('thermal', '-')} | {num(s.get('brightness'), 2)}")
     for e in by["out_file"]:
         print(f"  Result file: {e['file']} ({e.get('bytes')} bytes)")
 

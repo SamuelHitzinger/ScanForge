@@ -181,3 +181,27 @@ final class MemorySampler {
         return r
     }
 }
+
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// Screen and power state for the logs: brightness and idle timer (iOS only; nil on the Mac),
+/// Low Power Mode. Reads UIKit on the main thread.
+enum DeviceState {
+    static func snapshot() -> [String: Any] {
+        var r: [String: Any] = ["low_power_mode": ProcessInfo.processInfo.isLowPowerModeEnabled]
+        #if os(iOS)
+        let read: () -> (Double, Bool) = {
+            MainActor.assumeIsolated { (Double(UIScreen.main.brightness), UIApplication.shared.isIdleTimerDisabled) }
+        }
+        let (b, idle) = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
+        r["brightness"] = b
+        r["idle_timer_disabled"] = idle
+        #else
+        r["brightness"] = NSNull()
+        r["idle_timer_disabled"] = NSNull()
+        #endif
+        return r
+    }
+}

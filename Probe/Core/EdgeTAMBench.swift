@@ -5,7 +5,7 @@ import CoreVideo
 import Foundation
 
 /// `edgetam[:units=gpu+all+ane][:floor=1][:iters=50][:warmup=3][:seconds=60][:memenc=0][:sustained=1]`
-/// `edgetam:mix=ane.ane.ane.gpu+gpu.gpu.gpu.ane[:seconds=60]`
+/// `edgetam:mix=ane.ane.ane.gpu+gpu.gpu.gpu.ane[:seconds=60][:rate=5]`
 ///
 /// Times the four-model EdgeTAM video port (server/scripts/edgetam/edgetam_contract.json;
 /// AhmadYarAI/EdgeTAM-CoreML-Video @ 6bfdd47) the way ScanForge's LiveSegmenter runs it.
@@ -31,6 +31,8 @@ import Foundation
 ///    four models on their own units, then the same tracked-frames run as in 2 (seed, six fill
 ///    propagations, `seconds` of frames). Given without `units`, parts 1 and 2 are skipped.
 /// Every tracked-frames run logs `fill_gate`: the gate values of the six fill propagations.
+/// `rate=<Hz>` paces the tracked frames on a fixed grid of 1/rate s (sleep until the next grid
+/// time; a frame that ends after it starts the next at once and counts in `late_frames`).
 enum EdgeTAMBench {
     static let encoder = "EdgeTAMVideoImageEncoder"
     static let initializer = "EdgeTAMVideoInitializer"
@@ -195,6 +197,7 @@ private final class Bench {
         let iters = spec.int("iters", 50), warmup = spec.int("warmup", 3)
         let floor = spec.flag("floor", true) && !units.contains(.cpu) && !mixOnly
         let seconds = spec.double("seconds", 60)
+        let rate = spec.double("rate", 0)
         let memenc = spec.flag("memenc", false)
         record("edgetam_start", ["units": units.map { $0.label }, "iters": iters, "warmup": warmup, "floor_cpu_encoder": floor,
                                  "seconds": seconds, "memenc": memenc, "note": E.note, "mixes": mixes.map { $0.label },
@@ -235,14 +238,14 @@ private final class Bench {
         var summary: [String] = []
         for u in sustainedRuns where !ctx.stopped {
             lastSustainedValid = false
-            if let fps = sustained(Mix(u), seconds: seconds, memenc: memenc) { summary.append("\(u.label) \(fmt(fps, 1)) fps\(lastSustainedNote)") }
+            if let fps = sustained(Mix(u), seconds: seconds, memenc: memenc, rate: rate) { summary.append("\(u.label) \(fmt(fps, 1)) fps\(lastSustainedNote)") }
             // A back-to-back run that did not run as meant (seed failed, a call failed, no frame)
             // is a failure of the step, unless the step was stopped from outside.
             if !lastSustainedValid && !ctx.stopped { failures += 1 }
         }
         for m in mixes where !ctx.stopped {
             lastSustainedValid = false
-            if let fps = sustained(m, seconds: seconds, memenc: memenc) { summary.append("\(m.label) \(fmt(fps, 1)) fps\(lastSustainedNote)") }
+            if let fps = sustained(m, seconds: seconds, memenc: memenc, rate: rate) { summary.append("\(m.label) \(fmt(fps, 1)) fps\(lastSustainedNote)") }
             if !lastSustainedValid && !ctx.stopped { failures += 1 }
         }
         record("edgetam_done", ["failures": failures, "refused": refused, "fastest": fastest?.units.label ?? NSNull(),
@@ -540,7 +543,7 @@ private final class Bench {
     // MARK: Sustained
 
     /// Returns the mean frames per second, or nil if no frame ran.
-    func sustained(_ u: Mix, seconds: Double, memenc: Bool) -> Double? {
+    func sustained(_ u: Mix, seconds: Double, memenc: Bool, rate: Double = 0) -> Double? {
         let label = "EdgeTAM tracked frames \(u.label)" + (memenc ? " + memory encoder" : "")
         ctx.status("EdgeTAM: \(Int(seconds)) s of tracked frames on \(u.label)")
         let memWindow = MemorySampler.shared.begin()
@@ -588,22 +591,37 @@ private final class Bench {
         var worst = ProcessInfo.processInfo.thermalState
         let start = clockNow()
         var nextSample = 5.0, lastSampleT = 0.0, lastSampleFrames = 0
+        var late = 0, lastSampleLate = 0
+        let period = rate > 0 ? 1 / rate : 0
         func sample(_ t: Double) {
             let n = frameEnds.count - lastSampleFrames
+            let encW = parts["encoder"]!.suffix(n), propW = parts["propagator"]!.suffix(n)
+            let mean: (ArraySlice<Double>) -> Double = { $0.isEmpty ? .nan : $0.reduce(0, +) / Double($0.count) * 1000 }
             let span = max(t - lastSampleT, 1e-6)
             let th = ProcessInfo.processInfo.thermalState
             if th.rawValue > worst.rawValue { worst = th }
             let recentTimes = frameTimes.suffix(n)
             let meanMS = n > 0 ? recentTimes.reduce(0, +) / Double(n) * 1000 : Double.nan
             if span >= 4.5 { windowFPS.append(Double(n) / span) }
-            log.add("edgetam_sample", ["label": label, "units": u.label, "t_s": t, "span_s": span, "frames": n,
-                                       "fps": Double(n) / span, "frame_ms_mean": meanMS, "thermal": thermalName(th)])
+            var s: [String: Any] = ["label": label, "units": u.label, "t_s": t, "span_s": span, "frames": n,
+                                    "fps": Double(n) / span, "frame_ms_mean": meanMS, "thermal": thermalName(th),
+                                    "encoder_ms_mean": mean(encW), "propagator_ms_mean": mean(propW),
+                                    "late_frames": late - lastSampleLate, "since_launch_s": ProbeLog.shared.sinceLaunch]
+            for (k, v) in DeviceState.snapshot() { s[k] = v }
+            log.add("edgetam_sample", s)
+            lastSampleLate = late
             log.save()
             ctx.live("\(label): \(fmt(t, 0))/\(fmt(seconds, 0)) s, \(fmt(Double(n) / span, 1)) fps, \(thermalName(th))")
             lastSampleT = t
             lastSampleFrames = frameEnds.count
         }
+        var nextStart = start
         while clockNow() - start < seconds && !ctx.stopped {
+            if period > 0 {
+                let now = clockNow()
+                if now < nextStart { Thread.sleep(forTimeInterval: nextStart - now) }
+                if clockNow() - start >= seconds || ctx.stopped { break }
+            }
             do {
                 try autoreleasepool {
                     let f0 = clockNow()
@@ -642,6 +660,14 @@ private final class Bench {
                 if firstError == nil { firstError = StepRunner.describe(error) }
                 if errors >= 5 { break }
             }
+            if period > 0 {
+                // The next frame starts on the grid; a frame that ended after that grid time is late.
+                nextStart += period
+                if clockNow() > nextStart {
+                    late += 1
+                    nextStart = clockNow()
+                }
+            }
             let t = clockNow() - start
             if t >= nextSample {
                 sample(t)
@@ -652,6 +678,8 @@ private final class Bench {
         sample(end)
         var r: [String: Any] = ["label": label, "units": u.label, "mix": mixField, "fill_gate": fillGate,
                                 "seconds": seconds, "wall_seconds": end,
+                                "rate_hz": rate > 0 ? rate : NSNull(), "late_frames": late,
+                                "device_end": DeviceState.snapshot(),
                                 "frames": frameEnds.count, "fps": Double(frameEnds.count) / max(end, 1e-6),
                                 "frame_ms": Stats.ms(frameTimes), "errors": errors, "first_error": firstError ?? NSNull(),
                                 "memenc": memenc, "worst_thermal": thermalName(worst),

@@ -12,6 +12,8 @@ final class ProbeLog {
     private let lock = NSLock()
     private var events: [[String: Any]] = []
     private let startUptime = ProcessInfo.processInfo.systemUptime
+    /// Seconds since this log was made (the app's launch).
+    var sinceLaunch: Double { ProcessInfo.processInfo.systemUptime - startUptime }
     private let iso = ISO8601DateFormatter()
     /// The step running now (StepRunner); written into every event while it is set.
     private var step: (index: Int, name: String)?
