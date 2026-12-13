@@ -1005,9 +1005,37 @@ acceptance check saw:
   worst 5 s: above the 5 Hz of 5.2 with the GPU doing nothing else, against 4.4 on the hot phone
   the night before. On these two settings the per-model times repeat the first run's within 2 %.
 - Peak memory of the step 592 MB.
-- Next: the same test with the four models on different units each (for example only the
-  propagator on the GPU), to find the model that fails on the Neural Engine and whether a mix of
-  units is both right and faster than the GPU alone. Prepared; it needs the phone unlocked.
+
+Which model fails: the four models on different units each, on the Mac (2026-12-13; MacBook Air
+M2 through the test app's command-line build, so the M2's Neural Engine, not the phone's; 10 s per
+mix; the test now also logs the six frames right after the first mask; log
+`Probe/results/20261213-mac-m2/probe-cli-tracker-mix-mac.json`). Measured, on the Mac:
+
+| Image encoder / initializer / memory encoder / propagator | Masks failing the check | Frames per second | Encoder / propagator, ms |
+|---|---:|---:|---|
+| Neural Engine / Neural Engine / Neural Engine / Neural Engine | 136 of 136 | 13.6 | 13.5 / 58.6 |
+| Neural Engine / Neural Engine / Neural Engine / **GPU** | 0 of 97 | 9.7 | 13.6 / 88.5 |
+| GPU / GPU / GPU / **Neural Engine** | 97 of 97 | 9.7 | 42.1 / 59.8 |
+| Neural Engine / Neural Engine / GPU / Neural Engine | 136 of 136 | 13.5 | 13.6 / 58.7 |
+| Neural Engine / GPU / GPU / GPU | 0 of 97 | 9.7 | 13.6 / 88.4 |
+| Core ML's choice for all four | 0 of 77 | 7.6 | 13.6 / 115.4 |
+
+- The propagator is the model that goes wrong on the Neural Engine. With it there every mask is
+  empty from the first tracked frame on, whatever the other three run on; with it on the GPU every
+  mask passes, also when the other three run on the Neural Engine. The empty masks carry the same
+  values as on the phone (object score about -1.6 at the end, area 0), so this is taken to be the
+  phone's failure too until the phone run says otherwise.
+- So the candidate for the phone is: image encoder, initializer and memory encoder on the Neural
+  Engine, propagator on the GPU. Estimated for the phone from its own times: 16.9 ms encoder plus
+  105.8 ms propagator plus 3 ms around them, about 126 ms a frame, 7.9 frames per second with the
+  phone cool, against 6.4 with everything on the GPU; the GPU is then busy for the propagator only.
+  Not measured on the phone yet: the run is prepared and needs the phone unlocked.
+- Under Core ML's own choice the Mac's masks pass, with a propagator time (115 ms) that says it did
+  not run on the Neural Engine. On the phone Core ML's choice puts the propagator on the Neural
+  Engine (its time there is 43 ms, as on the Neural Engine setting), so it is expected to fail
+  there. Core ML's choice is not a way to get a working tracker.
+- What is wrong inside the propagator on the Neural Engine is not known. A conversion that keeps
+  it right there would bring 16 frames per second (the propagator takes 43 ms there against 106).
 
 What this does not show:
 
@@ -1093,7 +1121,7 @@ were scored on the Mac against the PC's matches, with the same two lines. Logs a
 - The second line cannot be judged with 40 pairs: one pair is 2.5 %, and the line is 99.5 %. One
   pair did change sides, `turn_a` pair 467: the PC has 14 matches (dropped by the 15-match rule),
   the phone's GPU 16 and its Neural Engine 15 (kept). On the Mac's GPU no pair of 900 changed
-  sides. A run of 300 pairs per set on the phone is prepared.
+  sides. A run of 300 pairs per set on the phone is prepared and needs the phone unlocked.
 - Times on real pairs, median per call: GPU 13.7 / 26.8 / 64.2 ms at 256 / 512 / 1,024 keypoints,
   Neural Engine 4.5 / 16.1 / 58.7 ms. They equal 7.3's times on zeros (13.1 / 29.0 / 64.5 and
   4.5 / 15.9 / 58.6), so 7.3's totals hold for real inputs.
@@ -1102,8 +1130,27 @@ were scored on the Mac against the PC's matches, with the same two lines. Logs a
 - What this decides: the matcher is built for the GPU, in half precision. The Neural Engine stays
   the faster option that does not meet its line; whether its loss moves poses could only be shown by
   solving whole scans from its matches, which has not been done.
-- Not shown: the sizes 384 and 768 (converted 2026-12-13, not yet run on the phone); the work
-  around each call; a hot phone.
+- Not shown: the sizes 384 and 768 on the phone (below: on the Mac); the work around each call; a
+  hot phone.
+
+**Five package sizes, 300 pairs per set, on the Mac** (2026-12-13; packages for 384 and 768
+keypoints added, every pair padded to the smallest of the five sizes that holds it; through the
+test app's command-line build on the MacBook Air M2; log and score in
+`Probe/results/20261213-mac-m2/`). Measured, on the Mac:
+
+| Setting on the Mac | PC matches reproduced (duck / `fixture_b` / `turn_a`) | Matches not in the PC's | Pairs agreeing on kept or dropped | Verdict |
+|---|---|---|---|---|
+| Half precision, GPU | 99.02 / 99.24 / 99.26 % | 0.67 to 0.97 % | 300 / 300 / 300 of 300 | passes both lines |
+| Half precision, Neural Engine | 97.56 / 98.31 / 98.52 % | 1.64 to 2.54 % | 299 / 297 / 297 of 300 | fails both lines |
+
+- The five-size design gives the same agreement as the three sizes did: the two added packages
+  change nothing in the matches. On the Neural Engine 7 pairs of 900 change sides of the 15-match
+  rule, all within 3 matches of it; on the GPU none.
+- Median time per call on the Mac at 256 / 384 / 512 / 768 / 1,024 keypoints: GPU 12.1 / 15.5 /
+  22.6 / 36.9 / 55.3 ms, Neural Engine 5.2 / 9.8 / 18.0 / 34.8 / 60.8 ms. On the Mac's GPU the two
+  new sizes lie below the straight line between their neighbours (384 a third of the way from 256
+  to 512, 768 under half of the way from 512 to 1,024), so 7.3's interpolated times for the phone
+  are, if anything, high. The phone's own times for them come with the prepared run.
 
 ## 8. Roadmap
 
