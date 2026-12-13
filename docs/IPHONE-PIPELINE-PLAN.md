@@ -6,7 +6,7 @@ two checks on saved PC data ran on 2026-12-11 (section 7.1), and a test app meas
 and the stereo rate on the user's iPhone 16 Pro Max on 2026-12-12 (section 7.2); a second partner
 round the same day corrected budgets (section 12); on 2026-12-13 the same app timed the matcher and
 the mask tracker on the phone (section 7.3), and the converted matcher was checked against the PC's
-matches on a Mac (section 7.4).** It answers
+matches on a Mac and then on the phone itself (section 7.4).** It answers
 one request: turn the whole repo and process into a pipeline that runs on the iPhone and is as good as
 or better than today's PC pipeline for small detailed objects, stationary scans, in-hand scans and
 scene scans. The request named an iPhone 17 Pro Max and 7 minutes from start to finish. The user has
@@ -23,9 +23,10 @@ How to read the numbers:
 No ScanForge v2 stage has been timed on the target phone. Every phone figure below is Reported,
 Estimated or an Allocation until the device probes of section 7 replace it. Four have been
 replaced: the per-app memory limit without the entitlement and the rate of the stereo inner loop
-(7.2), and the time of one matcher call and of one tracked mask frame (7.3; times only: the
-matcher's results on the phone are unchecked, and the tracker's failed its own check on the Neural
-Engine).
+(7.2), and the time of one matcher call and of one tracked mask frame (7.3). The matcher's matches
+on the phone were then compared with the PC's on real pairs (7.4): on the GPU they are as close as
+on a Mac, on the Neural Engine they fall below the line set for them. The tracker's masks are right
+on the GPU and empty on the Neural Engine (7.3).
 
 Inputs, all in `%USERPROFILE%/ScanForgeServer/data/experiments/iphone-plan-20261210/`:
 `research/C1` (PC pipeline inventory), `C2` (iOS app inventory), `R1` (iPhone platform), `R2` (on-device
@@ -98,7 +99,7 @@ the 16 Pro Max figures are scaled from it and are the first thing probe X replac
 | Resource | Figure | Consequence |
 |---|---|---|
 | GPU, sustained general compute | 17 Pro Max: 1/15 to 1/35 of the RTX 5080 (estimate from benchmarks; stress tests hold 65 to 72 % of peak after 20 min). 16 Pro Max: about two thirds of that (memory bandwidth 60 against 76 GB/s; 55 to 65 % of peak under stress, no vapour chamber) | Allocation: GPU stages are budgeted at 1/40 of the 5080 |
-| Neural networks | Estimates for the 17 Pro Max: EdgeTAM 35 to 60 ms per frame, ALIKED 25 to 50 ms per frame, LightGlue 30 to 80 ms per pair (no published iPhone figure; needs single precision). EdgeTAM's one measurement, 16 fps, is from an iPhone 15 Pro Max, so it holds for the 16. Measured on the 16 Pro Max (7.3): EdgeTAM 152 to 222 ms per frame on the GPU setting (62 to 73 ms on the Neural Engine, where every mask failed the acceptance check); LightGlue in half precision on the Neural Engine 4.5 / 15.9 / 58.6 ms per pair at 256 / 512 / 1,024 keypoints a side, in single precision on the GPU 37 and 105 ms at 512 and 1,024. ALIKED is not measured | These three latencies decide the in-hand budget (5.10); today's SAM2.1-L does not fit (the smallest SAM 2 runs video at about 1 fps on an iPhone 15 Pro Max) |
+| Neural networks | Estimates for the 17 Pro Max: EdgeTAM 35 to 60 ms per frame, ALIKED 25 to 50 ms per frame, LightGlue 30 to 80 ms per pair (no published iPhone figure; needs single precision). EdgeTAM's one measurement, 16 fps, is from an iPhone 15 Pro Max, so it holds for the 16. Measured on the 16 Pro Max (7.3): EdgeTAM 151 ms per frame on the GPU setting with the phone cool and 222 ms with it hot (62 to 73 ms on the Neural Engine, where every tracked mask comes out empty); LightGlue in half precision on the Neural Engine 4.5 / 15.9 / 58.6 ms per pair at 256 / 512 / 1,024 keypoints a side, in single precision on the GPU 37 and 105 ms at 512 and 1,024. ALIKED is not measured | These three latencies decide the in-hand budget (5.10); today's SAM2.1-L does not fit (the smallest SAM 2 runs video at about 1 fps on an iPhone 15 Pro Max) |
 | CPU | single thread about equal to the PC in benchmarks; multi-thread about 1/2 (17 Pro Max; the 16 is a little slower) | Bundle adjustment and geometry on the CPU look affordable; no iOS timing exists |
 | Memory | 17 Pro Max: about 6 GB per app with the increased-memory-limit entitlement (one developer's report; 12 GB physical). 16 Pro Max: 8 GB physical, per-app limit not researched. GPU memory counts inside it | Allocation: 2.35 GB peak on the 16 Pro Max without the entitlement, from X's first measurement (5.10, 7.2) |
 | Background | no GPU in the background on any iPhone | The 6 minutes hold only in the foreground: auto-lock off during a scan, every stage checkpointed |
@@ -504,7 +505,7 @@ Notes:
 | Layer | Choice |
 |---|---|
 | App, capture, UI, results | Swift; AVFoundation as today; ARKit only for Scene unless N says otherwise |
-| Networks | Core ML with fixed keypoint counts. Until 7.3 the design was single precision on the GPU (half precision gave 91 % match agreement here). Measured, that does not fit: LightGlue fits its budget only in half precision, one pair per call, one package per keypoint size; on the GPU its matches are confirmed on a Mac and the harder test scan is 15 s over, on the Neural Engine it is twice as fast and its matches are in doubt (7.3, 7.4). EdgeTAM is 2.5 to 3 times faster there than on the GPU, but its masks failed the acceptance check there, so it has no working setting inside its budget yet (7.3). With the final assignment kept in single precision, half precision reproduced 99.2 to 99.4 % of the matches on the PC and 99.1 to 99.3 % in Core ML on a Mac's GPU; on the phone it is unchecked. ALIKED: open. Core AI on iOS 27 only if it measures faster |
+| Networks | Core ML with fixed keypoint counts. Until 7.3 the design was single precision on the GPU (half precision gave 91 % match agreement here). Measured, that does not fit: LightGlue fits its budget only in half precision, one pair per call, one package per keypoint size; on the GPU its matches are as close to the PC's on the phone as on a Mac and the harder test scan is 15 s over; on the Neural Engine it is twice as fast, but reproduces fewer of the PC's matches than the line set for it, on the phone as on the Mac (7.3, 7.4). EdgeTAM is 2.5 to 3 times faster there than on the GPU, but every tracked mask is empty there; on the GPU it gives 6.4 frames per second with the phone cool and 4.4 with it hot, against the 5 that 5.2 wants (7.3). With the final assignment kept in single precision, half precision reproduced 99.2 to 99.4 % of the matches on the PC and 99.1 to 99.3 % in Core ML on a Mac's GPU and 99.1 % on the phone's GPU (120 real pairs). ALIKED: open. Core AI on iOS 27 only if it measures faster |
 | Detectors | Vision: hand pose, person masks |
 | Geometry | C++17: Eigen, Ceres with Accelerate's sparse solvers, PoseLib; our own deterministic track builder and solver. COLMAP on the CPU as a reference solver on the Mac and, if its build recipe carries over, on the phone |
 | GPU kernels | Metal compute: hull vote, stereo, fusion, visibility, colour. Each has a CPU reference in C++ and golden-vector tests taken from today's analytic unit tests |
@@ -887,8 +888,9 @@ off, build of 9118642, started from the Mac. Logs:
 Measured on the phone unless marked.
 
 **What these are not.** They are times, not results: the inputs were zeros and a synthetic image.
-Whether the converted matcher's matches are right was checked afterwards on a Mac, not on the phone
-(7.4): right in single precision and in half precision on the GPU, in doubt on the Neural Engine. A
+Whether the converted matcher's matches are right was checked afterwards, on a Mac and then on the
+phone (7.4): right in single precision and in half precision on the GPU, below the line on the
+Neural Engine. A
 call's time is the network alone, without building its inputs, the assignment after it or
 geometric verification.
 
@@ -964,21 +966,48 @@ Mask tracker (EdgeTAM), milliseconds, median of 50 calls:
   short. That try's per-model times, taken at "fair", are within 2 % of these, so the single calls
   were no slower at "serious". Back to back it is different: a frame took 222 ms on the GPU setting
   against 152 ms for the two calls timed singly (46 % more; worst 5 s 3.2 frames per second), and
-  the propagator on the Neural Engine 51 ms against 43 (18 % more). Whether that is heat or the
-  missing pauses between calls was not separated.
+  the propagator on the Neural Engine 51 ms against 43 (18 % more). The second run (below) separates
+  the two causes: on the cool phone a frame back to back took what the two calls take singly, so the
+  loss here was heat.
 - Peak memory of the step: 627 MB, reached on the GPU setting while its models were timed singly;
   at least 472 MB during the back-to-back run on the Neural Engine setting.
 - **On the Neural Engine the tracker's output was not usable in this run.** The test applies the
   app's own acceptance check to every tracked frame (predicted overlap at least 0.5, object score
   above 0, mask area within bounds, all values finite). On the GPU setting 0 of 262 frames failed
   it; on the Neural Engine 829 of 829 did, on the same image from the same seed. Which condition
-  failed was not logged. So 13.8 frames per second is the speed of the arithmetic, not of a
+  failed was not logged in this run; the second run (below) logged it: the masks are empty. So
+  13.8 frames per second is the speed of the arithmetic, not of a
   working tracker. The port's contract names the GPU setting
   (`server/scripts/edgetam/edgetam_contract.json`), and its masks were checked there only.
 - 5.2 plans masks at about 5 Hz and on every keyframe. The one setting whose masks passed, the
-  GPU, reaches 4.4 frames per second on the hot phone (6.6 by the per-model times), with the GPU
-  doing nothing else. Section 3's estimate was 35 to 60 ms per frame on the 17 Pro Max; measured
-  on the GPU it is 152 to 222 ms.
+  GPU, reaches 4.4 frames per second on the hot phone and 6.4 on the cool one (second run, below),
+  with the GPU doing nothing else. Section 3's estimate was 35 to 60 ms per frame on the 17 Pro
+  Max; measured on the GPU it is 151 to 222 ms.
+
+Second tracker run, the phone cool (2026-12-13 midday; build of a4857f6, 10 calls per model, 20 s
+back to back, thermal state nominal throughout, Low Power Mode off; log
+`Probe/results/20261213-iphone17,2/probe/probe-tracker-1.json`). The test now logs what the
+acceptance check saw:
+
+| Setting | First mask, from the point (predicted overlap / area of 65,536 / object score) | Frames back to back for 20 s | Masks failing the check | A tracked mask (overlap / area / object score) |
+|---|---|---|---:|---|
+| GPU (`cpuAndGPU`) | 0.994 / 26,598 / 24.8 | 6.4 per second (frame median 151 ms, 90th percentile 170; worst 5 s 5.9) | 0 of 129 | last: 0.997 / 26,656 / 5.1 |
+| Neural Engine (`cpuAndNeuralEngine`) | 0.995 / 26,602 / 25.2 | 16.0 per second (frame median 62.3 ms) | 321 of 321 | first counted: 0 / 0 / -1.8; last: 0 / 0 / -1.6 |
+| Core ML's choice (`all`) | 0.995 / 26,602 / 25.2 | not run | | |
+
+- On the Neural Engine the first mask is right and every counted tracked mask is empty: area 0,
+  object score below 0, no value that is not finite. The model says "no object". So the image
+  encoder and the initializer work there; the fault is in the propagator or in the memory encoder,
+  whose output the first mask does not show. The six frames right after the first mask are not
+  counted by the test, so whether the very first tracked mask is already empty is not known.
+- On the GPU with the phone cool a frame back to back takes 151 ms, which is what the image encoder
+  (44.7 ms) and the propagator (101.4 ms) take singly. That is 6.4 frames per second and 5.9 in the
+  worst 5 s: above the 5 Hz of 5.2 with the GPU doing nothing else, against 4.4 on the hot phone
+  the night before. On these two settings the per-model times repeat the first run's within 2 %.
+- Peak memory of the step 592 MB.
+- Next: the same test with the four models on different units each (for example only the
+  propagator on the GPU), to find the model that fails on the Neural Engine and whether a mix of
+  units is both right and faster than the GPU alone. Prepared; it needs the phone unlocked.
 
 What this does not show:
 
@@ -994,25 +1023,26 @@ What it changes:
 
 - The matcher's design is now: half precision, one pair per call, one fixed-size package per
   keypoint size (five sizes, about 25 MB each), each pair padded up to the next size. On the GPU
-  its matches are confirmed (on a Mac, 7.4) and its time is 52 to 95 s for the two test scans. On
-  the Neural Engine it is about twice as fast (28 to 71 s) and would leave the GPU free, the
-  separation 5.2 asks for, but its matches there are not confirmed (7.4).
-- The tracker is open again. As ported it gives accepted masks only on the GPU, at 4.4 frames per
-  second, under the 5 Hz of 5.2 and on the unit stereo and the Metal kernels need. The ways out, in
-  order of cost: find which value fails on the Neural Engine (log it; compare the two settings'
-  outputs on the Mac) and whether a different conversion of the failing model fixes it; masks at a
-  lower rate with propagation between; another tracker. The same question applies to the matcher on
-  the Neural Engine, which is why its matches are checked before anything is built on its times.
-- The next checks: the matcher's matches on the phone's own GPU and Neural Engine on real pairs
-  (the test app has to learn to read inputs from files and save outputs); why the tracker's masks
-  fail on the Neural Engine; ALIKED converted and timed; the whole real pair lists timed on the
-  warm phone with the work around each call. Solves are judged over several verification draws,
-  because one draw cannot judge the duck (`networks/REPORT.md`).
+  its matches are as close to the PC's as half precision is anywhere (on a Mac and on the phone,
+  7.4) and its time is 52 to 95 s for the two test scans. On the Neural Engine it is about twice as
+  fast (28 to 71 s) and would leave the GPU free, the separation 5.2 asks for, but there it
+  reproduces fewer of the PC's matches than the line allows, on the phone as on the Mac (7.4).
+- The tracker is open again. As ported it gives accepted masks only on the GPU: 6.4 frames per
+  second with the phone cool, 4.4 with it hot, around the 5 Hz of 5.2 and on the unit stereo and the
+  Metal kernels need. The ways out, in order of cost: the four models on different units (the
+  image encoder gives a right first mask on the Neural Engine and takes 17 ms there against 45); a different
+  conversion of the model that fails there; masks at a lower rate with propagation between; another
+  tracker.
+- The next checks: the tracker with mixed units; the matcher on the phone on a sample large enough
+  for the kept-or-dropped line and with the sizes 384 and 768 (7.4); ALIKED converted and timed;
+  the whole real pair lists timed on the warm phone with the work around each call. Solves are
+  judged over several verification draws, because one draw cannot judge the duck
+  (`networks/REPORT.md`).
 - 5.10's estimate for the matcher (30 to 80 ms per pair) is replaced by the table above.
 - `scripts/run-probe.sh` ran both tests. Its check whether the app is still running reported a
   running app as stopped and restarted it, twice; fixed in 94dbf55.
 
-### 7.4 The converted matcher against the PC's matches (2026-12-13, on a Mac)
+### 7.4 The converted matcher against the PC's matches (2026-12-13, on a Mac, then on the phone)
 
 `server/scripts/phone_models/check_lightglue.py` ran the fixed-size packages with coremltools on a
 MacBook Air M2 on 300 pairs from each of the three test sets (duck, `fixture_b`, `turn_a`; drawn
@@ -1040,12 +1070,40 @@ Table and details: `server/scripts/phone_models/CHECK-RESULTS.md`. Measured, on 
   precision, which reproduced only 95.2 to 97.9 %, stayed inside the bounds on `fixture_b` and
   `turn_a`, the two cases every arm passed, and the duck could not judge any arm (7.3's source,
   `networks/REPORT.md`). So this line is a caution, not a measured harm.
-- Not shown: the phone. Its GPU and its Neural Engine have run the packages only on zeros. The
-  test app can now run saved real inputs and keep the outputs (step `replay`, with
+- The test app can run saved real inputs and keep the outputs (step `replay`, with
   `replay_pack.py` and `replay_score.py` in `server/scripts/phone_models/`). Through that path on
   the Mac, 40 pairs per case gave what coremltools gives on the same pairs: single precision
-  100 %, GPU 98.6 to 99.2 %, Neural Engine 97.7 to 98.4 %. The run on the phone's GPU and Neural
-  Engine is prepared and has not happened (the phone was locked); its lines are the two above.
+  100 %, GPU 98.6 to 99.2 %, Neural Engine 97.7 to 98.4 %.
+
+**On the phone** (2026-12-13 midday, iPhone 16 Pro Max, build of 12a725b, thermal state nominal,
+Low Power Mode off). The half-precision packages for 256 / 512 / 1,024 keypoints ran 40 pairs from
+each test set through the `replay` step on the phone's GPU and on its Neural Engine; the outputs
+were scored on the Mac against the PC's matches, with the same two lines. Logs and score:
+`Probe/results/20261213-iphone17,2/probe/probe-replay-lg-2.json` and `out-replay-lg-2/`. Measured.
+
+| Setting on the phone | PC matches reproduced (duck / `fixture_b` / `turn_a`) | Matches not in the PC's | Pairs agreeing on kept or dropped | Verdict |
+|---|---|---|---|---|
+| Half precision, GPU | 99.06 / 99.08 / 99.06 % | 0.86 to 1.15 % | 40 / 40 / 39 of 40 | first line passes; second line not judged by 40 pairs (below) |
+| Half precision, Neural Engine | 97.69 / 98.26 / 98.46 % | 1.56 to 3.26 % | 40 / 40 / 39 of 40 | fails the first line on all three sets |
+
+- The phone gives what the Mac gives. On the same pairs its Neural Engine is within 0.11 points of
+  the Mac's on every set, its GPU within 0.5 points. So the Mac's check of 300 pairs per set stands
+  for the phone as far as 40 pairs can show, and the Neural Engine's larger loss is the phone's
+  too, not an oddity of the Mac's compile error.
+- The second line cannot be judged with 40 pairs: one pair is 2.5 %, and the line is 99.5 %. One
+  pair did change sides, `turn_a` pair 467: the PC has 14 matches (dropped by the 15-match rule),
+  the phone's GPU 16 and its Neural Engine 15 (kept). On the Mac's GPU no pair of 900 changed
+  sides. A run of 300 pairs per set on the phone is prepared.
+- Times on real pairs, median per call: GPU 13.7 / 26.8 / 64.2 ms at 256 / 512 / 1,024 keypoints,
+  Neural Engine 4.5 / 16.1 / 58.7 ms. They equal 7.3's times on zeros (13.1 / 29.0 / 64.5 and
+  4.5 / 15.9 / 58.6), so 7.3's totals hold for real inputs.
+- A first load takes 0.2 s for the GPU and 4.8 to 7.6 s for the Neural Engine (1.4 s the second
+  time). Peak memory of the step 274 MB. No package was refused on either setting.
+- What this decides: the matcher is built for the GPU, in half precision. The Neural Engine stays
+  the faster option that does not meet its line; whether its loss moves poses could only be shown by
+  solving whole scans from its matches, which has not been done.
+- Not shown: the sizes 384 and 768 (converted 2026-12-13, not yet run on the phone); the work
+  around each call; a hot phone.
 
 ## 8. Roadmap
 
