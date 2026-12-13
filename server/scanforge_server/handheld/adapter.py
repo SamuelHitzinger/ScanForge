@@ -544,7 +544,7 @@ def _working_frame(fs, part):
     best = min(tied, key=legacy)
     if any(quality[i][1] is None for i in tied):
         return best
-    strongest = max(tied, key=lambda i: quality[i][1])
+    strongest = max(tied, key=lambda i: (quality[i][1], -_motion(fs[i]), -i))
     return strongest if quality[strongest][1] > max(4., 1.5 * quality[best][1]) else best
 
 

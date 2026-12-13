@@ -19,7 +19,9 @@ struct FramePhotometry {
     }
 
     static func sample(_ buffer: CVPixelBuffer, subject: CGRect) -> FramePhotometry? {
-        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        guard !subject.isNull, !subject.isEmpty,
+              [subject.minX, subject.minY, subject.maxX, subject.maxY].allSatisfy({ $0.isFinite && (0...1).contains($0) }),
+              CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
               CVPixelBufferGetPlaneCount(buffer) >= 2,
               CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }

@@ -397,6 +397,10 @@ def test_capture_quality_respects_motion_missing_fields_and_seed():
     assert choose(normal, dict(normal, laplacian_variance=60)) == 1
     assert choose(normal, dict(normal, laplacian_variance=60, flat_noise_rms=2)) == 0
     assert choose(normal, dict(normal, laplacian_variance=60), motion=0.3) == 0
+    detailed = dict(normal, laplacian_variance=60)
+    assert adapter._working_frame([dict(flow_px=0.1, frame_quality=normal),
+                                   dict(flow_px=0.14, frame_quality=detailed),
+                                   dict(flow_px=0.11, frame_quality=detailed)], [0, 1, 2]) == 2
     for missing in (None, {}, dict(normal, p95="bad"), dict(normal, version=2)):
         assert choose(dark, missing) == 0
     fs = [dict(phase="scan", flow_px=0.2, frame_quality=dark if i % 2 == 0 else normal)

@@ -54,6 +54,39 @@ final class CaptureLightTests: XCTestCase {
         XCTAssertTrue(stalled.disabled)
     }
 
+    func testFailedConfigurationCanRetryAndQuantizedISOAcknowledges() {
+        var gain = CaptureLight.Gain(initialISO: 32)
+        var requests = [Double]()
+        for i in 0...70 {
+            if let next = gain.request(direction: 1, at: Double(i)/30, iso: 32, minimum: 32, maximum: 800) {
+                requests.append(next)
+                gain.configurationFailed()
+            }
+        }
+        XCTAssertGreaterThan(requests.count, 1)
+        XCTAssertLessThan(requests.count, 10)
+        XCTAssertFalse(gain.disabled)
+        let sent = (71...90).compactMap {
+            gain.request(direction: 1, at: Double($0)/30, iso: 32, minimum: 32, maximum: 800)
+        }
+        XCTAssertEqual(sent.count, 1) // the old ISO must not count as an acknowledgement
+        guard let requested = sent.first else { return }
+        XCTAssertNotNil(gain.request(direction: 1, at: 3.1, iso: requested - 0.95, minimum: 32, maximum: 800))
+    }
+
+    func testGyroHoldSurvivesLossOfBoxAndDistance() {
+        var monitor = CaptureWarnings.Monitor()
+        func motion(_ flow: Double?, gyro: Double) -> CaptureWarnings.Motion {
+            .init(flowPxPerSecond: flow, gyroRadPerSecond: gyro, exposureSeconds: 0.01,
+                  imageWidth: 1920, sharpnessRatio: nil)
+        }
+        XCTAssertFalse(monitor.motion(motion(1, gyro: 2), at: 0))
+        monitor.resetDistance()
+        XCTAssertTrue(monitor.motion(motion(nil, gyro: 2), at: 0.25))
+        XCTAssertTrue(monitor.motion(motion(nil, gyro: 0), at: 0.5))
+        XCTAssertFalse(monitor.motion(motion(nil, gyro: 0), at: 0.8))
+    }
+
     func testOnlyStationaryLensCanAttemptTimeoutLock() {
         var steady = LensStability(), hunting = LensStability()
         for i in 0...10 {

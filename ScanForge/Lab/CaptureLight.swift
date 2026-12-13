@@ -56,12 +56,16 @@ struct CaptureLight {
 
         init(initialISO: Double) { self.initialISO = initialISO }
 
+        // No command reached the sensor. Keep the rate limit so contention cannot
+        // cause a configuration attempt on every frame, but expect no readback.
+        mutating func configurationFailed() { pending = nil }
+
         mutating func request(direction: Int, at time: Double, iso: Double, minimum: Double, maximum: Double) -> Double? {
             guard !disabled, [initialISO, iso, minimum, maximum].allSatisfy({ $0.isFinite && $0 > 0 }),
                   minimum <= maximum, time.isFinite else { return nil }
             let held = persistence.observe(direction, at: time)
             if let pending {
-                guard abs(iso - pending) <= pending * 0.025 else {
+                guard abs(iso - pending) <= max(1, pending * 0.035) else {
                     if time - lastChange > 1 { disabled = true }
                     return nil
                 }
@@ -72,7 +76,8 @@ struct CaptureLight {
             let upper = min(maximum, initialISO * exp2(1.5))
             guard lower <= upper else { return nil }
             let target = min(upper, max(lower, iso * exp2(0.1 * Double(held))))
-            guard (target - iso) * Double(held) > iso * 0.025 else { return nil }
+            // The unchanged ISO must always lie outside the readback tolerance.
+            guard (target - iso) * Double(held) > max(2, target * 0.035) else { return nil }
             lastChange = time
             pending = target
             return target

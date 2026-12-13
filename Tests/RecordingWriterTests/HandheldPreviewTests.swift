@@ -14,6 +14,10 @@ final class HandheldPreviewTests: XCTestCase {
         memset(base, 10, stride * 480)
         for y in 160..<320 { memset(base.advanced(by: y * stride + 210), 255, 220) }
         CVPixelBufferUnlockBaseAddress(pb, [])
+        XCTAssertNil(FramePhotometry.sample(pb, subject: .null))
+        XCTAssertNil(FramePhotometry.sample(pb, subject: .infinite))
+        XCTAssertNil(FramePhotometry.sample(pb, subject: .zero))
+        XCTAssertNil(FramePhotometry.sample(pb, subject: CGRect(x: CGFloat.nan, y: 0, width: 1, height: 1)))
         let sample = try XCTUnwrap(FramePhotometry.sample(pb, subject: CGRect(x: 0, y: 0, width: 0.1, height: 0.1)))
         XCTAssertEqual(sample.reading.centre.bright, 1)
         XCTAssertEqual(sample.reading.subject.p95, 10)

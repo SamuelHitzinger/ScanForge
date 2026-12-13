@@ -260,18 +260,19 @@ final class HandheldFeedback {
 
     func process(_ frame: inout RGBDRecordingWriter.Frame) {
         defer {
+            // Check after tracking so the loss frame itself keeps the gyro hold
+            // and display window. A nil flow measurement clears the box blur hold.
+            if calibratedRear, !state.tracking, let pb = frame.pixelBuffer, let t = frame.rgbTime {
+                let motion = CaptureWarnings.Motion(flowPxPerSecond: nil, gyroRadPerSecond: frame.info["gyro_rad_s"] as? Double,
+                    exposureSeconds: frame.info["exposure_s"] as? Double, imageWidth: CVPixelBufferGetWidth(pb), sharpnessRatio: nil)
+                state.tooFast = warnings.motion(motion, at: t)
+                frame.info["warning_moving_too_fast"] = state.tooFast
+            }
             if calibratedRear { measureAssociatedDistance(frame: &frame) }
             if let lastSeen, state.tracking { frame.info["roi_measured_rgb_pts"] = lastSeen }
             liveGuidance?.submit(frame, feedback: state)
         }
         guard let pb = frame.pixelBuffer, let t = frame.rgbTime else { return }
-        // Scene scans have no box. Gyro blur is still observable after object loss, too.
-        if calibratedRear && (lostAt != nil || request == nil) {
-            let motion = CaptureWarnings.Motion(flowPxPerSecond: nil, gyroRadPerSecond: frame.info["gyro_rad_s"] as? Double,
-                exposureSeconds: frame.info["exposure_s"] as? Double, imageWidth: CVPixelBufferGetWidth(pb), sharpnessRatio: nil)
-            state.tooFast = warnings.motion(motion, at: t)
-            frame.info["warning_moving_too_fast"] = state.tooFast
-        }
         if let lostAt {
             state.tracking = false
             state.lostSeconds = max(0, t - lostAt)
@@ -301,11 +302,11 @@ final class HandheldFeedback {
             state.tracking = false
             state.lostSeconds = max(0, t - (lostAt ?? t))
             state.blurry = false
-            state.tooFast = false
+            if calibratedRear { warnings.resetDistance() }
+            else { state.tooFast = false; warnings.reset() }
             state.tooClose = false
             state.tooCloseForFocus = false
             state.tooFarForFocus = false
-            warnings.reset()
             lastCentre = nil
             return
         }

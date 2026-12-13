@@ -304,7 +304,8 @@ final class HandheldCaptureModel {
                 "source": automaticExposure && automaticResolution && globalToneMappingEnabled ? "automatic" : "manual",
                 "exposure_source": automaticExposure ? "automatic" : "manual",
                 "exposure_policy": exposurePolicy.rawValue, "workflow": workflow.rawValue,
-                "allow_torch_assist": allowTorchAssist,
+                "torch_preference": allowTorchAssist,
+                "allow_torch_assist": allowTorchAssist && automaticExposure && !isScene,
                 "frame_quality": "v1 full-range Y, central third of each axis, 48x36 points, flat diagonal residual noise proxy",
                 "resolution_source": automaticResolution ? "automatic" : "manual",
                 "resolution_requested": requested.rawValue, "resolution_selected": selectedResolution.rawValue,
@@ -1027,7 +1028,7 @@ final class HandheldCaptureModel {
     private func inheritCameraChoices(from manifest: [String: Any]?) {
         let settings = manifest?["capture_settings"] as? [String: Any]
         if let setup = settings?["auto_setup"] as? [String: Any] {
-            if let allow = setup["allow_torch_assist"] as? Bool { allowTorchAssist = allow }
+            if let allow = (setup["torch_preference"] ?? setup["allow_torch_assist"]) as? Bool { allowTorchAssist = allow }
             if let raw = setup["resolution_requested"] as? String, let choice = CaptureResolution(rawValue: raw) {
                 resolution = choice
             }
