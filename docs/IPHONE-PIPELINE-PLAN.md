@@ -26,7 +26,8 @@ replaced: the per-app memory limit without the entitlement and the rate of the s
 (7.2), and the time of one matcher call and of one tracked mask frame (7.3). The matcher's matches
 on the phone were then compared with the PC's on real pairs (7.4): on the GPU they are as close as
 on a Mac, on the Neural Engine they fall below the line set for them. The tracker's masks are right
-on the GPU and empty on the Neural Engine (7.3).
+only with its propagator on the GPU, and no such setting has held the planned 5 masks per second for
+a minute (7.3).
 
 Inputs, all in `%USERPROFILE%/ScanForgeServer/data/experiments/iphone-plan-20261210/`:
 `research/C1` (PC pipeline inventory), `C2` (iOS app inventory), `R1` (iPhone platform), `R2` (on-device
@@ -99,7 +100,7 @@ the 16 Pro Max figures are scaled from it and are the first thing probe X replac
 | Resource | Figure | Consequence |
 |---|---|---|
 | GPU, sustained general compute | 17 Pro Max: 1/15 to 1/35 of the RTX 5080 (estimate from benchmarks; stress tests hold 65 to 72 % of peak after 20 min). 16 Pro Max: about two thirds of that (memory bandwidth 60 against 76 GB/s; 55 to 65 % of peak under stress, no vapour chamber) | Allocation: GPU stages are budgeted at 1/40 of the 5080 |
-| Neural networks | Estimates for the 17 Pro Max: EdgeTAM 35 to 60 ms per frame, ALIKED 25 to 50 ms per frame, LightGlue 30 to 80 ms per pair (no published iPhone figure; needs single precision). EdgeTAM's one measurement, 16 fps, is from an iPhone 15 Pro Max, so it holds for the 16. Measured on the 16 Pro Max (7.3): EdgeTAM 151 ms per frame on the GPU setting with the phone cool and 222 ms with it hot (62 to 73 ms on the Neural Engine, where every tracked mask comes out empty); LightGlue in half precision on the Neural Engine 4.5 / 15.9 / 58.6 ms per pair at 256 / 512 / 1,024 keypoints a side, in single precision on the GPU 37 and 105 ms at 512 and 1,024. ALIKED is not measured | These three latencies decide the in-hand budget (5.10); today's SAM2.1-L does not fit (the smallest SAM 2 runs video at about 1 fps on an iPhone 15 Pro Max) |
+| Neural networks | Estimates for the 17 Pro Max: EdgeTAM 35 to 60 ms per frame, ALIKED 25 to 50 ms per frame, LightGlue 30 to 80 ms per pair (no published iPhone figure; needs single precision). EdgeTAM's one measurement, 16 fps, is from an iPhone 15 Pro Max, so it holds for the 16. Measured on the 16 Pro Max (7.3): EdgeTAM with right masks 128 to 151 ms per frame for the first 20 s and 222 to 315 ms after that (propagator on the GPU; 62 to 73 ms with it on the Neural Engine, where every tracked mask comes out empty); LightGlue in half precision on the Neural Engine 4.5 / 15.9 / 58.6 ms per pair at 256 / 512 / 1,024 keypoints a side, in single precision on the GPU 37 and 105 ms at 512 and 1,024. ALIKED is not measured | These three latencies decide the in-hand budget (5.10); today's SAM2.1-L does not fit (the smallest SAM 2 runs video at about 1 fps on an iPhone 15 Pro Max) |
 | CPU | single thread about equal to the PC in benchmarks; multi-thread about 1/2 (17 Pro Max; the 16 is a little slower) | Bundle adjustment and geometry on the CPU look affordable; no iOS timing exists |
 | Memory | 17 Pro Max: about 6 GB per app with the increased-memory-limit entitlement (one developer's report; 12 GB physical). 16 Pro Max: 8 GB physical, per-app limit not researched. GPU memory counts inside it | Allocation: 2.35 GB peak on the 16 Pro Max without the entitlement, from X's first measurement (5.10, 7.2) |
 | Background | no GPU in the background on any iPhone | The 6 minutes hold only in the foreground: auto-lock off during a scan, every stage checkpointed |
@@ -505,7 +506,7 @@ Notes:
 | Layer | Choice |
 |---|---|
 | App, capture, UI, results | Swift; AVFoundation as today; ARKit only for Scene unless N says otherwise |
-| Networks | Core ML with fixed keypoint counts. Until 7.3 the design was single precision on the GPU (half precision gave 91 % match agreement here). Measured, that does not fit: LightGlue fits its budget only in half precision, one pair per call, one package per keypoint size; on the GPU its matches are as close to the PC's on the phone as on a Mac and the harder test scan is 20 s over; on the Neural Engine it is faster, but reproduces fewer of the PC's matches than the line set for it, on the phone as on the Mac (7.3, 7.4). EdgeTAM is 2.5 to 3 times faster there than on the GPU, but every tracked mask is empty there; on the GPU it gives 6.4 frames per second with the phone cool and 4.4 with it hot, against the 5 that 5.2 wants (7.3). With the final assignment kept in single precision, half precision reproduced 99.2 to 99.4 % of the matches on the PC and 99.0 to 99.3 % in Core ML on a Mac's GPU and on the phone's GPU (900 real pairs each). ALIKED: open. Core AI on iOS 27 only if it measures faster |
+| Networks | Core ML with fixed keypoint counts. Until 7.3 the design was single precision on the GPU (half precision gave 91 % match agreement here). Measured, that does not fit: LightGlue fits its budget only in half precision, one pair per call, one package per keypoint size; on the GPU its matches are as close to the PC's on the phone as on a Mac and the harder test scan is 20 s over; on the Neural Engine it is faster, but reproduces fewer of the PC's matches than the line set for it, on the phone as on the Mac (7.3, 7.4). EdgeTAM is 2.5 to 3 times faster there than on the GPU, but every tracked mask is empty there: its propagator is wrong on the Neural Engine, on the phone and on a Mac. With the propagator on the GPU the masks are right, at 6.4 to 7.8 frames per second for the first 20 s and 3.2 to 4.4 after that, back to back, against the 5 that 5.2 wants; whether pacing at 5 Hz holds is not measured (7.3). With the final assignment kept in single precision, half precision reproduced 99.2 to 99.4 % of the matches on the PC and 99.0 to 99.3 % in Core ML on a Mac's GPU and on the phone's GPU (900 real pairs each). ALIKED: open. Core AI on iOS 27 only if it measures faster |
 | Detectors | Vision: hand pose, person masks |
 | Geometry | C++17: Eigen, Ceres with Accelerate's sparse solvers, PoseLib; our own deterministic track builder and solver. COLMAP on the CPU as a reference solver on the Mac and, if its build recipe carries over, on the phone |
 | GPU kernels | Metal compute: hull vote, stereo, fusion, visibility, colour. Each has a CPU reference in C++ and golden-vector tests taken from today's analytic unit tests |
@@ -955,7 +956,7 @@ sets, where the larger side of a pair falls into the sizes 256 / 384 / 512 / 768
   at up to 256 keypoints a side, 21 ms at up to 384 and 29 ms at up to 512, and standing views
   carry a median of 230 to 406. With every frame capped at 256 keypoints the pairs take 59 to 73 s,
   at 384 about 95 s, at 512 about 132 s (Estimated). So on the GPU standing does not fit its 55 s at
-  any of these caps with 4,500 pairs: it needs about a third fewer pairs at a cap of 256, or more
+  any of these caps with 4,500 pairs: it needs up to a quarter fewer pairs at a cap of 256, or more
   of the pairs matched while recording. (On the Neural Engine it would take 25, 42 and 76 s.) Before
   these measurements the estimate of 30 to 80 ms per pair left it two and a half to seven times
   over. PS has to show what the poses tolerate.
@@ -974,9 +975,10 @@ Mask tracker (EdgeTAM), milliseconds, median of 50 calls:
   short. That try's per-model times, taken at "fair", are within 2 % of these, so the single calls
   were no slower at "serious". Back to back it is different: a frame took 222 ms on the GPU setting
   against 152 ms for the two calls timed singly (46 % more; worst 5 s 3.2 frames per second), and
-  the propagator on the Neural Engine 51 ms against 43 (18 % more). The second run (below) separates
-  the two causes: on the cool phone a frame back to back took what the two calls take singly, so the
-  loss here was heat.
+  the propagator on the Neural Engine 51 ms against 43 (18 % more). Whether that is heat or the
+  missing pauses between calls is not settled: on the cool phone a frame back to back took what
+  the two calls take singly for 20 s (second run, below), but a 60 s run then lost more than half
+  its rate after 25 s with the thermal state still nominal (the 60 s run, further below).
 - Peak memory of the step: 627 MB, reached on the GPU setting while its models were timed singly;
   at least 472 MB during the back-to-back run on the Neural Engine setting.
 - **On the Neural Engine the tracker's output was not usable in this run.** The test applies the
@@ -988,9 +990,10 @@ Mask tracker (EdgeTAM), milliseconds, median of 50 calls:
   working tracker. The port's contract names the GPU setting
   (`server/scripts/edgetam/edgetam_contract.json`), and its masks were checked there only.
 - 5.2 plans masks at about 5 Hz and on every keyframe. The one setting whose masks passed, the
-  GPU, reaches 4.4 frames per second on the hot phone and 6.4 on the cool one (second run, below),
-  with the GPU doing nothing else. Section 3's estimate was 35 to 60 ms per frame on the 17 Pro
-  Max; measured on the GPU it is 151 to 222 ms.
+  GPU, reaches 4.4 frames per second on the hot phone and 6.4 on the cool one for 20 s (second
+  run, below), with the GPU doing nothing else; no rate above 4.4 has been held for a minute (the
+  60 s run, further below). Section 3's estimate was 35 to 60 ms per frame on the 17 Pro Max;
+  measured on the GPU it is 151 to 222 ms.
 
 Second tracker run, the phone cool (2026-12-13 midday; build of a4857f6, 10 calls per model, 20 s
 back to back, thermal state nominal throughout, Low Power Mode off; log
@@ -1010,8 +1013,10 @@ acceptance check saw:
   counted by the test, so whether the very first tracked mask is already empty is not known.
 - On the GPU with the phone cool a frame back to back takes 151 ms, which is what the image encoder
   (44.7 ms) and the propagator (101.4 ms) take singly. That is 6.4 frames per second and 5.9 in the
-  worst 5 s: above the 5 Hz of 5.2 with the GPU doing nothing else, against 4.4 on the hot phone
-  the night before. On these two settings the per-model times repeat the first run's within 2 %.
+  worst 5 s, against 4.4 on the hot phone the night before. But this run lasted 20 s and its last
+  5 s were its slowest (6.7, 6.6, 6.6, then 5.9 per second), so it does not show a rate the phone
+  holds; the 60 s run further below fell to 3.2. On these two settings the per-model times repeat
+  the first run's within 2 %.
 - Peak memory of the step 592 MB.
 
 Which model fails: the four models on different units each, on the Mac (2026-12-13; MacBook Air
@@ -1031,19 +1036,59 @@ mix; the test now also logs the six frames right after the first mask; log
 - The propagator is the model that goes wrong on the Neural Engine. With it there every mask is
   empty from the first tracked frame on, whatever the other three run on; with it on the GPU every
   mask passes, also when the other three run on the Neural Engine. The empty masks carry the same
-  values as on the phone (object score about -1.6 at the end, area 0), so this is taken to be the
-  phone's failure too until the phone run says otherwise.
-- So the candidate for the phone is: image encoder, initializer and memory encoder on the Neural
-  Engine, propagator on the GPU. Estimated for the phone from its own times: 16.9 ms encoder plus
-  105.8 ms propagator plus 3 ms around them, about 126 ms a frame, 7.9 frames per second with the
-  phone cool, against 6.4 with everything on the GPU; the GPU is then busy for the propagator only.
-  Not measured on the phone yet: the run is prepared and needs the phone unlocked.
+  values as on the phone (object score about -1.6 at the end, area 0).
 - Under Core ML's own choice the Mac's masks pass, with a propagator time (115 ms) that says it did
-  not run on the Neural Engine. On the phone Core ML's choice puts the propagator on the Neural
-  Engine (its time there is 43 ms, as on the Neural Engine setting), so it is expected to fail
-  there. Core ML's choice is not a way to get a working tracker.
+  not run on the Neural Engine.
+
+The same mixes on the phone (2026-12-13 afternoon; iPhone 16 Pro Max, build of 4d9a275, 10 s per
+mix, thermal state nominal throughout, Low Power Mode off; log
+`Probe/results/20261213-iphone17,2/probe/probe-tracker-mix-1.json`). Measured, on the phone:
+
+| Image encoder / initializer / memory encoder / propagator | Masks failing the check | Frames per second over 10 s | Encoder / propagator, ms |
+|---|---:|---:|---|
+| Neural Engine / Neural Engine / Neural Engine / Neural Engine | 160 of 160 | 16.0 | 16.9 / 43.1 |
+| Neural Engine / Neural Engine / Neural Engine / **GPU** | 0 of 78 | 7.8 | 23.1 / 102.4 |
+| GPU / GPU / GPU / **Neural Engine** | 79 of 79 | 7.8 | 50.1 / 73.2 |
+| Neural Engine / Neural Engine / GPU / Neural Engine | 160 of 160 | 16.0 | 16.9 / 43.1 |
+| Neural Engine / GPU / GPU / GPU | 0 of 78 | 7.7 | 23.1 / 103.0 |
+| Core ML's choice for all four | 154 of 154 | 15.3 | 19.9 / 43.0 |
+
+- The phone agrees with the Mac: the propagator is the model that goes wrong on the Neural Engine,
+  from the first tracked frame on (the six frames after the first mask are now logged: all empty
+  with the propagator there, all right with it on the GPU). The image encoder, the initializer and
+  the memory encoder are right on the Neural Engine.
+- Core ML's own choice fails on the phone: it puts the propagator on the Neural Engine. It is not
+  a way to get a working tracker.
+- With the propagator on the GPU and the other three on the Neural Engine every mask passes, at
+  7.8 frames per second over these 10 s (frame 128 ms), against 6.4 with everything on the GPU.
 - What is wrong inside the propagator on the Neural Engine is not known. A conversion that keeps
-  it right there would bring 16 frames per second (the propagator takes 43 ms there against 106).
+  it right there would bring 16 frames per second (the propagator takes 43 ms there against 102).
+
+The working mix for 60 s (propagator on the GPU, the other three on the Neural Engine; same
+afternoon, thermal state nominal throughout; log `probe-tracker-mix-2.json` in the same folder).
+Measured, on the phone:
+
+| Seconds after launch | 10 | 15 | 20 | 25 | 30 | 35 | 40 to 65 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Frames per second in the 5 s before | 7.8 | 7.8 | 7.8 | 6.7 | 3.8 | 3.3 | 3.2 to 3.3 |
+| Frame, ms | 129 | 129 | 129 | 150 | 266 | 305 | 305 to 316 |
+
+- All 281 masks pass. Over the minute: 4.7 frames per second; first 30 s 6.2, last 30 s 3.2.
+- **The rate does not hold.** After about 20 s the frame time climbs from 129 ms to about 310 ms
+  and stays there. The image encoder stays at 24 to 25 ms (90th percentile 25), so it is the
+  propagator on the GPU that slows: median 132 ms over the run, 90th percentile 285, against 102
+  at the start. The phone reported "nominal" the whole time, Low Power Mode was off and the app
+  stayed in the foreground; nothing in the log changes at that moment. The cause is not known.
+- Seen together: with everything on the GPU the hot phone held 4.4 per second for a minute (first
+  run); the cool phone gave 6.4 for 20 s and was slowing at the end (second run); the mix gave 7.8
+  for 20 s and then 3.2. **No setting with right masks has been shown to hold the 5 per second of
+  5.2**, and what the GPU gives after the first 20 s (3.2 to 4.4) is below it.
+- These runs push frames back to back. The app would ask for one mask every 200 ms, which leaves
+  the GPU idle for about half of the time (the propagator takes 102 ms); whether the rate then
+  holds is the open question. The test can now pace frames (`rate=5`) and logs the two models' times every 5 s; the
+  run is prepared (the mix paced at 5 Hz for 120 s; everything on the GPU back to back for 60 s as
+  the control; the mix at 3 Hz if 5 does not hold) and has not happened: the phone locked itself
+  again and was then disconnected.
 
 What this does not show:
 
@@ -1063,17 +1108,16 @@ What it changes:
   7.4) and its time is 53 to 100 s for the two test scans. On the Neural Engine it is faster
   (29 to 75 s) and would leave the GPU free, the separation 5.2 asks for, but there it
   reproduces fewer of the PC's matches than the line allows, on the phone as on the Mac (7.4).
-- The tracker is open again. As ported it gives accepted masks only on the GPU: 6.4 frames per
-  second with the phone cool, 4.4 with it hot, around the 5 Hz of 5.2 and on the unit stereo and the
-  Metal kernels need. The ways out, in order of cost: the four models on different units (the
-  image encoder gives a right first mask on the Neural Engine and takes 17 ms there against 45); a different
-  conversion of the model that fails there; masks at a lower rate with propagation between; another
-  tracker.
-- The next checks: the tracker with mixed units; the matcher on the phone on a sample large enough
-  for the kept-or-dropped line and with the sizes 384 and 768 (7.4); ALIKED converted and timed;
-  the whole real pair lists timed on the warm phone with the work around each call. Solves are
-  judged over several verification draws, because one draw cannot judge the duck
-  (`networks/REPORT.md`).
+- The tracker is open again. Its propagator gives right masks only on the GPU, the unit stereo and
+  the Metal kernels need. The best setting found (propagator on the GPU, the rest on the Neural
+  Engine) gives 7.8 frames per second for 20 s and 3.2 after that, back to back; nothing with right
+  masks has held the 5 Hz of 5.2 for a minute. The ways out, in order of cost: the same setting
+  paced at 5 Hz, if the pauses keep the GPU fast (prepared); a conversion of the propagator that
+  is right on the Neural Engine (16 frames per second there); masks at a lower rate, about 3 Hz,
+  with propagation between; another tracker.
+- The next checks: the tracker paced at 5 Hz for two minutes; ALIKED converted and timed; the
+  whole real pair lists timed on the warm phone with the work around each call. Solves are judged
+  over several verification draws, because one draw cannot judge the duck (`networks/REPORT.md`).
 - 5.10's estimate for the matcher (30 to 80 ms per pair) is replaced by the table above.
 - `scripts/run-probe.sh` ran both tests. Its check whether the app is still running reported a
   running app as stopped and restarted it, twice; fixed in 94dbf55.
@@ -1158,7 +1202,7 @@ test app's command-line build on the MacBook Air M2; log and score in
   are, if anything, high. The phone's own times are below.
 
 **Five package sizes, 300 pairs per set, on the phone** (2026-12-13 afternoon; the same 900 pairs
-and packages through the `replay` step on the iPhone 16 Pro Max, build of 70a0fca; thermal state
+and packages through the `replay` step on the iPhone 16 Pro Max, build of 4d9a275; thermal state
 nominal at the start, fair from 34 s on; Low Power Mode off; log
 `Probe/results/20261213-iphone17,2/probe/probe-replay-lg-300b.json`, score in
 `out-replay-lg-300b/`). Measured, on the phone:
@@ -1178,7 +1222,7 @@ nominal at the start, fair from 34 s on; Low Power Mode off; log
 - Median time per call at 256 / 384 / 512 / 768 / 1,024 keypoints (248 / 213 / 154 / 254 / 31
   calls): GPU 16.2 / 21.2 / 29.3 / 48.1 / 70.8 ms, Neural Engine 5.6 / 9.4 / 16.9 / 35.4 / 68.0 ms.
   These are the times behind 7.3's five-size totals: 53 s for the duck and 100 s for `fixture_b`
-  on the GPU. The GPU's 27 s of calls ran back to back; the last third of them took about 15 %
+  on the GPU. The GPU's 27 s of calls ran back to back; the last third of them took about a sixth
   longer than the first hundred.
 - A first load takes under 0.2 s for the GPU and 5.3 to 9.2 s per package for the Neural Engine
   (1.6 s the second time). The pack of 928 MB took 34 s to copy to the phone and 4 s to unpack.
