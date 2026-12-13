@@ -1,0 +1,1138 @@
+{
+  "contract_revision" : "6bfdd4765e42508c7707566fff52e65add8b8e3a",
+  "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+  "records" : [
+    {
+      "event" : "edgetam_start",
+      "floor_cpu_encoder" : false,
+      "iters" : 50,
+      "memenc" : false,
+      "mixes" : [
+        "enc=ane ini=ane mem=ane prop=ane",
+        "enc=ane ini=ane mem=ane prop=gpu",
+        "enc=gpu ini=gpu mem=gpu prop=ane",
+        "enc=ane ini=ane mem=gpu prop=ane",
+        "enc=ane ini=gpu mem=gpu prop=gpu",
+        "enc=all ini=all mem=all prop=all"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "seconds" : 10,
+      "thermal" : "nominal",
+      "units" : [
+
+      ],
+      "warmup" : 3
+    },
+    {
+      "estimates" : [
+
+      ],
+      "event" : "edgetam_choice",
+      "fastest" : null,
+      "sustained_on" : [
+
+      ]
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26602,
+        "mask_not_finite" : 0,
+        "object_score" : 25.203125
+      },
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine"
+      ],
+      "times" : {
+        "encoder_ms" : 26.682750001782551,
+        "initializer_ms" : 27.979916005278938,
+        "memory_encoder_ms" : 14.795374998357147
+      },
+      "units" : "enc=ane ini=ane mem=ane prop=ane"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.212890625,
+          "passed" : false
+        },
+        {
+          "fill" : 2,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.296875,
+          "passed" : false
+        },
+        {
+          "fill" : 3,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.4375,
+          "passed" : false
+        },
+        {
+          "fill" : 4,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.65625,
+          "passed" : false
+        },
+        {
+          "fill" : 5,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.37890625,
+          "passed" : false
+        },
+        {
+          "fill" : 6,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.630859375,
+          "passed" : false
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 15.981483054663403,
+      "frame_ms" : {
+        "max" : 67.681000000447966,
+        "mean" : 62.496402887700242,
+        "median" : 62.438020999252331,
+        "min" : 60.617666997131892,
+        "n" : 160,
+        "p90" : 63.302279201161582
+      },
+      "frames" : 160,
+      "gate_first" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.822265625
+      },
+      "gate_last" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.5556640625
+      },
+      "gate_reasons" : {
+        "area_below_64" : 160,
+        "iou_below_0.5" : 160,
+        "score_not_positive" : 160
+      },
+      "gate_rejects" : 160,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=ane",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 359.78325653076172,
+        "lifetime_peak_mb" : 424.84575653076172,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 2951.1542434692383,
+        "peak_at_s" : 8.698947999990196,
+        "peak_exact_mb" : 424.84575653076172,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 424.84575653076172,
+        "samples" : 342,
+        "seconds" : 17.145939165988239,
+        "start_mb" : 26.720504760742188,
+        "warnings" : 0
+      },
+      "min5s_fps" : 15.967013612462653,
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.1769579976098612,
+          "mean" : 0.11859191254188772,
+          "median" : 0.11660400195978582,
+          "min" : 0.11125000310130417,
+          "n" : 160,
+          "p90" : 0.12506700295489281
+        },
+        "encoder" : {
+          "max" : 18.270708998898044,
+          "mean" : 16.86377678770441,
+          "median" : 16.868354003236163,
+          "min" : 15.702083008363843,
+          "n" : 160,
+          "p90" : 17.32622530835215
+        },
+        "propagator" : {
+          "max" : 48.263749995385297,
+          "mean" : 43.256659119924734,
+          "median" : 43.116354005178437,
+          "min" : 42.725499995867722,
+          "n" : 160,
+          "p90" : 43.590283607773017
+        },
+        "read" : {
+          "max" : 0.27674999728333205,
+          "mean" : 0.056851780573197175,
+          "median" : 0.052583498472813517,
+          "min" : 0.050333997933194041,
+          "n" : 160,
+          "p90" : 0.056467301328666508
+        },
+        "resize" : {
+          "max" : 3.5256669943919405,
+          "mean" : 2.1958930366963614,
+          "median" : 2.2080834969528951,
+          "min" : 1.6169589944183826,
+          "n" : 160,
+          "p90" : 2.493499698175583
+        }
+      },
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "stop_reason" : null,
+      "units" : "enc=ane ini=ane mem=ane prop=ane",
+      "valid" : true,
+      "wall_seconds" : 10.011586499997065,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26602,
+        "mask_not_finite" : 0,
+        "object_score" : 25.203125
+      },
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndGPU"
+      ],
+      "times" : {
+        "encoder_ms" : 20.275124988984317,
+        "initializer_ms" : 23.402625010930933,
+        "memory_encoder_ms" : 6.9960000109858811
+      },
+      "units" : "enc=ane ini=ane mem=ane prop=gpu"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0.99560546875,
+          "mask_area" : 26647,
+          "mask_not_finite" : 0,
+          "object_score" : 5.20703125,
+          "passed" : true
+        },
+        {
+          "fill" : 2,
+          "iou" : 0.99365234375,
+          "mask_area" : 26665,
+          "mask_not_finite" : 0,
+          "object_score" : 6.11328125,
+          "passed" : true
+        },
+        {
+          "fill" : 3,
+          "iou" : 0.994140625,
+          "mask_area" : 26661,
+          "mask_not_finite" : 0,
+          "object_score" : 5.8515625,
+          "passed" : true
+        },
+        {
+          "fill" : 4,
+          "iou" : 0.994140625,
+          "mask_area" : 26652,
+          "mask_not_finite" : 0,
+          "object_score" : 5.35546875,
+          "passed" : true
+        },
+        {
+          "fill" : 5,
+          "iou" : 0.99560546875,
+          "mask_area" : 26652,
+          "mask_not_finite" : 0,
+          "object_score" : 5.06640625,
+          "passed" : true
+        },
+        {
+          "fill" : 6,
+          "iou" : 0.99609375,
+          "mask_area" : 26650,
+          "mask_not_finite" : 0,
+          "object_score" : 5.01171875,
+          "passed" : true
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 7.761096469386878,
+      "frame_ms" : {
+        "max" : 135.30650000029709,
+        "mean" : 128.54360892248596,
+        "median" : 128.34227100393036,
+        "min" : 118.17529200925492,
+        "n" : 78,
+        "p90" : 130.7091126072919
+      },
+      "frames" : 78,
+      "gate_first" : null,
+      "gate_last" : {
+        "iou" : 0.9970703125,
+        "mask_area" : 26651,
+        "mask_not_finite" : 0,
+        "object_score" : 5.26953125
+      },
+      "gate_reasons" : {
+
+      },
+      "gate_rejects" : 0,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=ane prop=gpu",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 403.0020751953125,
+        "lifetime_peak_mb" : 462.1114501953125,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 2913.9354248046875,
+        "peak_at_s" : 2.6424616669974057,
+        "peak_exact_mb" : 462.1114501953125,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 462.0645751953125,
+        "samples" : 231,
+        "seconds" : 11.553332124996814,
+        "start_mb" : 222.48628997802734,
+        "warnings" : 0
+      },
+      "min5s_fps" : 7.7612159110641983,
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndGPU"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.94674999127164483,
+          "mean" : 0.68607908981040311,
+          "median" : 0.6782294949516654,
+          "min" : 0.37695800710935146,
+          "n" : 78,
+          "p90" : 0.77029200328979641
+        },
+        "encoder" : {
+          "max" : 27.245167002547532,
+          "mean" : 23.151913948636203,
+          "median" : 23.050958494422957,
+          "min" : 18.884375007473864,
+          "n" : 78,
+          "p90" : 23.670799798856024
+        },
+        "propagator" : {
+          "max" : 108.13808300008532,
+          "mean" : 102.54610842410982,
+          "median" : 102.3517079956946,
+          "min" : 96.747374991537072,
+          "n" : 78,
+          "p90" : 104.63653749320656
+        },
+        "read" : {
+          "max" : 0.25445799110457301,
+          "mean" : 0.1777734873123849,
+          "median" : 0.17339549958705902,
+          "min" : 0.13558400678448379,
+          "n" : 78,
+          "p90" : 0.2380660007474944
+        },
+        "resize" : {
+          "max" : 2.9940419917693362,
+          "mean" : 1.9640807048954929,
+          "median" : 1.9152294989908114,
+          "min" : 1.7932499904418364,
+          "n" : 78,
+          "p90" : 2.1702953963540494
+        }
+      },
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "stop_reason" : null,
+      "units" : "enc=ane ini=ane mem=ane prop=gpu",
+      "valid" : true,
+      "wall_seconds" : 10.050126333007938,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.994140625,
+        "mask_area" : 26598,
+        "mask_not_finite" : 0,
+        "object_score" : 24.84375
+      },
+      "mix" : [
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndNeuralEngine"
+      ],
+      "times" : {
+        "encoder_ms" : 94.050999992759898,
+        "initializer_ms" : 60.792749995016493,
+        "memory_encoder_ms" : 44.208999999682419
+      },
+      "units" : "enc=gpu ini=gpu mem=gpu prop=ane"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.578125,
+          "passed" : false
+        },
+        {
+          "fill" : 2,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.6015625,
+          "passed" : false
+        },
+        {
+          "fill" : 3,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.74609375,
+          "passed" : false
+        },
+        {
+          "fill" : 4,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -5.08984375,
+          "passed" : false
+        },
+        {
+          "fill" : 5,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.83984375,
+          "passed" : false
+        },
+        {
+          "fill" : 6,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.109375,
+          "passed" : false
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 7.8354721771169888,
+      "frame_ms" : {
+        "max" : 132.16475000081118,
+        "mean" : 127.00021940414629,
+        "median" : 127.63066700426862,
+        "min" : 101.51366698846687,
+        "n" : 79,
+        "p90" : 129.72279139212333
+      },
+      "frames" : 79,
+      "gate_first" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.853515625
+      },
+      "gate_last" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.634765625
+      },
+      "gate_reasons" : {
+        "area_below_64" : 79,
+        "iou_below_0.5" : 79,
+        "score_not_positive" : 79
+      },
+      "gate_rejects" : 79,
+      "label" : "EdgeTAM tracked frames enc=gpu ini=gpu mem=gpu prop=ane",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 568.20515441894531,
+        "lifetime_peak_mb" : 653.47077941894531,
+        "lifetime_peak_rose" : true,
+        "min_available_mb" : 2728.5292205810547,
+        "peak_at_s" : 1.0701998329896014,
+        "peak_exact_mb" : 653.47077941894531,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 647.47077941894531,
+        "samples" : 224,
+        "seconds" : 11.184733207992394,
+        "start_mb" : 273.56448364257812,
+        "warnings" : 0
+      },
+      "min5s_fps" : 7.8170055046175886,
+      "mix" : [
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndNeuralEngine"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 1.0176670039072633,
+          "mean" : 0.87787445392931185,
+          "median" : 0.89308399765286595,
+          "min" : 0.20195799879729748,
+          "n" : 79,
+          "p90" : 0.90178359241690487
+        },
+        "encoder" : {
+          "max" : 51.995084009831771,
+          "mean" : 49.737145556903243,
+          "median" : 50.052917009452358,
+          "min" : 44.154875009553507,
+          "n" : 79,
+          "p90" : 51.362600197899155
+        },
+        "propagator" : {
+          "max" : 75.550249996013008,
+          "mean" : 72.780261126964334,
+          "median" : 73.190292008803226,
+          "min" : 50.673292003921233,
+          "n" : 79,
+          "p90" : 74.855092199868523
+        },
+        "read" : {
+          "max" : 4.0750420012045652,
+          "mean" : 0.30401210198208362,
+          "median" : 0.23512500047218055,
+          "min" : 0.079582998296245933,
+          "n" : 79,
+          "p90" : 0.32666641054674983
+        },
+        "resize" : {
+          "max" : 4.6294579951791093,
+          "mean" : 3.2792294166224738,
+          "median" : 3.2692500099074095,
+          "min" : 1.6219999961322173,
+          "n" : 79,
+          "p90" : 3.484516593744047
+        }
+      },
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "stop_reason" : null,
+      "units" : "enc=gpu ini=gpu mem=gpu prop=ane",
+      "valid" : true,
+      "wall_seconds" : 10.082353457997669,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26602,
+        "mask_not_finite" : 0,
+        "object_score" : 25.203125
+      },
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndGPU",
+        "cpuAndNeuralEngine"
+      ],
+      "times" : {
+        "encoder_ms" : 24.670083003002219,
+        "initializer_ms" : 25.676167002529837,
+        "memory_encoder_ms" : 52.384334005182609
+      },
+      "units" : "enc=ane ini=ane mem=gpu prop=ane"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.18359375,
+          "passed" : false
+        },
+        {
+          "fill" : 2,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.2890625,
+          "passed" : false
+        },
+        {
+          "fill" : 3,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.4296875,
+          "passed" : false
+        },
+        {
+          "fill" : 4,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.65234375,
+          "passed" : false
+        },
+        {
+          "fill" : 5,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.375,
+          "passed" : false
+        },
+        {
+          "fill" : 6,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.630859375,
+          "passed" : false
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 15.965455210870783,
+      "frame_ms" : {
+        "max" : 71.737666992703453,
+        "mean" : 62.539733918583806,
+        "median" : 62.542916486563627,
+        "min" : 60.408167002606206,
+        "n" : 160,
+        "p90" : 63.203475001500919
+      },
+      "frames" : 160,
+      "gate_first" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.8212890625
+      },
+      "gate_last" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.55859375
+      },
+      "gate_reasons" : {
+        "area_below_64" : 160,
+        "iou_below_0.5" : 160,
+        "score_not_positive" : 160
+      },
+      "gate_rejects" : 160,
+      "label" : "EdgeTAM tracked frames enc=ane ini=ane mem=gpu prop=ane",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 443.6427001953125,
+        "lifetime_peak_mb" : 653.47077941894531,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 2842.7791748046875,
+        "peak_at_s" : 0.85681933299929369,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 533.2208251953125,
+        "samples" : 220,
+        "seconds" : 10.974162165992311,
+        "start_mb" : 235.62700653076172,
+        "warnings" : 0
+      },
+      "min5s_fps" : 15.938392931346026,
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndNeuralEngine",
+        "cpuAndGPU",
+        "cpuAndNeuralEngine"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.48841600073501468,
+          "mean" : 0.15325489985116292,
+          "median" : 0.15012500080047175,
+          "min" : 0.14150000060908496,
+          "n" : 160,
+          "p90" : 0.15695420152042061
+        },
+        "encoder" : {
+          "max" : 22.856666997540742,
+          "mean" : 16.895932780607836,
+          "median" : 16.874520493729506,
+          "min" : 15.733249994809739,
+          "n" : 160,
+          "p90" : 17.296320501191076
+        },
+        "propagator" : {
+          "max" : 46.27066598914098,
+          "mean" : 43.191791662138712,
+          "median" : 43.129916506586596,
+          "min" : 42.663375003030524,
+          "n" : 160,
+          "p90" : 43.426137500500772
+        },
+        "read" : {
+          "max" : 0.50145799468737096,
+          "mean" : 0.058676849403127562,
+          "median" : 0.052354494982864708,
+          "min" : 0.050541988457553089,
+          "n" : 160,
+          "p90" : 0.056058600603137165
+        },
+        "resize" : {
+          "max" : 2.7540000010048971,
+          "mean" : 2.2354698378876492,
+          "median" : 2.2784169996157289,
+          "min" : 1.6396250139223412,
+          "n" : 160,
+          "p90" : 2.4695416941540316
+        }
+      },
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "stop_reason" : null,
+      "units" : "enc=ane ini=ane mem=gpu prop=ane",
+      "valid" : true,
+      "wall_seconds" : 10.021637209007167,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26604,
+        "mask_not_finite" : 0,
+        "object_score" : 25.3125
+      },
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndGPU"
+      ],
+      "times" : {
+        "encoder_ms" : 20.369290999951772,
+        "initializer_ms" : 64.35349999810569,
+        "memory_encoder_ms" : 53.356457996414974
+      },
+      "units" : "enc=ane ini=gpu mem=gpu prop=gpu"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0.99560546875,
+          "mask_area" : 26647,
+          "mask_not_finite" : 0,
+          "object_score" : 5.23828125,
+          "passed" : true
+        },
+        {
+          "fill" : 2,
+          "iou" : 0.994140625,
+          "mask_area" : 26665,
+          "mask_not_finite" : 0,
+          "object_score" : 6.15625,
+          "passed" : true
+        },
+        {
+          "fill" : 3,
+          "iou" : 0.994140625,
+          "mask_area" : 26661,
+          "mask_not_finite" : 0,
+          "object_score" : 5.90625,
+          "passed" : true
+        },
+        {
+          "fill" : 4,
+          "iou" : 0.994140625,
+          "mask_area" : 26653,
+          "mask_not_finite" : 0,
+          "object_score" : 5.43359375,
+          "passed" : true
+        },
+        {
+          "fill" : 5,
+          "iou" : 0.99560546875,
+          "mask_area" : 26653,
+          "mask_not_finite" : 0,
+          "object_score" : 5.12109375,
+          "passed" : true
+        },
+        {
+          "fill" : 6,
+          "iou" : 0.99609375,
+          "mask_area" : 26651,
+          "mask_not_finite" : 0,
+          "object_score" : 5.0390625,
+          "passed" : true
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 7.717624424594935,
+      "frame_ms" : {
+        "max" : 138.97079099842813,
+        "mean" : 129.21855601337322,
+        "median" : 129.14802150044125,
+        "min" : 121.76070899295155,
+        "n" : 78,
+        "p90" : 131.12425789586268
+      },
+      "frames" : 78,
+      "gate_first" : null,
+      "gate_last" : {
+        "iou" : 0.9970703125,
+        "mask_area" : 26652,
+        "mask_not_finite" : 0,
+        "object_score" : 5.2890625
+      },
+      "gate_reasons" : {
+
+      },
+      "gate_rejects" : 0,
+      "label" : "EdgeTAM tracked frames enc=ane ini=gpu mem=gpu prop=gpu",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 500.40839385986328,
+        "lifetime_peak_mb" : 653.47077941894531,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 2846.5291061401367,
+        "peak_at_s" : 1.7232645000040065,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 529.47089385986328,
+        "samples" : 227,
+        "seconds" : 11.324231209000573,
+        "start_mb" : 286.40827941894531,
+        "warnings" : 0
+      },
+      "min5s_fps" : 7.7185434447082537,
+      "mix" : [
+        "cpuAndNeuralEngine",
+        "cpuAndGPU",
+        "cpuAndGPU",
+        "cpuAndGPU"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 1.063083007466048,
+          "mean" : 0.78016511580268022,
+          "median" : 0.75366650708019733,
+          "min" : 0.40025000635068864,
+          "n" : 78,
+          "p90" : 0.9609962988179177
+        },
+        "encoder" : {
+          "max" : 26.875707990257069,
+          "mean" : 23.11872706344823,
+          "median" : 23.119687488360796,
+          "min" : 18.258541007526219,
+          "n" : 78,
+          "p90" : 23.751441304921173
+        },
+        "propagator" : {
+          "max" : 108.67924999911338,
+          "mean" : 103.18809507682603,
+          "median" : 103.02777149627218,
+          "min" : 98.406083998270333,
+          "n" : 78,
+          "p90" : 105.0329786943621
+        },
+        "read" : {
+          "max" : 0.25191600434482098,
+          "mean" : 0.17584885883992776,
+          "median" : 0.17181300063384697,
+          "min" : 0.13745800242759287,
+          "n" : 78,
+          "p90" : 0.2365711989114061
+        },
+        "resize" : {
+          "max" : 3.0069169879425317,
+          "mean" : 1.9374876798023111,
+          "median" : 1.9032084965147078,
+          "min" : 1.7617499979678541,
+          "n" : 78,
+          "p90" : 2.053653793700505
+        }
+      },
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "stop_reason" : null,
+      "units" : "enc=ane ini=gpu mem=gpu prop=gpu",
+      "valid" : true,
+      "wall_seconds" : 10.106736957997782,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "chained" : true,
+      "errors" : [
+
+      ],
+      "event" : "edgetam_seed",
+      "mask_values" : {
+        "iou" : 0.9951171875,
+        "mask_area" : 26602,
+        "mask_not_finite" : 0,
+        "object_score" : 25.203125
+      },
+      "mix" : [
+        "all",
+        "all",
+        "all",
+        "all"
+      ],
+      "times" : {
+        "encoder_ms" : 28.152625003713183,
+        "initializer_ms" : 27.775125010521151,
+        "memory_encoder_ms" : 13.450583006488159
+      },
+      "units" : "enc=all ini=all mem=all prop=all"
+    },
+    {
+      "errors" : 0,
+      "event" : "edgetam_sustained",
+      "fill_gate" : [
+        {
+          "fill" : 1,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.212890625,
+          "passed" : false
+        },
+        {
+          "fill" : 2,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.296875,
+          "passed" : false
+        },
+        {
+          "fill" : 3,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.4375,
+          "passed" : false
+        },
+        {
+          "fill" : 4,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.65625,
+          "passed" : false
+        },
+        {
+          "fill" : 5,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -4.37890625,
+          "passed" : false
+        },
+        {
+          "fill" : 6,
+          "iou" : 0,
+          "mask_area" : 0,
+          "mask_not_finite" : 0,
+          "object_score" : -3.630859375,
+          "passed" : false
+        }
+      ],
+      "first_error" : null,
+      "first30_fps" : null,
+      "fps" : 15.295397453507585,
+      "frame_ms" : {
+        "max" : 70.423124998342246,
+        "mean" : 65.282908286132042,
+        "median" : 65.240895506576635,
+        "min" : 62.952749998657964,
+        "n" : 154,
+        "p90" : 66.24268740270054
+      },
+      "frames" : 154,
+      "gate_first" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.822265625
+      },
+      "gate_last" : {
+        "iou" : 0,
+        "mask_area" : 0,
+        "mask_not_finite" : 0,
+        "object_score" : -1.5556640625
+      },
+      "gate_reasons" : {
+        "area_below_64" : 154,
+        "iou_below_0.5" : 154,
+        "score_not_positive" : 154
+      },
+      "gate_rejects" : 154,
+      "label" : "EdgeTAM tracked frames enc=all ini=all mem=all prop=all",
+      "last30_fps" : null,
+      "memenc" : false,
+      "memory" : {
+        "end_mb" : 514.34584808349609,
+        "lifetime_peak_mb" : 653.47077941894531,
+        "lifetime_peak_rose" : false,
+        "min_available_mb" : 2851.3260269165039,
+        "peak_at_s" : 11.174119207993499,
+        "peak_note" : "phys_footprint sampled every 50 ms: the sampled peak is a lower bound of the true peak",
+        "peak_sampled_mb" : 524.67397308349609,
+        "samples" : 345,
+        "seconds" : 17.272109540994279,
+        "start_mb" : 338.37702941894531,
+        "warnings" : 0
+      },
+      "min5s_fps" : 15.282607539648415,
+      "mix" : [
+        "all",
+        "all",
+        "all",
+        "all"
+      ],
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "parts_ms" : {
+        "bank" : {
+          "max" : 0.17483301053289324,
+          "mean" : 0.11777246178901911,
+          "median" : 0.11685398931149393,
+          "min" : 0.10937500337604433,
+          "n" : 154,
+          "p90" : 0.12315439962549135
+        },
+        "encoder" : {
+          "max" : 21.323541994206607,
+          "mean" : 19.815485363572158,
+          "median" : 19.894041499355808,
+          "min" : 18.074833002174273,
+          "n" : 154,
+          "p90" : 20.322862503235228
+        },
+        "propagator" : {
+          "max" : 48.707624999224208,
+          "mean" : 43.173067355902667,
+          "median" : 43.037082999944687,
+          "min" : 42.543749994365498,
+          "n" : 154,
+          "p90" : 43.48435819556471
+        },
+        "read" : {
+          "max" : 0.2848330041160807,
+          "mean" : 0.055581986845180682,
+          "median" : 0.053250005294103175,
+          "min" : 0.050750008085742593,
+          "n" : 154,
+          "p90" : 0.057504497817717493
+        },
+        "resize" : {
+          "max" : 2.9298340086825192,
+          "mean" : 2.1169272403749817,
+          "median" : 2.1197500027483329,
+          "min" : 1.5670830034650862,
+          "n" : 154,
+          "p90" : 2.3996795935090631
+        }
+      },
+      "seconds" : 10,
+      "seed_errors" : [
+
+      ],
+      "stop_reason" : null,
+      "units" : "enc=all ini=all mem=all prop=all",
+      "valid" : true,
+      "wall_seconds" : 10.06838825000159,
+      "worst_thermal" : "nominal"
+    },
+    {
+      "event" : "edgetam_done",
+      "failures" : 0,
+      "fastest" : null,
+      "note" : "times the EdgeTAM models on a synthetic image with chained real tensors; says nothing about mask quality",
+      "refused" : 0
+    }
+  ],
+  "step" : "edgetam:mix=ane.ane.ane.ane+ane.ane.ane.gpu+gpu.gpu.gpu.ane+ane.ane.gpu.ane+ane.gpu.gpu.gpu+all.all.all.all:seconds=10:floor=0"
+}
