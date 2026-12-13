@@ -1,4 +1,27 @@
-# Capture qualification — 2026-11-18
+# Capture qualification
+
+## 2026-12-13 — Adaptive rear capture, pending device validation
+
+Keep this separate from the ongoing print benchmark. Record two 60 s passes after
+the phone is available. Save the build and job IDs. Run `python server/scripts/check_capture.py --json JOB1 JOB2`.
+
+1. Stationary, a matte textured print with a dim start, a bright window behind it
+   during the orbit, then a return to the starting light. Keep some white detail
+   on the object. Check torch level before lock, any glare, gain requests and actual
+   EXIF, banding, clipping inside PC masks, frame drops and heat. A window alone
+   should leave gain alone. Check colour agreement on return to the same view.
+2. In hand, turn a dark or shiny part over a cluttered table and move through the
+   near limit and back out. Check noise, sharpness inside PC masks, lock readback,
+   box drift, speech and recording continuity. Loss must hold ISO. Verify stable
+   focal length, RGB/depth association and tracking through the turn.
+
+Also inspect `capabilities.json` for the reported rear camera sets, minimum focus
+distances and MultiCam formats. Do not infer sustained operation from enumeration.
+Check a distant Scene tap in preview and confirm the far preference on supported devices.
+Compare against an identical fixed-light take if gain, glare or colour seams are suspect.
+Check delivery and reconstruction on the paired recordings before claiming an improvement.
+
+## Historical protocol — 2026-11-18
 
 Use one recorded app build and the iPhone 16 Pro Max. Save build, OS, workflow, lighting,
 print identifier and take order with every job. Commit, push and GitHub Actions build

@@ -1,9 +1,87 @@
 # Rear RGB-D capture input checkpoint
 
-This change improves recording controls, metadata and calibrated decoding. Physical
-accuracy and the benefit of a shorter shutter remain **unvalidated on a phone**.
-Legacy exposure remains the production default. No saved reconstruction or capture
-has been rerun, replaced or used as independent ground truth.
+## 2026-12-13 — Adaptive rear capture
+
+**One rear RGB camera plus LiDAR.** The default is AVFoundation. Build 145 on iPhone17,2
+(iOS 27.2.1) reported just the wide constituent for the LiDAR device, 200 mm minimum
+focus and 39 selectable depth pairs. The largest pair was unbinned 4032 × 3024 at
+30 fps with 320 × 240 depth. Automatic resolution already prefers it when eligible.
+8064 × 6048 was a maximum **photo** dimension. Both print 01 takes explicitly used
+1920 × 1440 at 30 fps with 320 × 240 unfiltered depth and motion samples.
+Their EXIF lens was 6.765 mm f/1.78. Neither recorded ARKit poses.
+
+Apple describes [depth fusion and concurrent cameras](https://developer.apple.com/videos/play/wwdc2022/110429/).
+The LiDAR output is already dense, estimated from the wide image and sparse LiDAR.
+The [ultra-wide and 5× telephoto](https://support.apple.com/en-us/121032) could add macro
+coverage and distant detail, respectively. Each would need its own calibration and a
+measured overlap with the main camera. Apple permits extra cameras through MultiCam.
+Only [supported device sets](https://developer.apple.com/documentation/avfoundation/avcapturedevice/discoverysession/supportedmulticamdevicesets)
+and [eligible formats](https://developer.apple.com/documentation/avfoundation/avcapturedevice/format/ismulticamsupported)
+can run, and [hardware cost above 1 prevents startup](https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/hardwarecost).
+The new capabilities report includes rear_multi_cam and the camera type per AR format.
+Discovery alone cannot establish throughput, alignment or hot performance. No secondary stream is enabled.
+
+Optional [ARKit](https://developer.apple.com/videos/play/wwdc2022/10126/) uses one supported
+world-tracking video format, the wide camera in ScanForge, with pose, intrinsics, scene
+depth and confidence. The device recommended wide 3840 × 2160 at 30 fps for 4K.
+Read actual depth dimensions from each recording. The format list doesn't specify them.
+Front TrueDepth is another separate source.
+
+### Evidence from the two saved recordings
+
+Every stored RGB frame was decoded in native orientation and joined by segment and frame
+index. The central third on each axis was used independently of the advisory Vision box.
+Sharpness is variance of the four-neighbour grayscale Laplacian. Noise is RMS of the
+2 × 2 diagonal difference divided by two where Sobel magnitude is below 12, sampled on
+alternate pixels. This includes codec artifacts and texture. It cannot measure raw sensor noise.
+
+| Job | Frames | EXIF shutter / ISO | Median sharpness | Median gray / noise proxy | Frames with >3% gray ≥250 |
+|---|---:|---|---:|---:|---:|
+| Stationary 20261213-142102-d41b53 | 1961 | 7.87 ms / 400 | 30.99 | 133.41 / 0.60 | 87 |
+| In hand 20261213-142328-5fe8bb | 1958 | 6.67 ms / 400 | 14.61 | 123.09 / 0.43 | 0 |
+
+Stationary had at most 0.083% near-white pixels on the object across 1,200 PC tracking
+JPEGs using label 1. The in-hand box reached the outer 2% on 1,741 rows. Both still
+reported boxes on almost every row. Tracking can drift without reporting loss.
+In both takes the old near-warning frames had higher median central sharpness than
+the rest (43.2 vs 9.8 and 15.9 vs 12.1). Despite constant lens readback, the stationary
+principal point spanned 5.7 × 7.1 pixels. Keep per-frame intrinsics and the focus lock.
+See the [measured effect of changing focus](CAPTURE-SETUP-AND-COVERAGE.md).
+
+### What changes
+
+* Small objects use the near autofocus hint, scenes use far and other handheld modes
+  allow the full range. At the settle deadline, a stable lens and fresh light data
+  permit a lock attempt. The existing device verification still has to pass.
+* Automatic exposure compares the tap patch with the centre over half a second.
+  Severe agreement allows a half-stop correction to the starting meter. In very dim
+  conditions, subject to hardware availability, a low torch request (0.08) precedes
+  another focus and metering cycle. Disable it in Advanced for reflective surfaces.
+  Scene scans and manual exposure policies do not request it.
+* During capture, shutter, white balance and focus stay fixed. For objects, only a
+  fresh interior box with recent calibrated depth near the lock distance can supply
+  the second brightness reading. The middle half of that box and the image centre must
+  agree. Scene compares centre and whole frame. A small reflection is insufficient.
+  After 0.5 s of severe clipping or darkness, ISO can step by 0.1 EV at most every
+  0.25 s, bounded to ±1.5 EV and hardware limits. Each step needs device readback.
+  This can still affect colour matching. Global tone mapping can change, so blindly
+  dividing sRGB by gain would be unreliable. No flicker detection is claimed.
+* The exposure lock flag describes the verified starting exposure. See exposure_scope,
+  per-frame ISO and shutter provenance, iso_relative_to_lock, next_iso_request and
+  torch_level for actual behaviour. The old bundle structure and focus timestamp remain.
+  frame_quality v1 uses sparse full-range Y with a flat-area diagonal noise estimate.
+  Its samples differ from the decoded-video experiment above. Gyro and quality
+  measurements continue after box loss. Low contrast alone cannot trigger a speed warning.
+* For fully measured bins the PC considers candidates within 0.05 thumbnail pixels
+  of the steadiest frame, then avoids severe exposure loss and breaks near ties
+  using noise-adjusted detail. Missing or untrusted measurements keep the old ranking.
+  All original frames and the mandatory seed are retained. In an approximate replay
+  using decoded Stationary frames, saved flow and the depth/box checks, 3 of 300 choices
+  changed. Mean eroded-mask Laplacian variance on those three tracking images rose
+  from 42.2 to 48.4. Median across all 300 stayed 52.2. This does not establish a gain
+  in reconstruction accuracy. New settings and thresholds still need [phone tests](CAPTURE-PHONE-PROTOCOL.md).
+
+Earlier entries below describe the builds at the time.
 
 ## 2026-11-18: resolution switch, flip pass, two capture warnings
 

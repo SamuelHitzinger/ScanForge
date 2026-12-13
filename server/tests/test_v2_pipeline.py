@@ -379,6 +379,31 @@ def test_v2_frame_selection_keeps_rgb_without_depth_and_has_no_tracking_rate_gat
     assert budget["route"] == "v2"
 
 
+def test_capture_quality_respects_motion_missing_fields_and_seed():
+    normal = dict(version=1, scope="tracked_core", mean=120, subject_mean=110, bright=0, subject_bright=0,
+                  p95=180, subject_p95=175, laplacian_variance=25, flat_noise_rms=0.5)
+    def choose(a, b, motion=0.11):
+        return adapter._working_frame([dict(flow_px=0.1, frame_quality=a),
+                                       dict(flow_px=motion, frame_quality=b)], [0, 1])
+
+    assert choose(dict(normal, mean=230, bright=.3), normal) == 0  # background
+    assert choose(dict(normal, mean=230, bright=.3, subject_mean=210, subject_bright=.2), normal) == 1
+    dark = dict(normal, p95=20, subject_p95=25, mean=10, subject_mean=10)
+    assert choose(dark, normal) == 1
+    assert choose(dark, normal, motion=4) == 0  # even exposure can't excuse a smear
+    assert choose(dict(dark, scope="whole"), normal) == 0  # lost box
+    assert choose(dict(dark, scope="scene"), dict(normal, scope="scene")) == 1
+    assert choose(dark, dark) == 0
+    assert choose(normal, dict(normal, laplacian_variance=60)) == 1
+    assert choose(normal, dict(normal, laplacian_variance=60, flat_noise_rms=2)) == 0
+    assert choose(normal, dict(normal, laplacian_variance=60), motion=0.3) == 0
+    for missing in (None, {}, dict(normal, p95="bad"), dict(normal, version=2)):
+        assert choose(dark, missing) == 0
+    fs = [dict(phase="scan", flow_px=0.2, frame_quality=dark if i % 2 == 0 else normal)
+          for i in range(24)]
+    assert adapter.working_frames(fs, list(range(24)), 0, 12) == {0, *range(3, 24, 2)}
+
+
 def test_working_frames_come_from_the_scan_phase_and_prefer_the_steadiest():
     """Pre-roll (aiming, focus lock, countdown) is tracked but gets none of the reconstruction budget,
     except the tapped frame; inside the scan each time bin gives its frame with the least motion."""

@@ -213,6 +213,28 @@ def coverage_metrics(raw, rows: list[dict]) -> dict | None:
             "pose_sample_tracked_share": tracked / known if known else None, **diagnostics}
 
 
+def frame_quality(rows: list[dict]) -> dict | None:
+    """Only stored RGB counts. Keep missing readings distinct from zero."""
+    stored = [r for r in rows if "seg" in r and _number(r.get("t_rgb"))]
+    samples = [r["frame_quality"] for r in stored if isinstance(r.get("frame_quality"), dict)
+               and r["frame_quality"].get("version") == 1]
+    if not samples:
+        return None
+
+    def summary(items, key):
+        values = [item[key] for item in items if _number(item.get(key))]
+        return ({"n": len(values), "min": min(values), "median": statistics.median(values), "max": max(values)}
+                if values else None)
+
+    return {
+        "stored": len(stored), "measured": len(samples),
+        "centre": {k: summary(samples, k) for k in ("mean", "p95", "dark", "bright", "laplacian_variance", "flat_noise_rms")},
+        "camera": {k: summary(stored, k) for k in ("exposure_s", "iso", "iso_relative_to_lock", "lens_position", "torch_level")},
+        "gain_requests": sum("next_iso_request" in r for r in rows),
+        "gain_hold_reasons": sorted({r["gain_hold"] for r in rows if isinstance(r.get("gain_hold"), str)}),
+    }
+
+
 def check(folder: Path) -> dict:
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     rows = [json.loads(line) for line in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -278,6 +300,7 @@ def check(folder: Path) -> dict:
         "cadence": {"rgb": timestamp_check(rows, "rgb", fmt.get("fps")),
                     "depth": timestamp_check(rows, "depth", (manifest.get("depth_format") or {}).get("fps"))},
         "drops": drop_rows(rows),
+        "frame_quality": frame_quality(rows),
         "auto_setup": settings.get("auto_setup") if isinstance(settings.get("auto_setup"), dict) else None,
         "coverage": coverage_metrics(manifest.get("coverage"), rows),
         "heat": {"thermal_max": THERMAL.get(thermal) if _number(thermal) else None,
@@ -352,7 +375,7 @@ def show(r: dict) -> str:
         gaps = len(cadence["gaps"]) if cadence["gaps"] is not None else "unknown"
         lines.append(f"   {stream} cadence: {cadence['samples']} delivered timestamps, {gaps} gaps")
     lines.append(f"   callback drop evidence: {r['drops']['counts'] if r['drops']['counts'] is not None else 'unknown'}")
-    for key in ("auto_setup", "coverage"):
+    for key in ("auto_setup", "frame_quality", "coverage"):
         lines.append(f"   {key}: {json.dumps(r[key]) if r[key] is not None else 'unknown'}")
     lines.append("   problems: " + ("none" if not r["problems"] else "; ".join(r["problems"])))
     return "\n".join(lines)

@@ -502,13 +502,59 @@ def _motion(frame):
     return (frame.get('flow_px') or 0.) if own is None else own
 
 
+def _capture_quality(frame):
+    """Optional v1 centre measurements. Never promote a phone box to an object mask."""
+    q = frame.get("frame_quality")
+    if (not isinstance(q, dict) or q.get("version") != 1
+            or q.get("scope") not in ("tracked_core", "scene")):
+        return None
+
+    def valid(key, limit):
+        v = q.get(key)
+        return type(v) in (float, int) and 0 <= v <= limit
+
+    if not (all(valid(k, 255) for k in ("p95", "subject_p95", "mean", "subject_mean"))
+            and all(valid(k, 1) for k in ("bright", "subject_bright"))
+            and valid("laplacian_variance", 1020**2)):
+        return None
+    # Both crops must agree. A lamp just behind the object can saturate the centre.
+    extreme = (max(q["p95"], q["subject_p95"]) < 40
+               or (min(q["mean"], q["subject_mean"]) > 185
+                   and min(q["bright"], q["subject_bright"]) > 0.08))
+    # The 4-neighbour Laplacian amplifies white noise variance by 4² + 4.
+    # This is a proxy on processed Y. Never let it dominate the motion ranking.
+    noise = q["flat_noise_rms"] if valid("flat_noise_rms", 255) else None
+    detail = max(0., q["laplacian_variance"] - 20 * noise**2) if noise is not None else None
+    return extreme, detail
+
+
+def _working_frame(fs, part):
+    def legacy(i):
+        return _motion(fs[i]), -(fs[i].get("sharpness") or 0.), i
+
+    quality = {i: _capture_quality(fs[i]) for i in part}
+    if any(q is None for q in quality.values()):
+        return min(part, key=legacy)
+    # Retain every time bin, even when the whole bin is poor. Only trade motion
+    # for better detail within 0.05 thumbnail pixels (~0.6 px at 1920).
+    limit = min(_motion(fs[i]) for i in part) + 0.05
+    candidates = [i for i in part if _motion(fs[i]) <= limit]
+    extreme = min(quality[i][0] for i in candidates)
+    tied = [i for i in candidates if quality[i][0] == extreme]
+    best = min(tied, key=legacy)
+    if any(quality[i][1] is None for i in tied):
+        return best
+    strongest = max(tied, key=lambda i: quality[i][1])
+    return strongest if quality[strongest][1] > max(4., 1.5 * quality[best][1]) else best
+
+
 def working_frames(fs, chosen, seed, cap, min_scan=20):
     """Full-resolution frames for reconstruction: the scan phase only, the steadiest of each time bin.
 
     The recording starts before the tap (aiming, focus lock, countdown); reconstruction reads the
     scan. Spreading the budget over the whole recording spent a fifth of it on pre-roll and left the
     scan sampled every 0.27 s while the object turned 34 deg/s. The scan is cut into ``cap`` equal
-    bins and each gives its frame with the least motion of the object in the image
+    bins and each gives a well-exposed steady frame when available, using motion of the object in the image
     (``flow_object_px``: optical flow inside the phone's own tracking box against the previous
     source frame; without a box the whole-image ``flow_px``, which a small object mostly escapes):
     motion during the exposure is what blurs. The tapped frame stays in, as before. None when the
@@ -518,7 +564,7 @@ def working_frames(fs, chosen, seed, cap, min_scan=20):
         return None
     out=set()
     for part in np.array_split(np.asarray(scan),min(cap,len(scan))):
-        out.add(int(min(part,key=lambda i:(_motion(fs[i]),-(fs[i].get('sharpness') or 0.),i))))
+        out.add(int(_working_frame(fs, part)))
     if seed not in out:
         if len(out)>=cap: out.remove(min(out,key=lambda i:(abs(i-seed),i)))
         out.add(seed)

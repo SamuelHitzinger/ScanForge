@@ -56,8 +56,6 @@ final class HandheldFeedback {
     enum Limits {
         static let minConfidence: Float = 0.3
         static let edgeMargin: CGFloat = 0.02
-        /// Sharpness below this share of the recent best (decaying over ~10 s) is "blurry".
-        static let blurRatio = 0.35
         // Until 2026-11-18 "too fast" was also box speed > 0.6 image heights/s or flow > 90 native px/s; it is now
         // CaptureWarnings.tooFast (gyro rate or predicted blur, thresholds from recordings).
         /// Tracker and measurements run on every n-th RGB frame.
@@ -267,6 +265,13 @@ final class HandheldFeedback {
             liveGuidance?.submit(frame, feedback: state)
         }
         guard let pb = frame.pixelBuffer, let t = frame.rgbTime else { return }
+        // Scene scans have no box. Gyro blur is still observable after object loss, too.
+        if calibratedRear && (lostAt != nil || request == nil) {
+            let motion = CaptureWarnings.Motion(flowPxPerSecond: nil, gyroRadPerSecond: frame.info["gyro_rad_s"] as? Double,
+                exposureSeconds: frame.info["exposure_s"] as? Double, imageWidth: CVPixelBufferGetWidth(pb), sharpnessRatio: nil)
+            state.tooFast = warnings.motion(motion, at: t)
+            frame.info["warning_moving_too_fast"] = state.tooFast
+        }
         if let lostAt {
             state.tracking = false
             state.lostSeconds = max(0, t - lostAt)
@@ -374,8 +379,7 @@ final class HandheldFeedback {
         let width = CVPixelBufferGetWidth(pb)
         lastCentre = (CGPoint(x: box.midX, y: box.midY), t)
         // "Moving too fast" (2026-11-18, CaptureWarnings): predicted blur of the object (normal flow in its box times
-        // the exposure) as a share of the image width, the phone's rotation during the exposure, or sharpness well
-        // below the recent best; each held 0.25 s.
+        // the exposure) as a share of the image width, or phone rotation during exposure, each held 0.25 s.
         var flowPxPerSecond: Double?
         var sharpnessRatio: Double?
 
@@ -400,12 +404,13 @@ final class HandheldFeedback {
             let decayed = best.map { $0.value * exp(-(t - $0.t) / 10) } ?? 0
             best = (max(decayed, luma.sharpness), t)
             let settled = trackingSince.map { t - $0 > 1 } ?? false
-            state.blurry = settled && luma.sharpness < Limits.blurRatio * (best?.value ?? 0)
             if settled, let top = best?.value, top > 0 { sharpnessRatio = luma.sharpness / top }
         }
-        let motion = CaptureWarnings.Motion(flowPxPerSecond: flowPxPerSecond, gyroRadPerSecond: frame.info["gyro_rad_s"] as? Double,
+        let motion = CaptureWarnings.Motion(flowPxPerSecond: state.inFrame ? flowPxPerSecond : nil,
+                                            gyroRadPerSecond: frame.info["gyro_rad_s"] as? Double,
                                             exposureSeconds: frame.info["exposure_s"] as? Double, imageWidth: width,
                                             sharpnessRatio: sharpnessRatio)
+        state.blurry = motion.sharpness
         state.tooFast = warnings.motion(motion, at: t)
         frame.info["warning_moving_too_fast"] = state.tooFast
         if !calibratedRear { state.distance = nil }

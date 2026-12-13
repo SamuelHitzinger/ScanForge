@@ -96,6 +96,9 @@ struct HandheldCaptureView: View {
                         Picker("Exposure", selection: $model.exposurePolicy) {
                             ForEach(CaptureExposurePolicy.allCases) { Text($0.title).tag($0) }
                         }
+                        if model.exposurePolicy == .automatic && model.scanMode != .scene {
+                            Toggle("Use low torch light in very dark conditions", isOn: $model.allowTorchAssist)
+                        }
                         Toggle("Global tone mapping", isOn: $model.globalToneMappingEnabled)
                         if model.fullResolutionSuspension != nil {
                             // Automatic resolution fell back to 1920 × 1440 after a full-resolution delivery or heat issue.

@@ -45,7 +45,7 @@ enum CaptureResolution: String, CaseIterable, Identifiable {
 }
 
 enum AutomaticCameraSetup {
-    static let version = 1
+    static let version = 2
     static let preferredISO = 400.0
     static let darkISO = 1600.0
     static let minimumShutter = 0.001
@@ -150,7 +150,7 @@ enum CapturePassRole: String {
 /// from six real recordings (docs/CAPTURE-INPUT-QUALITY.md, "Capture warnings (2026-11-18)"): views whose predicted
 /// blur passed about 6 px (1920 px) lost SfM observations (standing: 44 % weak at 8-12 px), in-hand already from 4-6 px.
 enum CaptureWarnings {
-    static let version = 2
+    static let version = 3
     /// Predicted blur inside the object box (normal flow × exposure) as a share of the image width: 4.8 px at 1920,
     /// 10.1 px at 4032, i.e. the same physical motion warns the same at both resolutions.
     static let maxBlurWidthFraction = 0.0025
@@ -158,7 +158,7 @@ enum CaptureWarnings {
     /// at 8 ms, 0.6 rad/s did at 30 ms. Blind to an object turned in the hand; the blur term covers that.
     static let maxGyroBlurRadians = 0.015
     /// Sharpness inside the box below this share of the recent best (decaying over 10 s) is blur (the earlier
-    /// "blurry" rule, now part of "moving too fast").
+    /// "blurry" rule). A plainer surface can also lose sharpness, so this alone cannot establish motion.
     static let minSharpnessRatio = 0.35
     /// A term counts once it has held this long: the server keeps the steadiest frame of every 0.2 s, so shorter
     /// bursts cost nothing.
@@ -235,7 +235,7 @@ enum CaptureWarnings {
 
     /// Both warnings over time: feed every measurement, read what to show.
     struct Monitor {
-        private var blur = Hold(), gyro = Hold(), sharpness = Hold()
+        private var blur = Hold(), gyro = Hold()
         private var fastShownUntil = -Double.infinity
         private var closeShownUntil = -Double.infinity
         private var focusHold = Hold()
@@ -248,7 +248,7 @@ enum CaptureWarnings {
 
         /// "Moving too fast" after this measurement.
         mutating func motion(_ m: Motion, at time: Double) -> Bool {
-            let held = [blur.update(m.blur, at: time), gyro.update(m.gyro, at: time), sharpness.update(m.sharpness, at: time)]
+            let held = [blur.update(m.blur, at: time), gyro.update(m.gyro, at: time)]
             if held.contains(true) { fastShownUntil = time + CaptureWarnings.minimumShowSeconds }
             return time < fastShownUntil
         }

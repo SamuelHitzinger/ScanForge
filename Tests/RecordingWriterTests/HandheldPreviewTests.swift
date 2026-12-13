@@ -3,6 +3,34 @@ import CoreVideo
 @testable import ScanForge
 
 final class HandheldPreviewTests: XCTestCase {
+    func testQualityAndGyroWithoutVisionBox() throws {
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 640, 480,
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nil, &buffer), kCVReturnSuccess)
+        let pb = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(pb, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pb, 0))
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        memset(base, 10, stride * 480)
+        for y in 160..<320 { memset(base.advanced(by: y * stride + 210), 255, 220) }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        let sample = try XCTUnwrap(FramePhotometry.sample(pb, subject: CGRect(x: 0, y: 0, width: 0.1, height: 0.1)))
+        XCTAssertEqual(sample.reading.centre.bright, 1)
+        XCTAssertEqual(sample.reading.subject.p95, 10)
+        XCTAssertEqual(sample.reading.direction, 0)
+        XCTAssertEqual(sample.noise, 0)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(sample.metadata))
+        let feedback = HandheldFeedback(queue: .main, calibratedRear: true)
+        for i in 0...10 {
+            var frame = RGBDRecordingWriter.Frame(pixelBuffer: pb, rgbTime: Double(i)/30,
+                info: ["gyro_rad_s": 2.0, "exposure_s": 0.01])
+            feedback.process(&frame)
+            XCTAssertNil(frame.info["roi"])
+            XCTAssertNotNil(frame.info["warning_moving_too_fast"])
+        }
+        XCTAssertTrue(feedback.state.tooFast)
+    }
+
     private func source() -> LabCaptureSource {
         let format = LabFormat(id: 0, width: 640, height: 480, fps: 30,
             depthWidth: 0, depthHeight: 0, depthPixelFormat: "test",

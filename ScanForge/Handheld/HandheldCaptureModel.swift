@@ -40,6 +40,7 @@ final class HandheldCaptureModel {
     var prompt = ""
     var sensor = HandheldSensor.current
     var exposurePolicy: CaptureExposurePolicy = .automatic
+    var allowTorchAssist = true
     var workflow: CaptureWorkflow = .inHand
     /// Surface scans stand still and are walked over: the stationary workflow, no in-hand segmentation.
     var scanMode: CaptureScanMode = .normalObject {
@@ -127,6 +128,7 @@ final class HandheldCaptureModel {
     private var scanStart: Double?
     private var selectedAt: Double?
     private var lossCued = false
+    private var edgeSince: Double?
     private var phases: [[String: Any]] = []
     private var rgbFormat: [String: Any] = [:]
     private let speech = AVSpeechSynthesizer()
@@ -302,6 +304,8 @@ final class HandheldCaptureModel {
                 "source": automaticExposure && automaticResolution && globalToneMappingEnabled ? "automatic" : "manual",
                 "exposure_source": automaticExposure ? "automatic" : "manual",
                 "exposure_policy": exposurePolicy.rawValue, "workflow": workflow.rawValue,
+                "allow_torch_assist": allowTorchAssist,
+                "frame_quality": "v1 full-range Y, central third of each axis, 48x36 points, flat diagonal residual noise proxy",
                 "resolution_source": automaticResolution ? "automatic" : "manual",
                 "resolution_requested": requested.rawValue, "resolution_selected": selectedResolution.rawValue,
                 "resolution_configured": recorded, "resolution_readback": "awaiting_first_rgb",
@@ -363,6 +367,10 @@ final class HandheldCaptureModel {
             source.exposurePolicy = isRearLiDAR ? exposurePolicy : .legacy
             source.handheldSettings = captureSettings
             source.handheldWorkflow = workflow
+            if let rear = source as? AVFLabSource {
+                rear.scanMode = scanMode
+                rear.allowTorchAssist = allowTorchAssist
+            }
             source.requestedGlobalToneMapping = globalToneMappingEnabled
             source.feedback = HandheldFeedback(queue: source.queue, calibratedRear: sensor == .avfLiDAR, fps: fps)
             if sensor == .avfLiDAR {
@@ -851,9 +859,15 @@ final class HandheldCaptureModel {
         let text: String
         let distance = feedback.freshDistance(at: HostClock.now())
         let noun = scanMode == .surface ? "region" : "object"
-        // While recording, a lost live box is not the user's problem: the PC's tracker follows the object by itself
-        // (all 1200 frames on the first composite scan, 2026-12-13, while this box was lost after a quarter turn).
-        if !tracking && lostSeconds > 0 { text = isRecording ? "" : "\(noun.capitalized) lost" }
+        // Vision can also pin a box to the edge indefinitely (1,741 frames in the
+        // composite in-hand take). Give a brief framing cue, then keep gyro/light advice.
+        let now = HostClock.now()
+        if feedback.inFrame || !tracking || !isRecording { edgeSince = nil }
+        else if edgeSince == nil { edgeSince = now }
+        let cameraAdvice = feedback.tooFast ? "Too fast" : live.exposureWarning ?? ""
+        if !tracking && lostSeconds > 0 {
+            text = isRecording ? cameraAdvice : "\(noun.capitalized) lost"
+        } else if let edgeSince, now - edgeSince >= 2 { text = cameraAdvice }
         else if !feedback.inFrame { text = "Keep the whole \(noun) in view" }
         else if feedback.tooFast { text = "Too fast" }
         else if feedback.tooCloseForFocus { text = "Too close for focus" }
@@ -998,6 +1012,7 @@ final class HandheldCaptureModel {
         preparationObserving = false
         lightAdvice = nil; selectedDimensions = nil
         lossCued = false
+        edgeSince = nil
         live = LabLive(); error = nil; state = .intro
         guidance = LiveGuidance.Snapshot()
         surfaceCoverage = SurfaceCoverageSnapshot()
@@ -1012,6 +1027,7 @@ final class HandheldCaptureModel {
     private func inheritCameraChoices(from manifest: [String: Any]?) {
         let settings = manifest?["capture_settings"] as? [String: Any]
         if let setup = settings?["auto_setup"] as? [String: Any] {
+            if let allow = setup["allow_torch_assist"] as? Bool { allowTorchAssist = allow }
             if let raw = setup["resolution_requested"] as? String, let choice = CaptureResolution(rawValue: raw) {
                 resolution = choice
             }

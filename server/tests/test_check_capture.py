@@ -3,6 +3,19 @@ import json
 from scripts import check_capture
 
 
+def test_frame_quality_uses_stored_rgb_and_keeps_missing_noise_unknown():
+    rows = [{"seg": 0, "t_rgb": 1, "frame_quality": {"version": 1, "mean": 100}, "iso": 400},
+            {"t_rgb": 2, "frame_quality": {"version": 1, "mean": 5}, "next_iso_request": 428},
+            {"seg": 1, "t_rgb": 3, "iso": 428, "gain_hold": "readback_timeout"}]
+    result = check_capture.frame_quality(rows)
+    assert result["stored"] == 2 and result["measured"] == 1
+    assert result["centre"]["mean"]["median"] == 100
+    assert result["centre"]["flat_noise_rms"] is None
+    assert result["camera"]["iso"]["max"] == 428
+    assert result["gain_requests"] == 1 and result["gain_hold_reasons"] == ["readback_timeout"]
+    assert check_capture.frame_quality(rows[2:]) is None
+
+
 def test_check_reports_each_drop_and_cadence_gap(tmp_path):
     manifest = {
         "rgb_format": {"width": 4032, "height": 3024, "fps": 30},

@@ -35,6 +35,26 @@ def checkpoint(rec, name, data=None):
     return {"bytes": len(data), "lines": len(data.splitlines()), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def test_adaptive_exposure_preserves_focus_timestamp_and_per_sample_values(rec):
+    path = rec / "frames.jsonl"
+    frames = [json.loads(line) for line in path.read_text().splitlines()]
+    for index, row in enumerate(frames):
+        row.update(iso=400 if index < 20 else 428, iso_relative_to_lock=1 if index < 20 else 1.07,
+                   frame_quality={"version": 1, "mean": 135, "scope": "whole"})
+    path.write_bytes(b"".join((json.dumps(row) + "\n").encode() for row in frames))
+
+    def update(m):
+        m["rgb_format"]["locks"].update(exposure_scope="verified_initial_exposure_fixed_shutter_bounded_iso")
+        m["checksums"]["frames.jsonl"] = m["metadata"]["frames.jsonl"] = checkpoint(rec, "frames.jsonl")
+
+    manifest(rec, update)
+    recording = Bundle.load(rec)
+    assert recording.validate_for_handheld(recording.verify()) == []
+    assert recording.rgb_format["locks"]["t_locked"] == recording.manifest["rgb_format"]["locks"]["t_locked"]
+    assert recording.frames[21]["iso"] == 428
+    assert recording.frames[21]["frame_quality"]["mean"] == 135
+
+
 def test_round_trip(scene):
     b = Bundle.load(scene / "recording")
     r = b.verify()
