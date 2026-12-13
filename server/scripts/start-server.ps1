@@ -11,6 +11,14 @@ $dns = (tailscale status --json | ConvertFrom-Json).Self.DNSName.TrimEnd(".")
 $env:SCANFORGE_PORT = "$Port"
 $env:PYTHONUNBUFFERED = "1"   # so the pairing link reaches the log immediately
 $env:SCANFORGE_PUBLIC_URL = "https://$dns`:$TailnetPort"
+# Ingest decodes the phone's video with ffmpeg. A shell started without WinGet's PATH entries (some agent and
+# service shells) cannot find it, and every recording then fails with "[WinError 2]" (2026-12-13).
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+  $ff = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Gyan.FFmpeg*\*\bin\ffmpeg.exe" -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($ff) { $env:PATH = "$($ff.DirectoryName);$env:PATH" }
+  else { Write-Warning "ffmpeg not found: recordings will fail to ingest. Install it (winget install Gyan.FFmpeg)." }
+}
 tailscale serve --bg --https=$TailnetPort "http://127.0.0.1:$Port" | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Warning "tailscale serve failed; the server is only reachable on this PC." }
 
