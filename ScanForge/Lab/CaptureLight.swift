@@ -23,7 +23,7 @@ struct CaptureLight {
         func needsTorch(meterISOSeconds: Double, workflow: CaptureWorkflow) -> Bool {
             meterISOSeconds.isFinite && meterISOSeconds > AutomaticCameraSetup.motionBound(for: workflow)
                 * AutomaticCameraSetup.darkISO && centre.mean < 110 && subject.mean < 110
-                && centre.bright < 0.01 && subject.bright < 0.01
+                && centre.bright < 0.01 && subject.bright < 0.005
         }
     }
 
@@ -45,8 +45,8 @@ struct CaptureLight {
         }
     }
 
-    /// Keep the verified shutter (motion and flicker) and vary gain only. Use device
-    /// readback for the next step so delayed application cannot stack requests.
+    /// Control gain relative to the initial shutter. The caller converts the
+    /// readback and request into equivalent ISO when shutter time changes.
     struct Gain {
         let initialISO: Double
         private var persistence = Persistence()
@@ -58,6 +58,7 @@ struct CaptureLight {
 
         // No command reached the sensor. Keep the rate limit so contention cannot
         // cause a configuration attempt on every frame, but expect no readback.
+        var awaitingReadback: Bool { pending != nil }
         mutating func configurationFailed() { pending = nil }
 
         mutating func request(direction: Int, at time: Double, iso: Double, minimum: Double, maximum: Double) -> Double? {

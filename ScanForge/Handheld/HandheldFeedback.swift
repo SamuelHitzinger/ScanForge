@@ -524,18 +524,20 @@ final class HandheldFeedback {
         let step = max(1, Int((Double((x1 - x0) * (y1 - y0)) / 20_000).squareRoot()))
         var sum = 0.0, sumSq = 0.0, n = 0.0
         var lumaSum = 0.0, dark = 0.0, bright = 0.0
+        let bytes = FramePhotometry.tenBit(pb) ? 2 : 1
+        func sample(_ offset: Int, _ x: Int) -> Int { Int(y[offset + x * bytes + bytes - 1]) }
         let fullRange = CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         var yy = y0
         while yy < y1 {
             let r = yy * row
             var xx = x0
             while xx < x1 {
-                let lap = 4 * Int(y[r + xx]) - Int(y[r + xx - 1]) - Int(y[r + xx + 1]) - Int(y[r - row + xx]) - Int(y[r + row + xx])
+                let lap = 4 * sample(r, xx) - sample(r, xx - 1) - sample(r, xx + 1) - sample(r - row, xx) - sample(r + row, xx)
                 let v = Double(lap)
                 sum += v
                 sumSq += v * v
                 n += 1
-                let code = Int(y[r + xx])
+                let code = sample(r, xx)
                 lumaSum += Double(code)
                 if code <= (fullRange ? 5 : 20) { dark += 1 }
                 if code >= (fullRange ? 250 : 231) { bright += 1 }
@@ -554,8 +556,8 @@ final class HandheldFeedback {
             for gx in 0..<gw {
                 var acc = 0
                 for sy in stride(from: 2, to: cell, by: 4) {
-                    let r = (gy * cell + sy) * row + gx * cell
-                    for sx in stride(from: 2, to: cell, by: 4) { acc += Int(y[r + sx]) }
+                    let r = (gy * cell + sy) * row + gx * cell * bytes
+                    for sx in stride(from: 2, to: cell, by: 4) { acc += sample(r, sx) }
                 }
                 values[gy * gw + gx] = Float(acc) / 16
             }

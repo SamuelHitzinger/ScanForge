@@ -45,7 +45,7 @@ enum CaptureResolution: String, CaseIterable, Identifiable {
 }
 
 enum AutomaticCameraSetup {
-    static let version = 2
+    static let version = 3
     static let preferredISO = 400.0
     static let darkISO = 1600.0
     static let minimumShutter = 0.001
@@ -82,7 +82,8 @@ enum AutomaticCameraSetup {
     }
 
     static func exposure(meterSeconds: Double, meterISO: Double, meterOffset: Double, workflow: CaptureWorkflow,
-                         minSeconds: Double, maxSeconds: Double, minISO: Double, maxISO: Double) -> Exposure? {
+                         minSeconds: Double, maxSeconds: Double, minISO: Double, maxISO: Double,
+                         motionPerWidth: Double? = nil, mainsHz: Int? = nil) -> Exposure? {
         let brightness = meterSeconds * meterISO
         let motionBound = motionBound(for: workflow)
         let maximum = min(maxSeconds, motionBound)
@@ -92,7 +93,8 @@ enum AutomaticCameraSetup {
               minISO.isFinite, minISO > 0, maxISO.isFinite, maxISO >= minISO else { return nil }
         let minimum = min(maximum, max(minSeconds, minimumShutter))
         let lightShutter = brightness / preferredISO
-        let preferredShutter = min(maximum, max(minimum, lightShutter))
+        let preferredShutter = CaptureMeter.shutter(brightness: brightness, minimum: minimum, maximum: maximum,
+            minISO: minISO, speed: motionPerWidth, mains: mainsHz, workflow: workflow)
         let shutterAtMinISO = brightness / minISO
         // Keep metered brightness in bright scenes even if this requires a shutter faster than 1 ms.
         let minimumISOBinds = shutterAtMinISO < preferredShutter
@@ -122,12 +124,13 @@ enum AutomaticCameraSetup {
     }
 
     static func fullResolutionFailure(rgbAttempts: Int, rgbDrops: Int, rgbWithDepth: Int,
-                                      thermalSerious: Bool) -> String? {
+                                      thermalSerious: Bool, expectedDepth: Double? = nil) -> String? {
         if thermalSerious { return "previous_full_thermal" }
         guard rgbAttempts > 0 else { return nil }
         if Double(rgbDrops) / Double(rgbAttempts) > maximumRGBDropFraction { return "previous_full_rgb_drops" }
         let rgbDelivered = rgbAttempts - rgbDrops
-        if rgbDelivered > 0, Double(rgbWithDepth) / Double(rgbDelivered) < minimumDepthFraction {
+        let expected = expectedDepth ?? Double(rgbDelivered)
+        if expected > 0, Double(rgbWithDepth) / expected < minimumDepthFraction {
             return "previous_full_depth_gaps"
         }
         return nil
@@ -209,9 +212,11 @@ enum CaptureWarnings {
             else { return nil }
             let blurPerDioptre = focalPixelsPerWidth * (focalLengthMM / 1_000) / fNumber
             let tolerance = CaptureWarnings.maxBlurWidthFraction / blurPerDioptre
-            let focusDioptre = 1 / focusMetres
+            let floor = minimumFocusMetres.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+            let opticalDistance = max(focusMetres, floor)
+            let focusDioptre = 1 / opticalDistance
             guard tolerance.isFinite, tolerance > 0, focusDioptre.isFinite else { return nil }
-            self.focusMetres = focusMetres
+            self.focusMetres = opticalDistance
             self.focalLengthMM = focalLengthMM
             self.fNumber = fNumber
             self.focalPixelsPerWidth = focalPixelsPerWidth

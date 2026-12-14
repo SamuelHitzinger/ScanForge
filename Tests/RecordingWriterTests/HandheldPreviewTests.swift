@@ -35,6 +35,23 @@ final class HandheldPreviewTests: XCTestCase {
         XCTAssertTrue(feedback.state.tooFast)
     }
 
+    func testLogMeterUsesHighByteAndHigherBitrateForFaintDetails() throws {
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, 128, 96,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, nil, &buffer)
+        guard status == kCVReturnSuccess, let pb = buffer else { throw XCTSkip("10-bit buffers unavailable") }
+        CVPixelBufferLockBaseAddress(pb, [])
+        let data = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pb, 0))
+        let count = CVPixelBufferGetBytesPerRowOfPlane(pb, 0) * 96 / 2
+        data.assumingMemoryBound(to: UInt16.self).initialize(repeating: 123 << 8, count: count)
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        let sample = try XCTUnwrap(FramePhotometry.sample(pb, subject: CGRect(x: 0, y: 0, width: 1, height: 1)))
+        XCTAssertTrue((105...130).contains(sample.reading.subject.p95))
+        XCTAssertEqual(sample.sharpness, 0)
+        XCTAssertEqual(sample.rows.count, 36)
+        XCTAssertEqual(RGBDRecordingWriter.videoBitrate(width: 1920, height: 1440, fps: 30, fineDetail: true), 26_542_080)
+    }
+
     private func source() -> LabCaptureSource {
         let format = LabFormat(id: 0, width: 640, height: 480, fps: 30,
             depthWidth: 0, depthHeight: 0, depthPixelFormat: "test",
