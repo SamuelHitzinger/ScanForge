@@ -188,6 +188,7 @@ class CalibrationResolver:
         self.rgb = sorted((f for f in bundle.frames if 't_rgb' in f and 'seg' in f), key=lambda f: f['t_rgb'])
         self.rgb_times = np.asarray([f['t_rgb'] for f in self.rgb], float)
         self.samples = bundle.depth_samples()
+        self.sample_times = np.asarray([s["t"] for s in self.samples], float)
         fps = (bundle.depth_format or {}).get('fps')
         self.interval = 1 / fps if fps else (float(np.median(np.diff([s['t'] for s in self.samples]))) if len(self.samples) > 1 else 0.)
         for sample in self.samples:
@@ -266,6 +267,21 @@ class CalibrationResolver:
             c = self.inline(self.rows[sample['frame_id']])
             if c is not None:
                 return c, 'timestamp_associated_depth_cal'
+        # At lower depth cadence a frame in between can borrow a nearby lens
+        # map from the same settled focus, never a depth value or a camera K.
+        if (row.get('target_depth_fps') == 15 or row.get('focus_group')) and not row.get('focus_transition'):
+            t = row['t_rgb']
+            j = int(np.searchsorted(self.sample_times, t))
+            for i in sorted(range(max(0, j-2), min(j+2, len(self.samples))),
+                            key=lambda k: abs(t - self.sample_times[k])):
+                candidate = self.rows[self.samples[i]['frame_id']]
+                if abs(t - self.sample_times[i]) > 0.08 or candidate.get('focus_transition'):
+                    continue
+                if candidate.get('focus_group', 0) != row.get('focus_group', 0):
+                    continue
+                c = self.inline(candidate)
+                if c is not None:
+                    return c, 'nearby_same_focus_lens_only'
         return self.first_calibration, 'first_calibration_fallback'
 
     def grid_relation(self, rgb_row, size):

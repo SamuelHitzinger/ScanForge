@@ -22,6 +22,7 @@ import numpy as np
 
 from ..config import settings
 from scanforge_server.tools import ToolError, ordered_map
+from . import quality
 from . import adapter as a
 from .bundle import Bundle, BundleError, extract_zip, find_root
 from .capture_calibration import CalibrationResolver
@@ -242,6 +243,7 @@ def _analyse(bundle, cam, sp, ctx, warnings):
             roi=roi,
             transitions=transitions,
             frame_difference=difference,
+            source_interval_s=dt if previous is not None else 1 / bundle.rgb_format["fps"],
             flow_px=flow_px,
             flow_object_px=flow_object_px,
         )
@@ -308,7 +310,7 @@ def st_ingest(ctx):
             )
         frames, interval = _analyse(bundle, cam, sp, ctx, warnings)
         select = a.select_route_frames
-        frames, budget = select(frames, bundle.seed["frame_id"])
+        frames, budget = select(frames, bundle.seed["frame_id"], stationary=bundle.manifest.get("workflow") == "static")
         warnings.extend(budget["warnings"])
         selected = {f["id"]: f for f in frames if f["use"]["track"]}
         coordinates = a.CoordinateSpaces(sp)
@@ -330,7 +332,7 @@ def st_ingest(ctx):
                 *([("working", a.working_image_path(ctx.job_dir, id))] if f["use"]["pose"] else []),
             ]:
                 mx, my = coordinates.remap(id, target)
-                corrected = cv2.remap(image, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+                corrected = quality.remap(image, mx, my)
                 _image(path, corrected)
                 images.append((target, path))
             depth = None
@@ -341,7 +343,7 @@ def st_ingest(ctx):
                     _depth(depth, d)
             return id, images, depth
 
-        decoder = a.decode_rgb(bundle, warnings=warnings, cancel=ctx.cancel)
+        decoder = a.decode_rgb(bundle, warnings=warnings, cancel=ctx.cancel, wanted_ids=set(selected))
         decoded = (item for item in decoder if item[0] in selected)
         workers = writers(cam["width"] * cam["height"])
         with closing(decoder):  # a failure stops ffmpeg now, not when the traceback is collected
@@ -363,7 +365,9 @@ def st_ingest(ctx):
                             sample_exif=f.get("sample_exif"),
                             exposure_provenance=f.get("exposure_provenance"),
                             iso_provenance=f.get("iso_provenance"),
-                            decoded_color="unverified 8-bit ffmpeg display decode; rectified/resampled working JPEG; native video is authoritative",
+                            decoded_color=("Apple Log BT.2020 decoded via fixed shoulder to display RGB; native video is authoritative"
+                                if (bundle.manifest.get("rgb_format") or {}).get("encoding") == "apple_log_10bit_bt2020"
+                                else "unverified 8-bit ffmpeg display decode; rectified/resampled working JPEG; native video is authoritative"),
                         )
                 if depth is not None:
                     published.add(depth)

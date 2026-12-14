@@ -31,7 +31,7 @@ struct FramePhotometry {
         let linear = logValue < 0.20856 ? sqrt(logValue / 47.28711236) - 0.05641088
             : exp2((logValue - 0.69336945) / 0.08550479) - 0.00964052
         let x = max(0, linear)
-        return Int(255 * pow(x / (x + 0.8), 1 / 2.2))
+        return Int(255 * pow(min(1, (1 + 0.8 / 12) * x / (x + 0.8)), 1 / 2.2))
     }
 
     static func sample(_ buffer: CVPixelBuffer, subject: CGRect) -> FramePhotometry? {

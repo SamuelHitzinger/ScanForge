@@ -74,6 +74,8 @@ def timestamp_check(rows: list[dict], stream: str, nominal_fps) -> dict:
         expected = a.get(f"{stream}_sample_duration_s")
         if not (_number(expected) and expected > 0):
             expected = declared_interval
+        if a.get(f"target_{stream}_fps") == 15 or b.get(f"target_{stream}_fps") == 15:
+            expected = max(expected or 0, 1 / 15)
         event = {"after_frame_id": a.get("id"), "before_frame_id": b.get("id"), "dt_s": dt}
         if dt <= 0:
             nonincreasing.append(event)
@@ -101,6 +103,9 @@ def drop_rows(rows: list[dict]) -> dict:
     for row in rows:
         states = {key: row[key] for key in keys if key in row and (
             row[key] is True or isinstance(row[key], str) and row[key] not in ("delivered", "stored"))}
+        if row.get("expected_depth_share") == 0.5 and states.get("depth_sync_state") == "nil_synchronized_data":
+            states.pop("depth_sync_state")
+            states.pop("depth_missing", None)
         if states:
             events.append({"frame_id": row.get("id"), "callback_id": row.get("callback_id"), **states})
             for key, value in states.items():
@@ -229,7 +234,9 @@ def frame_quality(rows: list[dict]) -> dict | None:
     return {
         "stored": len(stored), "measured": len(samples),
         "centre": {k: summary(samples, k) for k in ("mean", "p95", "dark", "bright", "laplacian_variance", "flat_noise_rms")},
-        "camera": {k: summary(stored, k) for k in ("exposure_s", "iso", "iso_relative_to_lock", "lens_position", "torch_level")},
+        "camera": {k: summary(stored, k) for k in ("exposure_s", "iso", "iso_relative_to_lock", "exposure_relative_to_lock", "lens_position", "torch_level")},
+        "shutter_requests": sum("next_shutter_request_s" in r for r in rows),
+        "refocus_frames": sum(r.get("focus_transition") is True for r in rows),
         "gain_requests": sum("next_iso_request" in r for r in rows),
         "gain_hold_reasons": sorted({r["gain_hold"] for r in rows if isinstance(r.get("gain_hold"), str)}),
     }
@@ -247,6 +254,11 @@ def check(folder: Path) -> dict:
     rgb_frames = stats.get("rgb_frames") or 0
     depth_frames = stats.get("depth_frames") or 0
     fps = rgb_frames / duration if duration else None
+    stored = [r for r in rows if "seg" in r]
+    expected_share = sum(0.5 if r.get("expected_depth_share") == 0.5 else 1 for r in stored) / max(1, len(stored))
+    slow = sum(r.get("target_rgb_fps") == 15 for r in stored)
+    nominal = fmt.get("fps") if _number(fmt.get("fps")) and fmt["fps"] > 0 else 30
+    expected_rate = nominal / (1 + (nominal / 15 - 1) * slow / max(1, len(stored)))
 
     # Depth cadence: gaps between frames that carry depth, counted in frames.
     with_depth = [i for i, r in enumerate(rows) if "chunk" in r and _number(r.get("t_depth"))]
@@ -292,6 +304,7 @@ def check(folder: Path) -> dict:
             "rgb_dropped_source": stats.get("rgb_source_dropped"),
             "rgb_dropped_writer": stats.get("rgb_writer_dropped"),
             "depth_frames": depth_frames,
+            "expected_depth_share": expected_share if stored else 1, "expected_rgb_fps": expected_rate,
             "depth_share": round(depth_frames / rgb_frames, 3) if rgb_frames else None,
             "depth_dropped_source": stats.get("depth_source_dropped"),
             "depth_gap_median_frames": statistics.median(gaps) if gaps else None,
@@ -336,8 +349,9 @@ def problems(r: dict) -> list[str]:
         out.append(f"camera delivered {res['delivered']} but the format says {res['format']}")
     if res["video_segments"] and res["video_segments"] != [res["format"]]:
         out.append(f"video segments are {res['video_segments']}, format {res['format']}")
-    if fr["rgb_fps"] is not None and not 29.0 <= fr["rgb_fps"] <= 30.5:
-        out.append(f"RGB at {fr['rgb_fps']} fps (expected 30)")
+    expected = fr.get("expected_rgb_fps", 30)
+    if fr["rgb_fps"] is not None and not expected - 1 <= fr["rgb_fps"] <= expected + 0.5:
+        out.append(f"RGB at {fr['rgb_fps']} fps (expected {expected:g})")
     drop_counters = {"RGB source drops": fr["rgb_dropped_source"],
                      "RGB writer drops": fr["rgb_dropped_writer"], "depth source drops": fr["depth_dropped_source"]}
     for name, count in drop_counters.items():
@@ -353,7 +367,7 @@ def problems(r: dict) -> list[str]:
             out.append(f"{stream} non-increasing timestamps {len(cadence['nonincreasing_intervals'])}")
         if cadence["invalid_timestamp_frame_ids"]:
             out.append(f"{stream} invalid timestamps {len(cadence['invalid_timestamp_frame_ids'])}")
-    if fr["depth_share"] is not None and fr["depth_share"] < 0.85:
+    if fr["depth_share"] is not None and fr["depth_share"] < 0.85 * fr.get("expected_depth_share", 1):
         out.append(f"depth on only {fr['depth_share']:.0%} of RGB frames")
     if fr["depth_gap_max_frames"] and fr["depth_gap_max_frames"] > 15:
         out.append(f"longest depth gap {fr['depth_gap_max_frames']} frames")

@@ -1,5 +1,23 @@
 # Capture qualification
 
+## 2026-12-15 — Next build, after the two build 152 control scans
+
+Keep the two controls at 1920 × 1440. Repeat the same views and lighting on
+the updated build, with quality extension off for the timed comparison. Compare
+inside the same object's PC masks, including loss intervals. Inspect the
+shutter × ISO product and time to settle, noise, repeat-view colour, median
+and worst-decile blur, clipped object pixels, mask drift and registration.
+Run the print benchmark before changing default experimental options.
+
+Test the experiments independently. Verify that a pause at a new distance
+can trigger a single focus sweep, that no sweeping frame becomes a working
+view, and that the same shape registers before and after the change. For
+Apple Log, check for Main10 output, paired 320 × 180 depth, unchanged colour
+on return and highlight recovery. Use the new PC decoder. For macro, inspect
+saved close-ups separately. Check both object directions and depth stability
+across temperature-driven rate changes. A full extra 30 s under lost tracking
+is a bounded fallback. Direction counts alone cannot establish full coverage.
+
 ## 2026-12-13 — Adaptive rear capture, pending device validation
 
 Keep this separate from the ongoing print benchmark. Record two 60 s passes after

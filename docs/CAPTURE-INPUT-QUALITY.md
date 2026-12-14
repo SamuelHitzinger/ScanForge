@@ -1,5 +1,66 @@
 # Rear RGB-D capture input checkpoint
 
+## 2026-12-15 — Adaptive capture after build 152
+
+This section supersedes the December 13 policy for new builds. The installed build
+152 remains the control. No phone comparison with this revision has run.
+
+- During setup, use recent object motion to choose shutter time and ISO together.
+  Look for changing, row-correlated brightness on a quiet subject. A known regional
+  mains frequency is a hint only when those bands persist and the shutter fits the
+  motion and hardware limits. This cannot identify every PWM frequency. Keep
+  shutter fixed when banding was observed. Otherwise, during a scan, sustained
+  motion or stillness can trade shutter time against ISO in quarter-stop steps
+  within a factor of two of lock and the workflow ceiling. Exposure correction is
+  bounded relative to the initial shutter × ISO. Missing trusted evidence holds
+  the controls. Low-contrast subjects get a higher HEVC budget (0.32 vs 0.25
+  bits per pixel per nominal frame). Reserve the higher budget before start.
+- Object scans can extend from 60 s up to 90 s. Count usable half-second windows
+  and, for stationary objects only, distinct camera directions. An unknown view
+  earns no credit. This is a proxy for coverage. An in-hand turn cannot be
+  inferred from the phone's gyro. Stop still works at any time.
+- Under sustained pressure, limit depth to 15 Hz first, then RGB to 15 Hz if
+  supported. The original rate remains the nominal format. Per-frame target
+  rates and actual timestamps establish the cadence. No depth is synthesized.
+  [Apple's independent depth rate limit](https://developer.apple.com/documentation/avfoundation/avcapturedevice/activedepthdataminframeduration)
+  is reset by changing formats. The serious-thermal stop still applies.
+- The optical focus estimate uses at least the reported minimum distance. Keep
+  the measured tap depth separately. Optional refocus requires sustained blur,
+  fresh interior tracking, changed distance, little movement and RGB intrinsics.
+  Up to three one-shot attempts are allowed. Exclude sweep frames from the
+  ordinary reconstruction budget. Per-frame K and lens maps are rectified to
+  one common pinhole. Validate corner residuals before enabling this by default.
+- Optional 4K [Apple Log](https://developer.apple.com/documentation/avfoundation/avcapturecolorspace/applelog)
+  uses HEVC Main10. The saved capability report for iPhone17,2 lists 3840 × 2160
+  x422 formats 38 and 42 with colour-space value 3 and 320 × 180 Float32 depth
+  at a common 30 Hz. The phone checks active colour and buffer depth. The
+  updated PC verifies encoded bit depth, expands video-range BT.2020, inverts
+  the [Apple Log transfer curve](https://antlerpost.com/colour-spaces/AppleLog.html),
+  and applies one fixed display curve. Verify tags, range, Vision tracking,
+  calibration, sustained timing and colour on real video before promotion.
+- Optional ultra-wide photos after an object scan use a separate camera session
+  and the largest advertised photo dimensions in its active format. They stay
+  under Documents/Macro grouped by project and session. They are unregistered
+  reference photos, excluded from RGB-D geometry, upload and mesh texture.
+- The PC keeps original ingest data. It samples native video inside eroded PC
+  masks after tracking, with bounded blur trades, time slots and seed preserved.
+  Selected replacements live in the prepared revision. At high ISO, up to two
+  neighbours can help denoise flat, aligned interior pixels. Colour fusion
+  uses shared midtones when exposure changed and reduces isolated glare.
+  Pixel evidence and agreement remain necessary for reflective surfaces.
+
+### Read-only replay on the two original print 01 captures
+
+The original build predates frame_quality, so this experiment called the new
+mask scorer directly with the saved PC masks and working frame IDs. Each job
+had 299 comparable scan slots plus its separate tap. For Stationary, 113 slots
+changed. Median noise-adjusted native detail rose from 7.09 to 7.59 and the
+median blur proxy fell from 2.95 to 2.71 px at 1920. Mean detail fell from
+14.66 to 14.33. For In hand, 57 slots changed. Median detail rose from 16.63
+to 17.24 and median estimated blur stayed at 0.83 px. These are selection
+metrics on the tuning data. No claim of improved 3D accuracy or generalization
+is supported by this comparison alone.
+
 ## 2026-12-13 — Adaptive rear capture
 
 **One rear RGB camera plus LiDAR.** The default is AVFoundation. Build 145 on iPhone17,2

@@ -321,7 +321,7 @@ class CoordinateSpaces:
         return q[:, 0].reshape(h, w).astype('float32'), q[:, 1].reshape(h, w).astype('float32')
 
 
-def decode_rgb(bundle, *, warnings=None, cancel=None):
+def decode_rgb(bundle, *, warnings=None, cancel=None, wanted_ids=None):
     """Yield (stable id, BGR uint8) in segment decode order, no PTS duplication.
 
     Only committed metadata rows are emitted. ffmpeg reads every listed segment;
@@ -329,16 +329,25 @@ def decode_rgb(bundle, *, warnings=None, cancel=None):
     Frames are intentionally still mirrored/distorted here.
     """
     warnings = warnings if warnings is not None else []
+    from .quality import log_to_display
+    log = (bundle.manifest.get('rgb_format') or {}).get('encoding') == 'apple_log_10bit_bt2020'
+    output = (['-vf', 'scale=in_color_matrix=bt2020:in_range=tv:out_range=full', '-pix_fmt', 'bgr48le']
+              if log else ['-pix_fmt', 'bgr24'])
     segments = bundle.manifest.get('video_segments', [])
     for si, seg in enumerate(segments):
         wanted = {f['seg_frame']: f['id'] for f in bundle.frames if f.get('seg') == seg['index']}
         W, H = seg.get('width'), seg.get('height')
         if not W or not H:
             W, H = bundle.rgb_format['width'], bundle.rgb_format['height']
+        if log:
+            from .source_catalog import probe_video
+            streams = probe_video(bundle.root / seg['file']).get('streams', [])
+            if not streams or streams[0].get('pix_fmt') not in ('yuv420p10le', 'yuv422p10le'):
+                raise ToolError("Could not verify a 10-bit video stream for Apple Log")
         partial = si == len(segments)-1 and not seg.get('complete', False)
         cmd = [settings.ffmpeg, '-hide_banner', '-loglevel', 'error', '-noautorotate',
                '-i', str(bundle.root / seg['file']), '-map', '0:v:0', '-an', '-sn',
-               '-fps_mode', 'passthrough', '-pix_fmt', 'bgr24', '-f', 'rawvideo', 'pipe:1']
+               '-fps_mode', 'passthrough', *output, '-f', 'rawvideo', 'pipe:1']
         with tempfile.TemporaryFile() as err:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err)
             index = 0
@@ -346,13 +355,15 @@ def decode_rgb(bundle, *, warnings=None, cancel=None):
                 while True:
                     if cancel is not None and cancel.is_set():
                         raise Cancelled()
-                    raw = proc.stdout.read(W*H*3)
-                    if len(raw) != W*H*3:
+                    frame_bytes = W * H * (6 if log else 3)
+                    raw = proc.stdout.read(frame_bytes)
+                    if len(raw) != frame_bytes:
                         if raw:
                             warnings.append(f"Segment {seg['index']} ended with an incomplete RGB frame.")
                         break
-                    if index in wanted:
-                        yield wanted[index], np.frombuffer(raw, np.uint8).reshape(H, W, 3).copy()
+                    if index in wanted and (wanted_ids is None or wanted[index] in wanted_ids):
+                        image = np.frombuffer(raw, '<u2' if log else np.uint8).reshape(H, W, 3)
+                        yield wanted[index], log_to_display(image) if log else image.copy()
                     index += 1
                 code = proc.wait()
             finally:
@@ -499,7 +510,11 @@ def _roi_iou(a, b):
 
 def _motion(frame):
     own = frame.get('flow_object_px')
-    return (frame.get('flow_px') or 0.) if own is None else own
+    flow = (frame.get('flow_px') or 0.) if own is None else own
+    dt = frame.get('source_interval_s')
+    if frame.get('target_rgb_fps') == 15 and type(dt) in (int, float) and 0.04 < dt < 0.09:
+        return flow / (30 * dt)
+    return flow
 
 
 def _capture_quality(frame):
@@ -533,12 +548,16 @@ def _working_frame(fs, part):
         return _motion(fs[i]), -(fs[i].get("sharpness") or 0.), i
 
     quality = {i: _capture_quality(fs[i]) for i in part}
-    if any(q is None for q in quality.values()):
-        return min(part, key=legacy)
+    # Discard distant motion outliers before checking whether the remaining
+    # candidates have comparable measurements. An untracked but much faster
+    # frame shouldn't disable a valid comparison between two steady ones.
+    fastest = min(part, key=legacy)
+    limit = _motion(fs[fastest]) + 0.05
+    candidates = [i for i in part if _motion(fs[i]) <= limit]
+    if any(quality[i] is None for i in candidates):
+        return fastest
     # Retain every time bin, even when the whole bin is poor. Only trade motion
     # for better detail within 0.05 thumbnail pixels (~0.6 px at 1920).
-    limit = min(_motion(fs[i]) for i in part) + 0.05
-    candidates = [i for i in part if _motion(fs[i]) <= limit]
     extreme = min(quality[i][0] for i in candidates)
     tied = [i for i in candidates if quality[i][0] == extreme]
     best = min(tied, key=legacy)
@@ -548,22 +567,48 @@ def _working_frame(fs, part):
     return strongest if quality[strongest][1] > max(4., 1.5 * quality[best][1]) else best
 
 
-def working_frames(fs, chosen, seed, cap, min_scan=20):
+def view_bins(fs, scan, cap, stationary):
+    """Give a stationary orbit more slots where the view changes, with a time floor.
+
+    A turning object can move independently of phone attitude. Its bins and all
+    recordings without the new quality telemetry retain their original spacing.
+    """
+    slots = min(cap, len(scan))
+    if stationary and slots >= 2 and len(scan) >= 2*slots and any(fs[i].get("frame_quality") for i in scan):
+        try:
+            q = np.asarray([fs[i].get("attitude") for i in scan], dtype=float)
+        except (ValueError, TypeError):
+            q = None
+        if q is not None and q.shape == (len(scan), 4) and np.all(np.abs(np.linalg.norm(q, axis=1)-1) < 0.02):
+            q /= np.linalg.norm(q, axis=1)[:, None]
+            x, y, z, w = q.T
+            axis = np.stack((2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)), axis=1)
+            arc = np.linalg.norm(np.diff(axis, axis=0), axis=1)
+            # Keep at least half the normal time density. Limit the contribution
+            # of isolated jumps, shake and timestamp gaps to one normal interval.
+            weight = 1 + np.clip((np.r_[0., arc] - 0.001) / 0.012, 0, 1)
+            cumulative = np.cumsum(weight)
+            cuts = np.searchsorted(cumulative, cumulative[-1] * np.arange(1, slots) / slots) + 1
+            return np.split(np.asarray(scan), cuts)
+    return np.array_split(np.asarray(scan), slots)
+
+
+def working_frames(fs, chosen, seed, cap, min_scan=20, stationary=False):
     """Full-resolution frames for reconstruction: the scan phase only, the steadiest of each time bin.
 
     The recording starts before the tap (aiming, focus lock, countdown); reconstruction reads the
     scan. Spreading the budget over the whole recording spent a fifth of it on pre-roll and left the
-    scan sampled every 0.27 s while the object turned 34 deg/s. The scan is cut into ``cap`` equal
+    scan sampled every 0.27 s while the object turned 34 deg/s. The scan is cut into bounded
     bins and each gives a well-exposed steady frame when available, using motion of the object in the image
     (``flow_object_px``: optical flow inside the phone's own tracking box against the previous
     source frame; without a box the whole-image ``flow_px``, which a small object mostly escapes):
     motion during the exposure is what blurs. The tapped frame stays in, as before. None when the
     recording names no scan phase or it holds too few tracked frames."""
-    scan=[i for i in chosen if fs[i].get('phase')=='scan']
+    scan=[i for i in chosen if fs[i].get('phase')=='scan' and not fs[i].get('focus_transition')]
     if len(scan)<min_scan:
         return None
     out=set()
-    for part in np.array_split(np.asarray(scan),min(cap,len(scan))):
+    for part in view_bins(fs, scan, cap, stationary):
         out.add(int(_working_frame(fs, part)))
     if seed not in out:
         if len(out)>=cap: out.remove(min(out,key=lambda i:(abs(i-seed),i)))
@@ -571,7 +616,7 @@ def working_frames(fs, chosen, seed, cap, min_scan=20):
     return out
 
 
-def select_route_frames(frames, seed_id, cfg=settings):
+def select_route_frames(frames, seed_id, cfg=settings, *, stationary=False):
     """Bounded v2 observations. Selection does not require depth or estimate poses.
 
     use.track names segmentation images; use.pose is the retained working-image
@@ -593,7 +638,12 @@ def select_route_frames(frames, seed_id, cfg=settings):
             out.add(seed)
         return out
     chosen=subset(list(range(len(fs))),cfg.hh_track_hard_cap)
-    working=working_frames(fs,sorted(chosen),ids.index(seed_id),cfg.hh_max_pose_frames) or subset(sorted(chosen),cfg.hh_max_pose_frames)
+    working = working_frames(fs, sorted(chosen), ids.index(seed_id), cfg.hh_max_pose_frames,
+                             stationary=stationary)
+    if working is None:
+        seed_index = ids.index(seed_id)
+        stable = sorted(i for i in chosen if not fs[i].get("focus_transition") or i == seed_index)
+        working = subset(stable, cfg.hh_max_pose_frames)
     for i,f in enumerate(fs): f['use']={'track':i in chosen,'pose':i in working,'dense':False}
     ts=[fs[i]['t'] for i in sorted(chosen)]
     warnings=[]

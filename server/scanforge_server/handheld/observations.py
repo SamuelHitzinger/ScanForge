@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 import cv2
 import numpy as np
-from . import adapter, masks
+from . import adapter, masks, refine_frames
 from .capture_calibration import scaled_K
 from .provenance import atomic_json, current_mask_revision, declare, mask_directory, sha256, tracked
 from .source_catalog import file_record
@@ -198,6 +198,7 @@ def st_observations(ctx):
     corrections = ctx.job.get("segmentation_corrections_revision")
     binding = {
         "schema": SCHEMA,
+        "quality_revision": 1,
         "producer_code_version": ctx.provenance.fingerprint["code_version"],
         "image_revision": table["image_revision"],
         "mask_revision": revision,
@@ -251,6 +252,8 @@ def st_observations(ctx):
             ),
         }
 
+    changes = {fid: {"id": fid, "selection": {}} for fid in processed}
+
     def build(source):
         """One frame's row and point file: a function of the frame alone, so frames run in parallel."""
         fid = source["id"]
@@ -258,7 +261,11 @@ def st_observations(ctx):
         frame = processed.get(fid, {})
         status = statuses.get(fid, {})
         confident = bool(status and masks.reconstruction_usable(status))
-        rgb = reference(adapter.working_image_path(root, fid), "derived_working_rgb")
+        change = changes.get(fid, {})
+        if "rgb_working" in change:
+            rgb = change["rgb_working"]
+        else:
+            rgb = reference(adapter.working_image_path(root, fid), "derived_working_rgb")
         tracking_rgb = reference(adapter.track_image_path(root, fid), "derived_tracking_rgb")
         working_label = reference(directory / "labels" / f"f_{fid:06d}.png", "segmentation_labels_working")
         track_label = reference(directory / "labels_track" / f"f_{fid:06d}.png", "segmentation_labels_tracking")
@@ -286,6 +293,7 @@ def st_observations(ctx):
             "selection": {
                 "segmentation_rgb": bool(frame.get("use", {}).get("track")),
                 "working_rgb": bool(frame.get("use", {}).get("pose")),
+                **change.get("selection", {}),
             },
             "availability": {
                 "rgb": (
@@ -345,6 +353,8 @@ def st_observations(ctx):
                 else None
             ),
         }
+        if "object_image_quality" in change:
+            row["object_image_quality"] = change["object_image_quality"]
         label_ref = working_label or track_label
         label = cv2.imread(str(root / label_ref["path"]), cv2.IMREAD_GRAYSCALE) if label_ref else None
         if label_ref and label is None:
@@ -368,7 +378,12 @@ def st_observations(ctx):
             size = (camera["width"], camera["height"])
             label_K = scaled_K(common_K, size, label.shape[::-1]) if label is not None else None
             color_ref = rgb or tracking_rgb
-            image = cv2.imread(str(root / color_ref["path"])) if color_ref else None
+            image = None
+            if color_ref:
+                path = root / color_ref["path"]
+                if path.parent == target:
+                    path = staging / path.name
+                image = cv2.imread(str(path))
             if color_ref and image is None:
                 raise ToolError(f"Unreadable RGB for frame {fid}")
             image_K = scaled_K(common_K, size, image.shape[1::-1]) if image is not None else None
@@ -407,12 +422,15 @@ def st_observations(ctx):
 
     frames = []
     try:
+        refinement = refine_frames.refine(root, staging, target, changes.values(), table, ingest, directory,
+                                           statuses, spaces, ctx.cancel, provenance=ctx.provenance)
         total = max(1, len(catalog["frames"]))
         for index, row in enumerate(ordered_map(build, catalog["frames"], cancel=ctx.cancel)):
             frames.append(row)
             ctx.progress((index + 1) / total, "Categorizing segmented scan data")
         manifest = {
             **binding,
+            "frame_refinement": refinement,
             "revision": dataset_revision,
             "frame_count": len(frames),
             "coordinate_frame": "each_frame_camera",
@@ -460,6 +478,9 @@ def st_observations(ctx):
             if _read(target / "manifest.json") != manifest:
                 raise ToolError("Immutable observation manifest changed")
             for row in frames:
+                ref = row.get("rgb_working")
+                if ref and sha256(root / ref["path"]) != ref["sha256"]:
+                    raise ToolError("Immutable working image changed")
                 if row["points"] and sha256(root / row["points"]["path"]) != row["points"]["sha256"]:
                     raise ToolError("Immutable point data changed")
         else:
