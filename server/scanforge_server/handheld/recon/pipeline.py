@@ -173,6 +173,9 @@ class ReconConfig:
     smooth_voxels: float = 0.8          # blur of the field before meshing (removes voxel stairs, not detail)
     min_support_views: int = 2          # a face needs this many views that see it as the segment
     max_unobserved_fraction: float = 0.02   # above this the never-seen surface is cut away instead of delivered
+    # When never-seen surface is cut, unseen patches smaller than this share of the area stay (marked unobserved):
+    # slits on steep surface the views' pixels missed (support.small_unseen). 0: every unseen face is cut.
+    keep_unseen_patch_fraction: float = 0.0
     # Generative shape prior (prior.py: Hunyuan3D-Omni conditioned on one photo and the observed surface, in its own
     # environment, scripts/recon/install_shape_prior.sh). Measured surface is frozen; outline-only surface may be carved
     # <= 3 mm; surface no view saw is filled from the prior and marked support class "prior". On since 2026-11-17 at
@@ -799,9 +802,10 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         unobserved_ = float(closed_.area_faces[~seen_].sum() / closed_.area)
         trimmed_ = trim and unobserved_ > config.max_unobserved_fraction
         if trimmed_:
-            v_, f_, _ = (support.trim(cv_, cf_, seen_, min_component_fraction=0.0) if multi
-                         else support.trim(cv_, cf_, seen_))
-            face_seen_ = np.ones(len(f_), bool)
+            keep_ = seen_ | support.small_unseen(cv_, cf_, seen_, config.keep_unseen_patch_fraction)
+            v_, f_, kept_ = (support.trim(cv_, cf_, keep_, min_component_fraction=0.0) if multi
+                             else support.trim(cv_, cf_, keep_))
+            face_seen_ = seen_[kept_]
         else:
             v_, f_, face_seen_ = cv_, cf_, seen_
         cls_ = np.zeros(len(v_), np.uint8)

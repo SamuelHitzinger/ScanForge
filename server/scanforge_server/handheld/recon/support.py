@@ -53,6 +53,25 @@ def supported_faces(vertices, faces, seen: np.ndarray, *, min_views: int = 2, gr
     return ok
 
 
+def small_unseen(vertices, faces, seen: np.ndarray, max_fraction: float) -> np.ndarray:
+    """Unseen faces in connected unseen patches whose area is under ``max_fraction`` of the mesh area: the slits
+    between seen faces on steep or self-hiding surface (pixel sampling misses them), not the never-seen underside or
+    the grip. Measured 2026-12-15 (quality-20261215): cutting them left 809 / 1,470 open slits on print 01."""
+    import trimesh
+
+    faces = np.asarray(faces)
+    out = np.zeros(len(faces), bool)
+    index = np.flatnonzero(~seen)
+    if max_fraction <= 0 or len(index) == 0:
+        return out
+    whole = trimesh.Trimesh(np.asarray(vertices), faces, process=False)
+    part = trimesh.Trimesh(np.asarray(vertices), faces[index], process=False)
+    labels = trimesh.graph.connected_component_labels(part.face_adjacency, node_count=len(part.faces))
+    area = np.bincount(labels, weights=part.area_faces)
+    out[index[(area < max_fraction * whole.area)[labels]]] = True
+    return out
+
+
 def trim(vertices, faces, keep: np.ndarray, *, min_component_fraction: float = 0.02):
     """The mesh restricted to ``keep`` faces, without tiny leftover pieces.
     Returns (vertices, faces, kept face indices into the input)."""

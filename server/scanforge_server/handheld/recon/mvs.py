@@ -70,6 +70,12 @@ class MvsConfig:
     probe_views: int = 0
     # Each view is compared with COLMAP's choice among all views (shared surface points and angle). Partners
     # in time existed for dense stereo and went with it on 2026-11-16 (docs/RECONSTRUCTION.md).
+    # "directions": each view's ``sources`` nearest viewing directions among the stereo views (seen from the object
+    # centre), skipping those under ``partner_min_deg`` (too little parallax). 2026-12-15 (quality-20261215): on the
+    # composite print 01 COLMAP's choice left 13 / 17 of 35 crack-floor points with three usable partners; the
+    # nearest directions gave 35 / 33 (CAD ray casts from the solved cameras).
+    partners: str = "auto"
+    partner_min_deg: float = 3.0
 
 
 @dataclass
@@ -370,7 +376,9 @@ def _settings(config: MvsConfig) -> dict:
     """The settings as the fingerprint reads them. The partner settings removed with dense stereo stay in, at
     the values every saved depth map was made with, so that those maps keep matching their stamps; settings added
     later are left out while they have their old meaning."""
-    settings = {**asdict(config), "partners": "auto", "each_side": 6}
+    settings = {**asdict(config), "each_side": 6}
+    if settings["partners"] == "auto":
+        settings.pop("partner_min_deg")
     settings.pop("probe_views", None)                    # changes when maps are made, not what they hold
     if settings["geometric_iterations"] in (None, settings["iterations"]):   # one COLMAP run, as before
         settings.pop("geometric_iterations")
@@ -396,18 +404,34 @@ def _fingerprint(work: Path, segment: int, config: MvsConfig, revision: str, com
     return digest.hexdigest()
 
 
-def partner_list(names: list[str], config: MvsConfig) -> str:
-    """COLMAP's patch-match.cfg: each view's name, then COLMAP's own choice of ``config.sources`` partners."""
-    return "".join(f"{name}\n__auto__, {config.sources}\n" for name in names)
+def direction_partners(names: list[str], centres: np.ndarray, target, count: int, min_deg: float) -> dict:
+    """Each view's ``count`` nearest viewing directions (from ``target`` to the camera centre), skipping views
+    closer than ``min_deg``; views run short only when too few others are far enough apart."""
+    d = np.asarray(centres, float) - np.asarray(target, float)
+    d /= np.linalg.norm(d, axis=1, keepdims=True).clip(min=1e-12)
+    angle = np.degrees(np.arccos(np.clip(d @ d.T, -1.0, 1.0)))
+    out = {}
+    for i, name in enumerate(names):
+        order = [j for j in np.argsort(angle[i], kind="stable") if j != i and angle[i, j] >= min_deg]
+        out[name] = [names[j] for j in order[:count]]
+    return out
 
 
-def write_partner_lists(stereo: Path, names: list[str], config: MvsConfig) -> None:
+def partner_list(names: list[str], config: MvsConfig, partners: dict | None = None) -> str:
+    """COLMAP's patch-match.cfg: each view's name, then its partners: the given ones, else COLMAP's own choice
+    of ``config.sources``."""
+    if partners is None:
+        return "".join(f"{name}\n__auto__, {config.sources}\n" for name in names)
+    return "".join(f"{name}\n{', '.join(partners[name])}\n" for name in names)
+
+
+def write_partner_lists(stereo: Path, names: list[str], config: MvsConfig, partners: dict | None = None) -> None:
     """patch-match.cfg with every view and, for several processes, one list each (every n-th view: neighbours in
     time land in different processes). The partner choice does not depend on the list a view is in."""
-    (stereo / "patch-match.cfg").write_text(partner_list(names, config))
+    (stereo / "patch-match.cfg").write_text(partner_list(names, config, partners))
     if config.processes > 1:
         for k in range(config.processes):
-            (stereo / f"part{k}.cfg").write_text(partner_list(names[k::config.processes], config))
+            (stereo / f"part{k}.cfg").write_text(partner_list(names[k::config.processes], config, partners))
 
 
 def _run_step(colmap: str, args: list, log: Path, env, cancel) -> None:
@@ -527,6 +551,12 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
     dense = work / "dense"
     probed = work / "inputs.probe"
     names = [name for _, name, _, _ in views]
+    partners = None
+    if config.partners == "directions":
+        centres = np.array([-(poses[v[0]][:3, :3].T @ poses[v[0]][:3, 3]) for v in views])
+        partners = direction_partners(names, centres, centre, config.sources, config.partner_min_deg)
+    elif config.partners != "auto":
+        raise ValueError(f"unknown stereo partner choice {config.partners!r}")
     probe = None
     if (stop_early is not None and config.probe_views and len(views) > config.probe_views
             and not _single_run(config) and config.processes <= 1):
@@ -557,7 +587,7 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
                 # The geometric pass of a spread of views first: every photometric map exists, so these are the
                 # maps the whole pass would make. COLMAP then skips them in the pass over all views.
                 config_path = dense / "stereo" / "probe.cfg"
-                config_path.write_text(partner_list([v[1] for v in views if v[0] in probe], config))
+                config_path.write_text(partner_list([v[1] for v in views if v[0] in probe], config, partners))
                 if progress:
                     progress(fraction, "Checking surface depth on a first set of photos")
                 _run_step(colmap, [[*args[0], "--config_path", str(config_path)]], log, env, cancel)
@@ -571,7 +601,7 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
                 progress(fraction, text)
             _run_step(colmap, args, log, env, cancel)
             if index == 0:                                   # the undistorter wrote a default source list
-                write_partner_lists(dense / "stereo", names, config)
+                write_partner_lists(dense / "stereo", names, config, partners)
                 pending.write_text(fingerprint)
         stamp.write_text(fingerprint)
         pending.unlink(missing_ok=True)
