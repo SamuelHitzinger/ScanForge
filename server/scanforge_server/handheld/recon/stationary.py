@@ -400,14 +400,9 @@ def scene_poses(obs: Observations, segment: int, frame_ids, rotations: dict, wor
     gyro = A.agreement(solved.poses, rotations)
     record = {"registration": {k: v for k, v in solved.stats.items() if k != "config"}, "gyro": gyro,
               "motion": camera_motion(solved)}
-    if gyro is None:
-        record["rejected"] = "too few registered frames carry a phone attitude to check the scene's poses"
-    elif gyro["coverage"] < config.gyro_min_coverage:
-        record["rejected"] = (f"only {gyro['frames']} of the scene's {gyro['poses']} poses carry a phone attitude, too few "
-                              "to check the solve against the gyro")
-    elif gyro["step_deg"]["median"] > config.gyro_max_step_deg or gyro["tilt_deg"]["median"] > config.gyro_max_tilt_deg:
-        record["rejected"] = (f"the scene's poses disagree with the phone's gyro (median {gyro['step_deg']['median']:.2f} deg "
-                              f"between consecutive frames, {gyro['tilt_deg']['median']:.1f} deg in tilt over the recording)")
+    why = gyro_verdict(gyro, config, "the scene's")
+    if why:
+        record["rejected"] = why
     else:
         record["gyro_ok"] = True                             # the room's cameras are sound, whatever the object did
         part = segment_part(solved, obs, segment)
@@ -452,6 +447,11 @@ def solve_poses(obs: Observations, segment: int, work, config, *, cancel=None, r
         record["reason"] = (f"the phone turned {turn['turn_deg']:.0f} deg during the recording (below "
                             f"{config.walk_min_turn_deg:.0f}): the object was turned in front of it")
     else:
+        if getattr(config, "standing_object_first", False):
+            first = object_first(obs, segment, work, config, rotations, turn, record, cancel=cancel, reuse=reuse,
+                                 progress=progress)
+            if first is not None:
+                return first, record
         part, record["scene"] = scene_poses(obs, segment, ids, rotations, work / "scene", config, cancel=cancel,
                                             reuse=reuse, progress=progress)
         if part is not None:
@@ -469,6 +469,51 @@ def solve_poses(obs: Observations, segment: int, work, config, *, cancel=None, r
         return clean_focus(obs, segment, own, work, config, record, cancel=cancel, reuse=reuse, progress=progress), record
     except NotReconstructable as exc:
         raise refused(exc, record) from exc
+
+
+def gyro_verdict(gyro: dict | None, config, whose: str = "the") -> str | None:
+    """Why a solve's rotations are not vouched for by the gyro (``attitude.agreement``), or None when they are.
+    ``whose`` names the poses in the reason ("the scene's")."""
+    if gyro is None:
+        return f"too few registered frames carry a phone attitude to check {whose} poses"
+    if gyro["coverage"] < config.gyro_min_coverage:
+        return (f"only {gyro['frames']} of {whose} {gyro['poses']} poses carry a phone attitude, too few to check the "
+                "solve against the gyro")
+    if gyro["step_deg"]["median"] > config.gyro_max_step_deg or gyro["tilt_deg"]["median"] > config.gyro_max_tilt_deg:
+        return (f"{whose} poses disagree with the phone's gyro (median {gyro['step_deg']['median']:.2f} deg between "
+                f"consecutive frames, {gyro['tilt_deg']['median']:.1f} deg in tilt over the recording)")
+    return None
+
+
+def object_first(obs: Observations, segment: int, work, config, rotations: dict, turn: dict, record: dict, *,
+                 cancel=None, reuse: bool = True, progress=None) -> F.SfmResult | None:
+    """A walk round a standing object, posed from the object's own pixels first: the solve of an object turned in
+    the hand, which the gyro can check here because the object stood still in the room. The solve or None (the
+    reason in ``record["object_first"]``; the caller then solves the scene).
+
+    Why first (2026-12-15, print 01_control, the same object recorded both ways): the scene solve holds 70,532
+    room points against 5,475 on the object and its poses fit the room. Stereo depth then agreed with the object's
+    own sparse points to a median 0.57 mm (per view p90 1.39 mm; 2.46 mm p90 over the points) where the in-hand
+    recording's object solve gave 0.21 mm (0.34; 1.17), the stereo carve took 121k outline pixels that the restore
+    had to put back (13k in the hand), and the standing model came out rough and seamed. The object's own solve
+    with anchor pairs also took 11 minutes where the scene's took 32 (16,124 gyro pairs). When it fails here
+    (cap8, a dark glossy duck: rotations 5 deg off the gyro) the scene solve runs as before."""
+    try:
+        own = object_poses(obs, segment, work, config, cancel=cancel, reuse=reuse, progress=progress)
+    except NotReconstructable as exc:
+        record["object_first"] = {"rejected": f"the object's own pixels gave no solve ({exc})"}
+        return None
+    gyro = A.agreement(own.poses, rotations)
+    why = gyro_verdict(gyro, config, "the object's own")
+    record["object_first"] = {"gyro": gyro, **({"rejected": why} if why else {})}
+    if why:
+        return None
+    record.update(used="object", standing=True, reason=(
+        f"the phone turned {turn['turn_deg']:.0f} deg during the recording, and the object's own poses agree with its "
+        f"gyro to {gyro['step_deg']['median']:.2f} deg between consecutive frames: the capture is taken as an object "
+        "standing still while the phone moved round it, posed from its own pixels (the gyro vouches for the camera's "
+        "rotations; that the object kept still is checked by its outlines only)"))
+    return own
 
 
 def refused(exc: NotReconstructable, record: dict) -> NotReconstructable:

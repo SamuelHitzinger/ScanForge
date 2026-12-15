@@ -376,7 +376,9 @@ def _settings(config: MvsConfig) -> dict:
     """The settings as the fingerprint reads them. The partner settings removed with dense stereo stay in, at
     the values every saved depth map was made with, so that those maps keep matching their stamps; settings added
     later are left out while they have their old meaning."""
-    settings = {**asdict(config), "each_side": 6}
+    settings = asdict(config)
+    # "partners" sits where the removed setting of that name was (the fingerprint is the dict's repr, in order).
+    settings = {**{k: v for k, v in settings.items() if k != "partners"}, "partners": settings["partners"], "each_side": 6}
     if settings["partners"] == "auto":
         settings.pop("partner_min_deg")
     settings.pop("probe_views", None)                    # changes when maps are made, not what they hold
