@@ -157,7 +157,13 @@ class ReconConfig:
     # outline shape. Four CPU attempts to clean it (anyobject-20261112/fusion/clean/) stayed between the two: the
     # far views' 2-3 mm error is in the depth itself. Until 2026-11-17 it therefore applied to object poses only;
     # since then it applies to every pose route, and the depth's own quality decides (stereo_max_point_gap_mm).
-    stereo_keep_outline: bool = True
+    # Off since 2026-12-15 (the user's choice, given the suite passed): with standing objects posed from their own
+    # pixels (standing_object_first) and stereo partners by viewing direction (mvs.partners), the restore put back
+    # 26 % of what stereo carved and left seams and a filled crack. Composite print 01 against its CAD (rigid F@1,
+    # grip excluded): standing 0.679 with the restore -> 0.728 without (similarity 0.878 -> 0.907; crack open, no
+    # seams by eye), in hand 0.620 -> 0.636 (0.748 -> 0.781). Shape prior on or off made no difference (0.728/0.730).
+    # data/experiments/quality-20261215 has the runs.
+    stereo_keep_outline: bool = False
     # Stereo is used only when it agrees with the pose solve's own surface points (mvs.point_agreement: median
     # |stereo depth - point depth| at the pixels where the points are seen), for every pose route; above the limit
     # the model is the outline shape and report.stereo.refused says why (2026-11-17, data/experiments/
@@ -759,7 +765,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
                                  "views": len(before_scores)}
         guard_ids = set(before_scores)
         others = [v for v in trusted_views if v.id not in guard_ids]
-        if not depth_ok or keep_outline:
+        if True:                    # every route, restore or not (without it the plain carve below IS the verdict)
             # The pose alarm ("stereo contradicts the outlines") is the verdict on a plain, unrestored carve, whatever
             # is then done with the depth: poses a few degrees off still pass once the outline is restored (replayed:
             # 3 deg, 2 mm), but plain stereo contradicts the outlines there. It is judged with views claiming solid

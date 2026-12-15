@@ -640,12 +640,12 @@ def test_stereo_partners_are_colmaps_choice_and_saved_depth_stays_reusable():
     from scanforge_server.handheld.recon import mvs
 
     names = [f"f_{i:06d}.png" for i in range(6)]
-    auto = mvs.partner_list(names, mvs.MvsConfig()).splitlines()
+    auto = mvs.partner_list(names, mvs.MvsConfig(partners="auto")).splitlines()
     assert auto[0] == names[0] and auto[1] == "__auto__, 12" and len(auto) == 12
-    settings = mvs._settings(mvs.MvsConfig())
+    settings = mvs._settings(mvs.MvsConfig(partners="auto"))
     assert list(settings)[-2:] == ["partners", "each_side"] and settings["partners"] == "auto" and settings["each_side"] == 6
     unchanged = {"processes": 1, "window_step": 1, "num_samples": 15, "geometric_iterations": None}  # left out at these
-    assert list(settings)[:-2] == [k for k, v in asdict(mvs.MvsConfig()).items()
+    assert list(settings)[:-2] == [k for k, v in asdict(mvs.MvsConfig(partners="auto")).items()
                                    if unchanged.get(k, object()) != v
                                    and k not in ("probe_views", "partners", "partner_min_deg")]   # probe_views: when, not what
 
@@ -685,7 +685,7 @@ def test_one_stereo_rule_whatever_the_pose_route():
     from scanforge_server.handheld.recon import pipeline
 
     config = pipeline.ReconConfig()
-    assert config.tight_outline and config.stereo_keep_outline
+    assert config.tight_outline and not config.stereo_keep_outline     # restore off since 2026-12-15
     assert not hasattr(pipeline, "keeps_outline")
     limit = config.stereo_max_point_gap_mm
     many = config.stereo_min_agreement_points

@@ -73,8 +73,10 @@ class MvsConfig:
     # "directions": each view's ``sources`` nearest viewing directions among the stereo views (seen from the object
     # centre), skipping those under ``partner_min_deg`` (too little parallax). 2026-12-15 (quality-20261215): on the
     # composite print 01 COLMAP's choice left 13 / 17 of 35 crack-floor points with three usable partners; the
-    # nearest directions gave 35 / 33 (CAD ray casts from the solved cameras).
-    partners: str = "auto"
+    # nearest directions gave 35 / 33 (CAD ray casts from the solved cameras). Default since 2026-12-15 (with
+    # ReconConfig.stereo_keep_outline off; user's choice once the 9-case suite passed): print 01 standing F@1
+    # 0.672 -> 0.679 alone, 0.730 with the outline restore off; in hand 0.604 -> 0.620 / 0.636. "auto": COLMAP's choice.
+    partners: str = "directions"
     partner_min_deg: float = 3.0
 
 

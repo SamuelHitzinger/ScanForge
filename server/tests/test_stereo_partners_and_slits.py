@@ -15,7 +15,8 @@ def test_direction_partners_nearest_and_min_angle():
 
 
 def test_default_partner_settings_keep_old_fingerprint_keys():
-    settings = M._settings(M.MvsConfig())
+    assert M.MvsConfig().partners == "directions"               # the default since 2026-12-15
+    settings = M._settings(M.MvsConfig(partners="auto"))
     assert settings["partners"] == "auto" and "partner_min_deg" not in settings
     assert list(settings)[-2:] == ["partners", "each_side"]
 

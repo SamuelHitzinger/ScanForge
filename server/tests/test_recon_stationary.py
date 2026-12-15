@@ -941,20 +941,20 @@ def test_one_stereo_rule_for_standing_and_hand_turned_objects(tmp_path, monkeypa
     route = "object" if held else "scene"
     patch_solver(monkeypatch, capture)
     monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
-    report = pipeline.reconstruct(capture, tmp_path / "good", config())
+    report = pipeline.reconstruct(capture, tmp_path / "good", config(stereo_keep_outline=True))
     stereo = report["stereo"]
     assert report["pose_source"]["used"] == route
     assert stereo["used"] and stereo["depth_trusted"] and not stereo["contradicted"]
     assert stereo["point_agreement"]["abs_median_mm"] < 0.3 and stereo["point_agreement"]["points"] > 200
-    assert not stereo["contradicted"] and stereo["alarm_outline_iou"]["behind_m"] == config().stereo_behind
+    assert not stereo["contradicted"] and stereo["alarm_outline_iou"]["behind_m"] == config(stereo_keep_outline=True).stereo_behind
     # (36 views are all guard views here, so the restore has no independent view to work from; never the route.)
     assert stereo["kept_outline"] == {"skipped": "every trusted view is one of the guard's views"}
-    assert stereo["behind_m"] == config().stereo_truncation
+    assert stereo["behind_m"] == config(stereo_keep_outline=True).stereo_truncation
     assert report["surface"]["support_vertex_fraction"]["stereo"] > 0.5
     assert (tmp_path / "good" / "stereo_agreement.json").is_file()
 
     monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture, deeper=0.002))
-    report = pipeline.reconstruct(capture, tmp_path / "deep", config())
+    report = pipeline.reconstruct(capture, tmp_path / "deep", config(stereo_keep_outline=True))
     stereo = report["stereo"]
     assert report["pose_source"]["used"] == route
     assert stereo["point_agreement"]["abs_median_mm"] == pytest.approx(2.0, abs=0.3)
@@ -965,8 +965,25 @@ def test_one_stereo_rule_for_standing_and_hand_turned_objects(tmp_path, monkeypa
     assert not any("contradicted the outlines" in w for w in report["warnings"])
 
     # Without a limit the same depth is used (the outline restore and the guard are then all that judge it).
-    report = pipeline.reconstruct(capture, tmp_path / "nolimit", config(stereo_max_point_gap_mm=None))
+    report = pipeline.reconstruct(capture, tmp_path / "nolimit", config(stereo_keep_outline=True, stereo_max_point_gap_mm=None))
     assert report["stereo"]["depth_trusted"] and "refused" not in report["stereo"]
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["standing", "in hand"])
+def test_default_merge_without_restore_still_records_the_pose_alarm(tmp_path, monkeypatch, held):
+    """Since 2026-12-15 stereo is merged without the outline restore (and a standing object is posed from its own
+    pixels first). The plain carve is then the pose alarm's verdict, and the report still carries it."""
+    pipeline = module("pipeline")
+    capture = Capture(hold(), turn()) if held else Capture(walk())
+    patch_solver(monkeypatch, capture)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    report = pipeline.reconstruct(capture, tmp_path / "plain", config(standing_object_first=True,
+                                                                     stereo_keep_outline=False))
+    stereo = report["stereo"]
+    assert report["pose_source"]["used"] == "object" and bool(report["pose_source"].get("standing")) is not held
+    assert stereo["used"] and stereo["contradicted"] is False and "kept_outline" not in stereo
+    assert stereo["behind_m"] == stereo["alarm_outline_iou"]["behind_m"] == config().stereo_behind
+    assert report["surface"]["support_vertex_fraction"]["stereo"] > 0.5
 
 
 def test_standing_object_comes_back_as_a_model_without_its_underside(tmp_path, monkeypatch):
