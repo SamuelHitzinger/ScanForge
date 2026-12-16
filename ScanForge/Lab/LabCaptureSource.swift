@@ -1256,7 +1256,8 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             frame.info["exposure_relative_to_lock"] = iso * observed / (initial * duration.seconds)
         }
         if let pending = pendingShutter {
-            if abs(actual - pending.seconds) <= 0.00003 && abs(current - pending.iso) <= max(1, pending.iso * 0.05) {
+            if AutomaticCameraSetup.shutterMatches(actual, requested: pending.seconds)
+                && abs(current - pending.iso) <= max(1, pending.iso * 0.05) {
                 pendingShutter = nil
             } else if t - pending.time > 1 {
                 shutterFrozen = true
@@ -1496,17 +1497,12 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             completion(["focus": false, "exposure": false, "white_balance": false,
                         "settle_timeout": true, "error": "AF/AE/WB did not settle within 5 seconds"])
         case .ready:
-            let requested: RequestedLock?
-            if exposurePolicy == .automatic {
-                guard let automatic = meteredLock(device) else {
-                    recordAutomaticSetup(["exposure": ["state": "unavailable"]])
-                    return completion(["focus": false, "exposure": false, "white_balance": false,
-                        "error": "Automatic exposure could not be set from the camera. Hold still, add soft light, then retry."])
-                }
-                requested = automatic
+            let requested = exposurePolicy == .automatic ? meteredLock(device) : nil
+            if let automatic = requested {
                 recordAutomaticSetup(["exposure": automatic.metadata])
-            } else {
-                requested = nil
+            } else if exposurePolicy == .automatic {
+                // A missing custom plan needn't discard a usable camera exposure.
+                recordAutomaticSetup(["exposure_fallback": "metered_plan_unavailable"])
             }
             let focus = focusNearLock(device)
             let custom = requested.map { ($0.duration, $0.iso) }
@@ -1598,18 +1594,20 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                 ceiling: effectiveCeiling, observedCeiling: actualCeiling)
             var problems = CapturePolicy.lockProblems(sample)
             if let requested {
-                if abs(sample.duration - requested.duration.seconds) > max(0.00002, requested.duration.seconds * 0.02) {
-                    problems.append("custom shutter did not match the request")
-                }
-                if let motionBound = requested.metadata["motion_bound_s"] as? Double, sample.duration > motionBound + 0.00002 {
-                    problems.append("custom shutter exceeded the motion bound")
+                if let problem = AutomaticCameraSetup.shutterProblem(actual: sample.duration,
+                    requested: requested.duration.seconds, workflow: handheldWorkflow) {
+                    problems.append(problem)
                 }
                 if !device.iso.isFinite || abs(device.iso - requested.iso) > max(1, requested.iso * 0.05) {
                     problems.append("custom ISO did not match the request")
                 }
+            }
+            if exposurePolicy == .automatic {
+                if !device.iso.isFinite || device.iso <= 0 { problems.append("ISO unavailable") }
                 if let frame = format.avFrameDuration,
                    CMTimeCompare(device.activeVideoMinFrameDuration, frame) != 0
-                    || CMTimeCompare(device.activeVideoMaxFrameDuration, frame) != 0 {
+                    || CMTimeCompare(device.activeVideoMaxFrameDuration, frame) != 0
+                    || sample.duration > frame.seconds + 0.00002 {
                     problems.append("frame cadence changed")
                 }
             }
@@ -1620,14 +1618,44 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                             generation: generation, completion: completion)
             case .relock:
                 let newFocus = focusNearLock(device)
-                let again = LabCaptureSource.applyLocks(device, customExposure: requested.map { ($0.duration, $0.iso) })
+                var retry = requested
+                if var plan = requested, sample.exposure, !sample.adjustingExposure,
+                   let correction = AutomaticCameraSetup.shorterLock(requested: plan.duration.seconds,
+                    actual: sample.duration, iso: Double(plan.iso), minimum: device.activeFormat.minExposureDuration.seconds,
+                    maxISO: Double(device.activeFormat.maxISO)) {
+                    plan.metadata["first_requested_exposure_s"] = plan.duration.seconds
+                    plan.metadata["first_requested_iso"] = plan.iso
+                    plan.metadata["first_actual_exposure_s"] = sample.duration
+                    plan.duration = CMTimeMaximum(device.activeFormat.minExposureDuration,
+                        CMTime(seconds: correction.seconds, preferredTimescale: 1_000_000_000))
+                    plan.iso = min(device.activeFormat.maxISO, max(device.activeFormat.minISO, Float(correction.iso)))
+                    plan.metadata["requested_exposure_s"] = plan.duration.seconds
+                    plan.metadata["requested_iso"] = plan.iso
+                    retry = plan
+                }
+                let again = LabCaptureSource.applyLocks(device, customExposure: retry.map { ($0.duration, $0.iso) })
                 let relock: [String: Any] = ["t_locked": again["t_locked"] ?? NSNull(), "problems_before": problems,
                                              "error": again["error"] ?? NSNull()]
                 locks["relock"] = relock
-                verifyLocks(device, locks: locks, check: check, requested: requested, focus: newFocus,
+                verifyLocks(device, locks: locks, check: check, requested: retry, focus: newFocus,
                             generation: generation, completion: completion)
             case .verified, .failed:
                 let verified = outcome == .verified
+                if !verified, let requested, exposurePolicy == .automatic {
+                    // One bounded fallback. Re-read the actual fixed lock with all
+                    // mode and cadence checks intact. No adaptive gain in this mode.
+                    var failure = requested.metadata
+                    failure["problems"] = problems
+                    if sample.duration.isFinite { failure["actual_exposure_s"] = sample.duration }
+                    if device.iso.isFinite { failure["actual_iso"] = device.iso }
+                    failure["relock"] = locks["relock"]
+                    recordAutomaticSetup(["exposure_fallback": "custom_readback_failed"])
+                    var fixed = LabCaptureSource.applyLocks(device)
+                    fixed["custom_attempt"] = failure
+                    verifyLocks(device, locks: fixed, check: CapturePolicy.LockReadback(started: HostClock.now()),
+                                requested: nil, focus: focus, generation: generation, completion: completion)
+                    return
+                }
                 locks["verified"] = verified
                 locks["t_verified"] = HostClock.now()
                 locks["readback_samples"] = check.samples
@@ -1643,8 +1671,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                 locks["wb_gains"] = [gains.redGain, gains.greenGain, gains.blueGain]
                 if !verified {
                     locks["lock_problems"] = problems
-                    locks["error"] = "Camera lock could not be verified (\(problems.joined(separator: ", "))). "
-                        + "Hold the phone and object still in brighter, even light, then retry."
+                    locks["error"] = "The camera couldn’t hold its settings. Tap Retry to try again."
                 }
                 var setup: [String: Any] = [:]
                 if let requested {
@@ -1653,11 +1680,15 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                     exposure["actual_exposure_s"] = locks["exposure_s"]
                     exposure["actual_iso"] = locks["iso"]
                     exposure["actual_mode"] = device.exposureMode.rawValue
+                    exposure["shutter_error_s"] = sample.duration - requested.duration.seconds
                     setup["exposure"] = exposure
                     locks["automatic_exposure"] = exposure
                 } else {
+                    let fallback = exposurePolicy == .automatic
                     var manual: [String: Any] = ["state": verified ? "verified" : "verification_failed",
-                        "actual_mode": device.exposureMode.rawValue, "meter_provenance": "device_auto_exposure_then_lock"]
+                        "actual_mode": device.exposureMode.rawValue,
+                        "meter_provenance": fallback ? "device_current_exposure_then_lock" : "device_auto_exposure_then_lock"]
+                    if fallback && verified { locks["exposure_scope"] = "verified_fixed_fallback" }
                     manual["requested_ceiling_s"] = exposurePolicy.requestedSeconds
                     manual["applied_ceiling_s"] = effectiveCeiling
                     manual["actual_exposure_s"] = locks["exposure_s"]
@@ -1665,12 +1696,14 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                     setup["exposure"] = manual
                 }
                 if verified {
-                    if requested != nil {
+                    if exposurePolicy == .automatic {
                         let highRate = fineDetail || appleLog
                         handheldSettings["fine_detail_encoding"] = highRate
                         handheldSettings["video_bits_per_pixel_frame"] = highRate ? 0.32 : 0.25
                         handheldSettings["video_bitrate_bps"] = RGBDRecordingWriter.videoBitrate(
                             width: format.width, height: format.height, fps: fps, fineDetail: highRate)
+                    }
+                    if requested != nil {
                         gain = CaptureLight.Gain(initialISO: Double(device.iso))
                         lockedDuration = device.exposureDuration
                         locks["exposure_scope"] = "verified_initial_exposure_motion_shutter_bounded_gain"

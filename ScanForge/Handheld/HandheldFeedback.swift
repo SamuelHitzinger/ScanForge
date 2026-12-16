@@ -80,6 +80,7 @@ final class HandheldFeedback {
     private var request: VNTrackObjectRequest?
     private var seedGeneration = UUID()
     private var lostAt: Double?
+    private var trackingGap: CapturePolicy.TrackingGap?
     private var frameCount = 0
     private var lastSeen: Double?
     private var trackingSince: Double?
@@ -248,6 +249,7 @@ final class HandheldFeedback {
             companionGeneration = UUID()
             companionTrackers = []
             lostAt = nil
+            trackingGap = nil
             request = nil
             grid = nil
             lockedFocusRange = nil
@@ -276,7 +278,7 @@ final class HandheldFeedback {
         if let lostAt {
             state.tracking = false
             state.lostSeconds = max(0, t - lostAt)
-            return // Loss never silently assigns identity to a distractor.
+            guard trackingGap?.active(at: t) == true else { return }
         }
         guard let request else { return }
         frameCount += 1
@@ -287,18 +289,29 @@ final class HandheldFeedback {
         if !companionTrackers.isEmpty { trackCompanions(pb) }
 
         var box: CGRect?
+        var measured: VNDetectedObjectObservation?
         do {
             try handler.perform([request], on: pb, orientation: .up)
             if let observation = request.results?.first as? VNDetectedObjectObservation {
-                request.inputObservation = observation
+                measured = observation
                 if observation.confidence >= Limits.minConfidence { box = HandheldCoordinates.visionBoxToNative(observation.boundingBox) }
             }
         } catch {
-            // A failed track is a loss. No automatic re-acquisition from the last box.
+            // Keep the last trusted input observation.
         }
 
+        if lostAt != nil, let last = state.roi {
+            guard trackingGap?.accepts(box, confidence: measured?.confidence ?? 0, last: last, time: t) == true else { return }
+            lostAt = nil
+            trackingGap = nil
+            grid = nil
+            trackingSince = t
+            clearDistanceAssociation(reason: "tracking_resumed")
+            frame.info["tracking_resumed"] = true
+        }
         guard let b = box, b.width > 0.01, b.height > 0.01, b.midX > 0, b.midX < 1, b.midY > 0, b.midY < 1 else {
             lostAt = lastSeen ?? t
+            if calibratedRear { trackingGap = CapturePolicy.TrackingGap(started: t) }
             state.tracking = false
             state.lostSeconds = max(0, t - (lostAt ?? t))
             state.blurry = false
@@ -310,6 +323,7 @@ final class HandheldFeedback {
             lastCentre = nil
             return
         }
+        if let measured { request.inputObservation = measured }
         let roi = b.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         let m = Limits.edgeMargin
         state.roi = roi
@@ -434,6 +448,7 @@ final class HandheldFeedback {
         if !keepLost {
             clearDistanceAssociation(reason: "start_tracker")
             lostAt = nil
+            trackingGap = nil
             lastSeen = time
             trackingSince = time
             lastCentre = nil

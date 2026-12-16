@@ -81,6 +81,30 @@ enum AutomaticCameraSetup {
         workflow == .stationary ? 0.010 : 0.014
     }
 
+    // The motion budget constrains the request. A camera can only deliver
+    // discrete exposure times. Use the same tolerance for both comparisons.
+    static func shutterMatches(_ actual: Double, requested: Double) -> Bool {
+        guard actual.isFinite, actual > 0, requested.isFinite, requested > 0 else { return false }
+        return abs(actual - requested) <= max(0.00002, requested * 0.02)
+    }
+
+    static func shutterProblem(actual: Double, requested: Double, workflow: CaptureWorkflow) -> String? {
+        guard requested <= motionBound(for: workflow) + 1e-9 else { return "requested shutter exceeds motion bound" }
+        return shutterMatches(actual, requested: requested) ? nil : "custom shutter did not match the request"
+    }
+
+    // On a real overshoot, request a shorter exposure once and compensate
+    // with ISO. Never feed an invalid measurement back into the camera.
+    static func shorterLock(requested: Double, actual: Double, iso: Double,
+                            minimum: Double, maxISO: Double) -> (seconds: Double, iso: Double)? {
+        guard requested.isFinite, requested > 0, actual.isFinite, actual > requested,
+              !shutterMatches(actual, requested: requested), minimum.isFinite, minimum > 0,
+              iso.isFinite, iso > 0, maxISO.isFinite, maxISO >= iso else { return nil }
+        let seconds = max(minimum, requested - min(actual - requested, requested * 0.1))
+        guard seconds < requested else { return nil }
+        return (seconds, min(maxISO, iso * requested / seconds))
+    }
+
     static func exposure(meterSeconds: Double, meterISO: Double, meterOffset: Double, workflow: CaptureWorkflow,
                          minSeconds: Double, maxSeconds: Double, minISO: Double, maxISO: Double,
                          motionPerWidth: Double? = nil, mainsHz: Int? = nil) -> Exposure? {
@@ -313,6 +337,37 @@ enum CapturePolicy {
     static let payloadLimit = 64 * 1024 * 1024
     static let maxPreparationAttempts = 3
     static let preparationBudgetSeconds = 30.0
+
+    /// Give the existing Vision sequence a short chance to recover. Never
+    /// create an observation from an unverified centre or a different object.
+    struct TrackingGap {
+        let started: Double
+        private var candidate: CGRect?
+        private var previousTime: Double?
+
+        init(started: Double) { self.started = started }
+
+        func active(at time: Double) -> Bool { (0...0.8).contains(time - started) }
+
+        private func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+            let intersection = a.intersection(b)
+            guard !intersection.isNull, !intersection.isEmpty else { return 0 }
+            let area = intersection.width * intersection.height
+            return area / (a.width * a.height + b.width * b.height - area)
+        }
+
+        mutating func accepts(_ box: CGRect?, confidence: Float, last: CGRect, time: Double) -> Bool {
+            guard active(at: time), let box, confidence >= 0.65, overlap(box, last) >= 0.55 else {
+                candidate = nil
+                previousTime = nil
+                return false
+            }
+            defer { candidate = box; previousTime = time }
+            guard let candidate, let previousTime, time > previousTime, time - previousTime <= 0.2 else { return false }
+            return overlap(box, candidate) >= 0.75
+        }
+    }
+
     struct RateRange {
         let minimum: Double
         let maximum: Double

@@ -4,6 +4,59 @@ import XCTest
 #endif
 
 final class AdaptiveCaptureTests: XCTestCase {
+    func testBriefTrackerGapNeedsTwoConsistentOverlappingObservations() {
+        var gap = CapturePolicy.TrackingGap(started: 1)
+        let original = CGRect(x: 0.2, y: 0.2, width: 0.35, height: 0.4)
+        let near = original.offsetBy(dx: 0.02, dy: 0.01)
+        XCTAssertFalse(gap.accepts(near, confidence: 0.8, last: original, time: 1.06))
+        XCTAssertFalse(gap.accepts(nil, confidence: 0, last: original, time: 1.12))
+        XCTAssertFalse(gap.accepts(near, confidence: 0.95, last: original, time: 1.2))
+        XCTAssertFalse(gap.accepts(near.offsetBy(dx: 0.3, dy: 0), confidence: 1, last: original, time: 1.27))
+        XCTAssertFalse(gap.accepts(near, confidence: 0.4, last: original, time: 1.33))
+        XCTAssertFalse(gap.accepts(near, confidence: 0.8, last: original, time: 1.4))
+        XCTAssertTrue(gap.accepts(original, confidence: 0.9, last: original, time: 1.47))
+        XCTAssertFalse(gap.accepts(near, confidence: 1, last: original, time: 2))
+    }
+
+    func testRoundedShutterAtMotionLimitDoesNotBlockRecording() {
+        for workflow in CaptureWorkflow.allCases {
+            let target = AutomaticCameraSetup.motionBound(for: workflow)
+            var check = CapturePolicy.LockReadback(started: 0)
+            for i in 0...2 {
+                // Build 154 accepted this as a matching request, then rejected
+                // the same readback as over budget by more than 20 microseconds.
+                let actual = target + 0.00005
+                let problem = AutomaticCameraSetup.shutterProblem(actual: actual, requested: target, workflow: workflow)
+                XCTAssertNil(problem)
+                XCTAssertEqual(check.observe(at: Double(i) * 0.05, problems: [problem].compactMap { $0 }),
+                               i == 2 ? .verified : .waiting)
+            }
+            XCTAssertNil(AutomaticCameraSetup.shutterProblem(actual: target * 1.0199, requested: target, workflow: workflow))
+            for bad in [0, .nan, .infinity, target * 1.021, 1.0 / 30] {
+                XCTAssertNotNil(AutomaticCameraSetup.shutterProblem(actual: bad, requested: target, workflow: workflow))
+            }
+            XCTAssertNotNil(AutomaticCameraSetup.shutterProblem(actual: target * 1.01,
+                requested: target * 1.01, workflow: workflow))
+        }
+    }
+
+    func testOvershootRetryPreservesExposureWithinSensorLimits() throws {
+        func retry(_ actual: Double, minTime: Double = 0.0001, maxISO: Double = 1600) -> (seconds: Double, iso: Double)? {
+            AutomaticCameraSetup.shorterLock(requested: 0.014, actual: actual, iso: 800,
+                                             minimum: minTime, maxISO: maxISO)
+        }
+        XCTAssertNil(retry(0.01405))
+        XCTAssertNil(retry(.nan))
+        XCTAssertNil(retry(0.013))
+        XCTAssertNil(retry(0.015, minTime: 0.014))
+        let fix = try XCTUnwrap(retry(0.0145))
+        XCTAssertEqual(fix.seconds, 0.0135, accuracy: 1e-9)
+        XCTAssertEqual(fix.seconds * fix.iso, 0.014 * 800, accuracy: 1e-9)
+        let limited = try XCTUnwrap(retry(1.0 / 30, maxISO: 810))
+        XCTAssertEqual(limited.seconds, 0.0126, accuracy: 1e-9)
+        XCTAssertEqual(limited.iso, 810)
+    }
+
     func testShutterPreservesLightAndObeysMotionAndHardware() throws {
         func plan(_ speed: Double?, mains: Int? = nil) throws -> AutomaticCameraSetup.Exposure {
             try XCTUnwrap(AutomaticCameraSetup.exposure(meterSeconds: 0.01, meterISO: 100, meterOffset: 0,

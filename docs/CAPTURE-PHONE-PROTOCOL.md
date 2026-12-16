@@ -1,5 +1,23 @@
 # Capture qualification
 
+## 2026-12-16 — Shutter rounding regression
+
+Build 154 stopped before Record with only “custom shutter exceeded the motion
+bound” on the 4032 × 3024 preview. The actual exposure was not recorded.
+The requested-duration check allowed 2% while the separate limit allowed
+20 µs. Check both 14 ms in hand and 10 ms stationary with small positive
+readback errors. The request stays bounded and the same tolerance applies
+to setup and in-scan changes. A larger overshoot gets one shorter request
+with ISO compensation. If custom verification fails, check a fixed lock
+independently, including cadence. Inspect rgb_format.locks.custom_attempt
+and exposure_scope. Fixed fallback has no adaptive shutter or gain.
+
+For a phone check, use the original mixed-light scene and Automatic settings.
+Record should become available even if the primary preview box disappears.
+Verify exposure, ISO, camera mode, drops and the recorded seed on the PC.
+Brief tracking recovery needs two strong observations overlapping the last
+box within 0.8 s. Longer gaps retain the previous seed fallback.
+
 ## 2026-12-15 — Next build, after the two build 152 control scans
 
 Keep the two controls at 1920 × 1440. Repeat the same views and lighting on

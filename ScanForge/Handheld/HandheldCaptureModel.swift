@@ -134,7 +134,6 @@ final class HandheldCaptureModel {
     private var lastFrameAt = 0.0
     private var scanStart: Double?
     private var selectedAt: Double?
-    private var lossCued = false
     private var edgeSince: Double?
     private var phases: [[String: Any]] = []
     private var rgbFormat: [String: Any] = [:]
@@ -897,7 +896,7 @@ final class HandheldCaptureModel {
         else if edgeSince == nil { edgeSince = now }
         let cameraAdvice = feedback.tooFast ? "Too fast" : live.exposureWarning ?? ""
         if !tracking && lostSeconds > 0 {
-            text = isRecording ? cameraAdvice : "\(noun.capitalized) lost"
+            text = state == .ready && readyToRecord ? "Live tracking paused. You can still record." : cameraAdvice
         } else if let edgeSince, now - edgeSince >= 2 { text = cameraAdvice }
         else if !feedback.inFrame { text = "Keep the whole \(noun) in view" }
         else if feedback.tooFast { text = "Too fast" }
@@ -912,10 +911,7 @@ final class HandheldCaptureModel {
         else if let warning = live.exposureWarning { text = warning }
         else { text = "" }
         feedbackText = text
-        if lostSeconds > 0 && !lossCued && !isRecording {
-            lossCued = true
-            cue(text, force: true)
-        } else if state == .scanning { cue(text) }
+        if state == .scanning { cue(text) }
         // No automatic stop on a lost live box (it stopped recordings the PC could still use).
     }
 
@@ -1050,7 +1046,6 @@ final class HandheldCaptureModel {
         preparationStartedAt = nil; preparationAttempts = []
         preparationObserving = false
         lightAdvice = nil; selectedDimensions = nil
-        lossCued = false
         edgeSince = nil
         live = LabLive(); error = nil; state = .intro
         guidance = LiveGuidance.Snapshot()
