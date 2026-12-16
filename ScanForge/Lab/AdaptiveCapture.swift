@@ -95,8 +95,58 @@ struct ScanProgress {
     }
 }
 
-/// Require a sustained change in measured distance and visible defocus before
-/// attempting a single AF sweep. Brief occlusions and shaking reset the hold.
+/// A coarse optical cue only. Never substitute this patch for a tracked
+/// object, a segmentation prompt, a range measurement or a coverage sample.
+enum FocusDepth {
+    static func foreground(_ data: Data, width: Int, height: Int) -> Double? {
+        guard (25...4096).contains(width), (19...4096).contains(height),
+              data.count == width * height * MemoryLayout<Float>.size else { return nil }
+        return data.withUnsafeBytes { raw -> Double? in
+            var centre = [Double](), scene = [Double]()
+            scene.reserveCapacity(475)
+            for y in 0..<19 {
+                let row = (2 * y + 1) * height / 38
+                for x in 0..<25 {
+                    let column = (2 * x + 1) * width / 50
+                    let offset = (row * width + column) * MemoryLayout<Float>.size
+                    let z = Double(raw.loadUnaligned(fromByteOffset: offset, as: Float.self))
+                    guard z.isFinite, z > 0 else { continue }
+                    scene.append(z)
+                    if abs(x - 12) <= 1 && abs(y - 9) <= 1 { centre.append(z) }
+                }
+            }
+            return foreground(centre: centre, scene: scene)
+        }
+    }
+
+    static func foreground(centre: [Double], scene: [Double]) -> Double? {
+        guard centre.count >= 7, scene.count >= 190 else { return nil }
+        let z = centre.sorted()[centre.count / 2]
+        let band = max(0.025, z * 0.10)
+        guard (0.09...0.9).contains(z),
+              centre.filter({ abs($0 - z) <= band }).count >= 7 else { return nil }
+        var support = 0, nearer = 0, behind = 0
+        for value in scene {
+            if abs(value - z) <= band { support += 1 }
+            if value < z - max(0.05, 1.5 * band) { nearer += 1 }
+            if value > z + max(0.06, 1.5 * band) { behind += 1 }
+        }
+        // Reject a tiny occluder, flat background or a wall behind a closer subject.
+        guard support >= 32, behind >= 45, nearer * 10 <= scene.count else { return nil }
+        return z
+    }
+
+    static func changed(from reference: Double?, to depth: Double, minimum: Double, blurry: Bool) -> Bool {
+        guard let reference, reference.isFinite, reference > 0, depth.isFinite, depth > 0,
+              minimum.isFinite, minimum >= 0 else { return false }
+        // Dioptres track optical defocus. A strong shift remains informative
+        // even after the old sharpness baseline has decayed or Vision has quit.
+        let change = abs(1 / max(reference, minimum) - 1 / max(depth, minimum))
+        return change >= (blurry ? 0.55 : 0.85)
+    }
+}
+
+/// Require a sustained, stable change in subject range before one-shot AF.
 struct FocusCheckpoint {
     static func measured(_ info: [String: Any]) -> Bool { info["roi_flow_px_per_s"] != nil }
     private var since: Double?
@@ -104,15 +154,18 @@ struct FocusCheckpoint {
     private var last = -Double.infinity
     private var previous = -Double.infinity
     private var count = 0
-    mutating func ready(time: Double, distance: Double?, eligible: Bool) -> Bool {
+    private var centre = false
+    mutating func ready(time: Double, distance: Double?, eligible: Bool, usingCentre: Bool = false) -> Bool {
         defer { previous = time }
         guard eligible, let distance, distance.isFinite, distance > 0, time.isFinite,
-              count < 3, time - last >= 6 else { since = nil; return false }
-        if since == nil || time <= previous || time - previous > 0.16 || abs(distance - anchor) > distance * 0.06 {
+              count < 8, time - last >= 3 else { since = nil; return false }
+        if since == nil || centre != usingCentre || time <= previous || time - previous > 0.20
+            || abs(distance - anchor) > distance * 0.08 {
+            centre = usingCentre
             since = time
             anchor = distance
         }
-        guard let since, time - since >= 1.2 else { return false }
+        guard let since, time - since >= (usingCentre ? 0.8 : 0.6) else { return false }
         last = time
         count += 1
         self.since = nil

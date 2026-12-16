@@ -1,5 +1,32 @@
 # Capture qualification
 
+## 2026-12-16 — In-hand focus after tracking loss
+
+Build 155 recorded the 4032 × 3024 carton scan (job 20261216-164402-9ed3e1)
+with refocus enabled. It accepted the 14.08 ms shutter for a 14 ms request.
+Vision stopped providing a measured box 1.43 s into the scan. Lens position
+stayed at 0.160784 across 1,979 stored RGB frames with no focus transitions.
+The initial estimated focus was 20 cm. The centre of the depth map moved out
+to about 34 cm, then returned. In the warm 15 fps video phase only 444 of
+888 RGB callbacks carried depth.
+
+Build 156 enables refocus by default for new normal In hand object scans
+with Automatic exposure. With no box, use a fresh registered depth map
+to check a central foreground surface. This drives focus only. It never
+relabels the target or earns coverage. A stable change in optical distance
+can trigger a one-shot autofocus request even after sharpness history
+expires. The centre hold is 0.8 s, the tracked hold 0.6 s, with at least
+3 s between attempts and at most eight per scan. Avoid new sweeps in the
+last 1.5 s before the recording deadline. Reset the independent depth
+limit once video drops to 15 fps so depth can follow video.
+
+Replaying the Swift policy on the 1,184 lost-box depth samples in this
+scan, assuming the lens reaches each target, requested focus at 34.69 s
+and 53.35 s. Check real lens movement, mask detail, per-frame K, transition
+exclusion and actual depth cadence on a fresh near–far–near take. Watch for
+focus on a hand or the table when it fills the centre. The default resolution
+may fall back to 1920 × 1440 after the previous full-resolution depth gaps.
+
 ## 2026-12-16 — Shutter rounding regression
 
 Build 154 stopped before Record with only “custom shutter exceeded the motion

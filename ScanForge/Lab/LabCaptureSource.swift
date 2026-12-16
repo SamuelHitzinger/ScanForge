@@ -114,7 +114,7 @@ class LabCaptureSource: NSObject {
     private var pendingManifest: [String: Any] = [:]
     private var seedFrameIDs: [Double: Int] = [:]
     private var trackedSeedRequest: (prompt: String?, completion: (Bool) -> Void)?
-    private var recordingDeadline: Double?
+    private(set) var recordingDeadline: Double?
     private(set) var inScan = false
     private var expectedDepth = 0.0
     private var reachedDeadline = false
@@ -842,6 +842,9 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
     var allowRefocus = false
     var appleLog = false
     private var checkpoint = FocusCheckpoint()
+    private var focusReference: Double?
+    private var previewDepth: (time: Double, metres: Double)?
+    private var focusTarget: (metres: Double, centre: Bool, lens: Float)?
     private var focusGroup = 0
     private var focusingSince: Double?
     private var focusStable = LensStability()
@@ -1156,6 +1159,9 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         queue.async { [self] in
             settleGeneration = UUID()
             tap = point
+            previewDepth = nil
+            focusReference = nil
+            checkpoint = FocusCheckpoint()
             attemptedTorch = torchEnabled
             gain = nil
             lockedDuration = nil
@@ -1212,6 +1218,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         frame.info["torch_level"] = device.torchLevel
         let speed = (frame.info["roi_flow_px_per_s"] as? Double).map { $0 / Double(CVPixelBufferGetWidth(pb)) }
         if writer == nil, tap != nil, gain == nil {
+            if allowRefocus, let z = focusDepth(frame, time: t) { previewDepth = (t, z) }
             let target = sample.reading.subject
             let lowContrast = Double(target.p95) - target.mean < 30 && target.bright < 0.01
             fineDetail = faintDetail.observe(lowContrast ? 1 : 0, at: t) == 1
@@ -1339,13 +1346,24 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                 device.activeVideoMinFrameDuration = half
                 rateReduced = CMTimeCompare(device.activeVideoMinFrameDuration, half) == 0
             }
-            device.activeDepthDataMinFrameDuration = half
-            depthReduced = CMTimeCompare(device.activeDepthDataMinFrameDuration, half) == 0
+            // Leaving the independent divisor active after halving RGB gave
+            // 7.5 Hz depth on the 16 Pro Max. Let depth follow video again.
+            device.activeDepthDataMinFrameDuration = rateReduced ? .invalid : half
+            depthReduced = rateReduced || CMTimeCompare(device.activeDepthDataMinFrameDuration, half) == 0
         } catch { return }
     }
 
-    /// One-shot AF only on a measured subject that has stopped at a different
-    /// distance. The PC rectifies the new intrinsics onto the same virtual camera.
+    private func focusDepth(_ frame: RGBDRecordingWriter.Frame, time: Double) -> Double? {
+        guard let depth = frame.depth, let size = frame.depthSize, let pts = frame.depthTime,
+              abs(time - pts) <= 0.10, let delivered = frame.info["host_delivery_time"] as? Double,
+              (0...0.18).contains(delivered - pts),
+              let cal = frame.info["depth_cal"] as? [String: Any], cal["registered_to_rgb"] as? Bool == true,
+              let observation = frame.info["depth_observation"] as? [String: Any],
+              observation["accuracy"] as? String == "absolute" else { return nil }
+        return FocusDepth.foreground(depth, width: size.0, height: size.1)
+    }
+
+    /// Keep optical focus independent of long gaps in the advisory Vision box.
     private func updateFocus(_ device: AVCaptureDevice, frame: inout RGBDRecordingWriter.Frame, time: Double) {
         frame.info["focus_group"] = focusGroup
         if let start = focusingSince {
@@ -1355,6 +1373,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                 // A failed experiment must never exclude all subsequent frames.
                 focusingSince = nil
                 allowRefocus = false
+                focusTarget = nil
                 feedback?.setLockedFocusRange(nil)
                 frame.info["refocus_hold"] = "timeout"
                 return
@@ -1371,32 +1390,57 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             guard stable, frame.info["K"] != nil else { return }
             focusingSince = nil
             focusGroup += 1
-            let focus = focusNearLock(device)
+            guard let target = focusTarget else { return }
+            focusTarget = nil
+            guard abs(device.lensPosition - target.lens) >= 0.003 else {
+                frame.info["refocus_hold"] = "lens_unchanged"
+                return
+            }
+            let focus = focusNearLock(device, target: target.metres, centre: target.centre)
+            focusReference = focus.range?.focusMetres ?? target.metres
             feedback?.setLockedFocusRange(focus.range)
             frame.info["refocus_result"] = focus.metadata
             return
         }
-        guard let state = feedback?.state else { return }
-        // Vision measures flow every other callback. Skipped callbacks supply
-        // neither positive nor negative evidence. Actual tracking loss resets the hold.
-        if state.tracking && state.inFrame && !FocusCheckpoint.measured(frame.info) { return }
-        let distance = state.freshDistance(at: HostClock.now())
+        guard let state = feedback?.state, (recordingDeadline ?? .infinity) - time > 1.5 else { return }
+        let centre = !state.tracking
+        let distance: Double?
+        let point: CGPoint
+        if centre {
+            // Missing depth callbacks are normal when RGB is faster than LiDAR.
+            // Only an actual depth sample can advance the hold.
+            guard frame.depthTime != nil else { return }
+            distance = focusDepth(frame, time: time)
+            point = CGPoint(x: 0.5, y: 0.5)
+            frame.info["focus_centre_depth_m"] = distance
+        } else {
+            guard FocusCheckpoint.measured(frame.info), let roi = state.roi else { return }
+            distance = state.freshDistance(at: HostClock.now())
+            point = CGPoint(x: roi.midX, y: roi.midY)
+        }
         let minimum = Double(max(0, device.minimumFocusDistance)) / 1000
-        let valid = state.tracking && state.inFrame && !state.tooFast && state.blurry
-            && (state.tooFarForFocus || state.tooCloseForFocus) && (distance ?? 0) >= minimum
+        let changed = FocusDepth.changed(from: focusReference, to: distance ?? 0, minimum: minimum,
+                                         blurry: !centre && state.blurry)
+        let slow = centre || (state.inFrame && (frame.info["roi_predicted_blur_px"] as? Double ?? .infinity)
+            <= 0.0015 * Double(format.width))
+        let valid = changed && slow && !state.tooFast
             && (frame.info["gyro_rad_s"] as? Double ?? 1) < 0.18
-            && frame.info["K"] != nil && (frame.info["roi_predicted_blur_px"] as? Double ?? 10) < 1.5
-        guard checkpoint.ready(time: time, distance: distance, eligible: valid),
-              let roi = state.roi, device.isFocusPointOfInterestSupported,
+            && frame.info["K"] != nil
+        guard device.isFocusPointOfInterestSupported,
               device.isFocusModeSupported(.autoFocus), device.isFocusModeSupported(.locked),
-              device.focusMode == .locked else { return }
+              device.focusMode == .locked,
+              checkpoint.ready(time: time, distance: distance.map { max(minimum, $0) }, eligible: valid, usingCentre: centre),
+              let distance else { return }
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
-            device.focusPointOfInterest = CGPoint(x: roi.midX, y: roi.midY)
+            focusTarget = (distance, centre, device.lensPosition)
+            device.focusPointOfInterest = point
             device.focusMode = .autoFocus
             focusingSince = time
             focusStable = LensStability()
+            frame.info["refocus_source"] = centre ? "centre_foreground" : "tracked"
+            frame.info["refocus_target_m"] = distance
             frame.info["focus_transition"] = true
         } catch { frame.info["refocus_hold"] = "configuration_unavailable" }
     }
@@ -1548,18 +1592,22 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         return RequestedLock(duration: duration, iso: iso, metadata: metadata)
     }
 
-    private func focusNearLock(_ device: AVCaptureDevice) -> LockedFocus {
+    private func focusNearLock(_ device: AVCaptureDevice, target: Double? = nil, centre: Bool = false) -> LockedFocus {
         let now = HostClock.now()
         let minimum = device.minimumFocusDistance > 0 ? Double(device.minimumFocusDistance) / 1000 : nil
         var info: [String: Any] = ["model": "thin_lens_defocus", "validation": "provisional_device_validation_pending",
                                    "minimum_distance_guidance_m": CaptureWarnings.nearLimit(minimumFocusMetres: minimum)]
-        guard let distance = feedback?.state.freshDistance(at: now), feedback?.state.tracking == true else {
+        let tracked = feedback?.state.tracking == true ? feedback?.state.freshDistance(at: now) : nil
+        let centralTap = tap.map { abs($0.x - 0.5) < 0.1 && abs($0.y - 0.5) < 0.1 } ?? false
+        let fallback = previewDepth.flatMap { centralTap && abs(now - $0.time) < 0.2 ? $0.metres : nil }
+        guard let distance = target ?? tracked ?? fallback else {
             info["state"] = "fresh_roi_distance_unavailable"
             return LockedFocus(range: nil, metadata: info)
         }
         info["measured_distance_m"] = distance
         info["focus_distance_m"] = distance
-        info["distance_source"] = "fresh_timestamp_associated_lidar_roi_median_at_lock_request"
+        info["distance_source"] = (centre || (target == nil && tracked == nil))
+            ? "registered_centre_foreground_at_lock_request" : "fresh_timestamp_associated_lidar_roi_median_at_lock_request"
         let aperture = latestEXIFAperture ?? Double(device.lensAperture)
         guard let focalLength = latestFocalLengthMM, let scale = latestFocalScale, abs(now - scale.time) <= 0.15,
               let range = CaptureWarnings.FocusRange(focusMetres: distance, focalLengthMM: focalLength,
@@ -1709,6 +1757,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                         locks["exposure_scope"] = "verified_initial_exposure_motion_shutter_bounded_gain"
                     }
                     cameraSetup["torch_on"] = device.isTorchActive
+                    focusReference = focus.range?.focusMetres ?? (focus.metadata["measured_distance_m"] as? Double)
                     feedback?.setLockedFocusRange(focus.range)
                     setup["focus"] = focus.metadata
                 } else {

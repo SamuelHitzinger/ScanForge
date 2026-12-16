@@ -41,7 +41,11 @@ final class HandheldCaptureModel {
     var sensor = HandheldSensor.current
     var exposurePolicy: CaptureExposurePolicy = .automatic
     var allowTorchAssist = true
-    var allowRefocus = false
+    private var refocusChoice: Bool?
+    var allowRefocus: Bool {
+        get { refocusChoice ?? (workflow == .inHand && scanMode == .normalObject) }
+        set { refocusChoice = newValue }
+    }
     var appleLog = false
     var extendForQuality = true
     private var mayExtend: Bool { sensor == .avfLiDAR && scanMode.isObject && extendForQuality }

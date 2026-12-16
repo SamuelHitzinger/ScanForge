@@ -110,14 +110,62 @@ final class AdaptiveCaptureTests: XCTestCase {
 
     func testCheckpointRequiresSustainedStableTarget() {
         var controller = FocusCheckpoint()
-        for i in 0...20 {
-            XCTAssertFalse(controller.ready(time: Double(i)/10, distance: 0.35, eligible: i != 10))
+        for i in 0...10 {
+            XCTAssertFalse(controller.ready(time: Double(i)/10, distance: 0.35, eligible: i != 5))
         }
-        XCTAssertTrue((21...25).contains { controller.ready(time: Double($0)/10, distance: 0.35, eligible: true) })
+        XCTAssertTrue((11...15).contains { controller.ready(time: Double($0)/10, distance: 0.35, eligible: true) })
         XCTAssertFalse(controller.ready(time: 2.6, distance: 0.35, eligible: true))
         let range = CaptureWarnings.FocusRange(focusMetres: 0.189, focalLengthMM: 6.7, fNumber: 1.78,
                                                 focalPixelsPerWidth: 0.74, minimumFocusMetres: 0.20)
         XCTAssertEqual(range?.focusMetres, 0.20)
+    }
+
+    func testFocusProbeRejectsBackgroundAndSparseOrInvalidDepth() throws {
+        func measure(_ values: [Float]) -> Double? {
+            values.withUnsafeBytes { FocusDepth.foreground(Data($0), width: 25, height: 19) }
+        }
+        var scene = Array(repeating: Float(0.65), count: 475)
+        XCTAssertNil(measure(scene))
+        for y in 6...12 {
+            for x in 8...16 { scene[25*y+x] = 0.34 }
+        }
+        XCTAssertEqual(try XCTUnwrap(measure(scene)), 0.34, accuracy: 0.001)
+        var occluded = scene
+        for i in 0..<75 { occluded[i] = 0.18 }
+        XCTAssertNil(measure(occluded))
+        for x in 11...13 { scene[25*9+x] = .nan }
+        XCTAssertNil(measure(scene))
+        XCTAssertNil(FocusDepth.foreground(Data(), width: 320, height: 240))
+        XCTAssertNil(measure([Float](repeating: .infinity, count: 475)))
+    }
+
+    func testLostBoxAtReducedDepthRateCanRefocusFarAndBack() {
+        var checkpoint = FocusCheckpoint()
+        var anchor = 0.20
+        var moves = [Double]()
+        for i in 0..<100 {
+            let z = i < 10 ? 0.16 : (i < 60 ? 0.34 : 0.18)
+            let changed = FocusDepth.changed(from: anchor, to: z, minimum: 0.2, blurry: false)
+            if checkpoint.ready(time: Double(i)/7.5, distance: max(z, 0.2), eligible: changed, usingCentre: true) {
+                anchor = max(z, 0.2)
+                moves.append(anchor)
+            }
+        }
+        XCTAssertEqual(moves, [0.34, 0.20])
+        XCTAssertFalse(FocusDepth.changed(from: nil, to: 0.34, minimum: 0.2, blurry: true))
+        XCTAssertFalse(FocusDepth.changed(from: 0.2, to: 0.21, minimum: 0.2, blurry: false))
+    }
+
+    func testFocusDoesNotAccumulateAcrossStaleOrChangingEvidence() {
+        var checkpoint = FocusCheckpoint()
+        for i in 0..<60 {
+            let t = Double(i) * 0.13 + Double(i/5) * 0.3
+            XCTAssertFalse(checkpoint.ready(time: t, distance: 0.35, eligible: true, usingCentre: true))
+        }
+        for i in 0..<60 {
+            XCTAssertFalse(checkpoint.ready(time: 20 + Double(i)/10, distance: 0.35,
+                                            eligible: true, usingCentre: (i/4).isMultiple(of: 2)))
+        }
     }
 
     func testAlternatingFlowAndMissingTarget() {
