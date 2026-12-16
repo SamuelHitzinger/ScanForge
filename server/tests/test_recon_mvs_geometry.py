@@ -11,6 +11,24 @@ from scanforge_server.handheld.recon.sfm import SfmResult
 from scanforge_server.pipeline.colmap_model import read_model
 
 
+@pytest.mark.parametrize("geometric_iterations", [None, 3])
+def test_accelerated_depth_options_follow_passes_and_cache(tmp_path, geometric_iterations):
+    default = M.MvsConfig(geometric_iterations=geometric_iterations)
+    enabled = M.MvsConfig(geometric_iterations=geometric_iterations, use_pixel_centers=True, geom_depth_refine=True)
+    base = M._commands(tmp_path, default, (0.1, 0.5))
+    commands = M._commands(tmp_path, enabled, (0.1, 0.5))
+    assert commands[0] == base[0]
+    for name in ("use_pixel_centers", "geom_depth_refine"):
+        assert name not in M._settings(default)
+        assert name not in str(base)
+        assert M._settings(enabled)[name]
+    for _, _, args in commands[1:]:
+        for cmd in args if isinstance(args[0], list) else [args]:
+            assert cmd[cmd.index("--PatchMatchStereo.use_pixel_centers") + 1] == "1"
+            geometric = cmd[cmd.index("--PatchMatchStereo.geom_consistency") + 1] == "1"
+            assert ("--PatchMatchStereo.geom_depth_refine" in cmd) == geometric
+
+
 class OddSizedObservations:
     revision = "geometry-test"
 

@@ -28,6 +28,12 @@ If a model cannot be built, the job still ends with its dataset and the reason.
 Read [the v2 stage and dataset contracts](docs/V2-PIPELINE.md) for exact inputs,
 outputs, coordinates, API behavior and revision rules.
 
+The [interactive walkthrough](docs/scan-walkthrough/flow.html) includes diagrams, a
+[Three.js tour](docs/scan-walkthrough/scan3d.html) and [timings](docs/scan-walkthrough/time.html)
+from the original December 13 recordings. Open the HTML locally in a browser. The 3D
+tour loads Three.js from jsDelivr. The notes on each page explain how the current
+pipeline differs from that replay.
+
 Existing older pipeline jobs are read-only: they can be listed, inspected and downloaded, but
 cannot be retried, mutated or resumed. Original recordings, models, historical engine
 evidence and the preserved reconstruction diagnostic scripts are retained. Legacy
@@ -35,6 +41,37 @@ pose readers and CPU saved-data diagnostic dependencies remain for that purpose.
 v2 is on `main`; the previous full implementation is kept on the `main_old` branch.
 
 ## Run and verify
+
+For the accelerated Windows build, use the unpacked **release-merged-461a92f2**
+distribution of [COLMAP 4.2.1](https://github.com/SamuelHitzinger/colmap-accelerated/tree/release-merged-461a92f2).
+The Windows package is installed separately from the source checkout. Keep the
+models, DLLs, plugins and licenses with the executable. ScanForge invokes the CLI
+for features, matching, camera solving and dense stereo. It does its own fusion.
+
+```powershell
+# Existing server, from the repository root. Supply the unpacked release folder.
+& "$env:USERPROFILE\ScanForgeServer\venv\Scripts\python.exe" server/scripts/install_colmap.py C:/packages/COLMAP-4.2.1-accelerated-win64
+# For a new server, server/scripts/install.ps1 accepts -ColmapPackage with the same folder.
+```
+
+The installer checks the complete package and probes all five commands before
+publishing it. Restart the server after installation. The default search order is
+`SCANFORGE_COLMAP` (an explicit executable), `tools/colmap-461a92f2/bin/colmap.exe`,
+`tools/colmap/bin/colmap.exe`, then `colmap` on PATH. Both tools folders are under
+`SCANFORGE_HOME`, normally `%USERPROFILE%/ScanForgeServer`. To roll back, set
+`SCANFORGE_COLMAP` to the stock executable before starting the server. Check
+`colmap_runtime.binary` in a new reconstruction report for the selected executable
+and SHA-256 prefix. Switching binaries invalidates the cached reconstruction.
+Keep the stock 4.2.1 installation for low-resolution recordings. When both builds
+are installed, images with a long side below the tracking resolution (1024 px by
+default) use stock camera estimation and accelerated stereo. A forced executable
+overrides that choice. The runtime record lists the optional fallback and cutoff.
+
+The merged solver batches stereo views automatically. Experiments can pass
+`--set mvs.use_pixel_centers=True mvs.geom_depth_refine=True` to
+`server/scripts/recon/evaluate_job.py` with the merged CLI. Both options default
+to off because they change the depth estimates. Changing either invalidates the
+depth cache. See the [validation report](https://github.com/SamuelHitzinger/colmap-accelerated/blob/bb6ac12f/verification-kit/merge-results/REPORT.md).
 
 ```powershell
 # In server/, using the existing ScanForge Python environment

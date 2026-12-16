@@ -644,7 +644,8 @@ def test_stereo_partners_are_colmaps_choice_and_saved_depth_stays_reusable():
     assert auto[0] == names[0] and auto[1] == "__auto__, 12" and len(auto) == 12
     settings = mvs._settings(mvs.MvsConfig(partners="auto"))
     assert list(settings)[-2:] == ["partners", "each_side"] and settings["partners"] == "auto" and settings["each_side"] == 6
-    unchanged = {"processes": 1, "window_step": 1, "num_samples": 15, "geometric_iterations": None}  # left out at these
+    unchanged = {"processes": 1, "window_step": 1, "num_samples": 15, "geometric_iterations": None,
+                 "use_pixel_centers": False, "geom_depth_refine": False}  # absent from older cache keys
     assert list(settings)[:-2] == [k for k, v in asdict(mvs.MvsConfig(partners="auto")).items()
                                    if unchanged.get(k, object()) != v
                                    and k not in ("probe_views", "partners", "partner_min_deg")]   # probe_views: when, not what

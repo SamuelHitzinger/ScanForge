@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ScanForge · Recording walkthrough</title><link rel="stylesheet" href="theme.css">
+<style>
+:root{
+  --prep: var(--chart-5); --feat: var(--chart-1); --solve: var(--chart-3);
+  --stereo: var(--chart-2); --shape: var(--chart-4);
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-sans);color:var(--foreground);font-size:13px;line-height:1.4}
+.wrap{display:flex;flex-direction:column;gap:14px}
+h2{font-size:15px;margin:0 0 2px;font-weight:650}
+.sub{color:var(--muted-foreground);font-size:12px}
+.lane{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:12px;position:relative}
+.tag{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted-foreground)}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+.num{font-family:var(--font-mono);font-size:11px;color:var(--muted-foreground)}
+.t{font-weight:650;font-size:13.5px;margin:4px 0 4px}
+.card p{margin:0;font-size:12px;color:var(--muted-foreground)}
+.card b{color:var(--foreground);font-weight:600}
+.step{position:absolute;top:9px;right:12px;font-family:var(--font-mono);font-size:13px;color:var(--muted-foreground)}
+.fork{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.colhead{border-radius:var(--radius);padding:10px 12px;border:1px solid var(--border);background:var(--secondary)}
+.colhead .t{margin:0;font-size:14px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.lab{font-size:10.5px;font-weight:650;letter-spacing:.05em;text-transform:uppercase;color:var(--muted-foreground);margin:2px 0 -4px}
+.gate{display:flex;align-items:center;gap:12px;background:var(--accent-surface,var(--secondary));border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px}
+.gate svg{flex:none}
+.pill{font-family:var(--font-mono);font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid var(--border);background:var(--background)}
+.big{font-size:20px;font-weight:700;font-family:var(--font-mono);color:var(--foreground)}
+.kv{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:3px 0;border-bottom:1px dashed var(--border)}
+.kv:last-child{border-bottom:0}
+.kv span:last-child{font-family:var(--font-mono);color:var(--foreground)}
+.shape{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.shape .card svg{display:block;margin:2px auto 6px}
+.warn{color:var(--warning);font-weight:600}
+.ok{color:var(--success);font-weight:600}
+@media (max-width:520px){.lane,.shape{grid-template-columns:1fr}}
+</style></head>
+<body>
+<header><nav aria-label="Walkthrough"><a href="flow.html">Pipeline</a><a href="scan3d.html">3D tour</a><a href="time.html">Timings</a></nav>
+<h1>How ScanForge built the December 13 scans</h1>
+<p>Historical replay · The diagrams and timings show the original recordings. The duck illustrates the stages with fewer cameras and a coarser grid. The numbers in the 3D voxel display describe the illustration.</p>
+<details open><summary>What changed in the current pipeline</summary>
+<p>Capture adapts focus and exposure during recording. The PC uses quality measurements and object masks to pick frames. Both modes now try object features and anchor pairs first. For a stationary scan, the gyro checks the result. An unstable scale or a failed reconstruction can trigger a second solve using the room.</p>
+<p>The accelerated Windows build runs feature extraction, matching and stereo on the GPU. Stereo chooses partners by viewing direction. Consistent depth can carve into the outline without a final outline restore. The exported size still comes from sensor measurements.</p></details></header><div class="wrap">
+
+<!-- ===== shared start ===== -->
+<div>
+  <h2>1 · Same start for both modes</h2>
+  <div class="sub">Phone records, the PC prepares the images. Times from your two Dec 13 scans (65 s recordings).</div>
+</div>
+<div class="lane">
+  <div class="card"><span class="step">~0 s on PC</span>
+    <span class="tag"><i class="dot" style="background:var(--prep)"></i>Record</span>
+    <svg width="100%" height="64" viewBox="0 0 200 64">
+      <rect x="6" y="6" width="54" height="52" rx="8" fill="none" stroke="var(--foreground)" stroke-width="2"/>
+      <circle cx="22" cy="20" r="5" fill="var(--foreground)"/><circle cx="22" cy="36" r="5" fill="none" stroke="var(--foreground)" stroke-width="1.5"/>
+      <text x="74" y="20" font-size="10" fill="var(--foreground)">RGB 4032×3024 · 30 fps</text>
+      <text x="74" y="36" font-size="10" fill="var(--foreground)">LiDAR depth 320×240</text>
+      <text x="74" y="52" font-size="10" fill="var(--foreground)">Gyro attitude</text>
+    </svg>
+    <p><b>~1,960 frames</b> in 65 s, sent with “Send to my PC”.</p>
+  </div>
+  <div class="card"><span class="step">~2 min</span>
+    <span class="tag"><i class="dot" style="background:var(--prep)"></i>Ingest</span>
+    <svg width="100%" height="64" viewBox="0 0 200 64" id="ingest"></svg>
+    <p>Decode, pair each image with its depth by time, pick <b>1,200 tracking</b> and <b>300 working</b> images.</p>
+  </div>
+  <div class="card"><span class="step">~4 min</span>
+    <span class="tag"><i class="dot" style="background:var(--prep)"></i>Segment</span>
+    <svg width="100%" height="64" viewBox="0 0 200 64">
+      <rect x="2" y="4" width="96" height="56" rx="4" fill="var(--muted)"/>
+      <ellipse cx="50" cy="34" rx="20" ry="16" fill="var(--feat)"/>
+      <path d="M66 60 C70 44 78 38 90 36 L98 38 L98 60Z" fill="var(--warning)"/>
+      <path d="M30 34 a20 16 0 0 1 40 0" fill="none" stroke="var(--foreground)" stroke-dasharray="2 2" stroke-width="1.2"/>
+      <circle cx="50" cy="30" r="3" fill="var(--background)" stroke="var(--foreground)"/>
+      <g font-size="9.5" fill="var(--foreground)">
+        <rect x="108" y="6" width="9" height="9" fill="var(--feat)"/><text x="121" y="14">1 object (tapped)</text>
+        <rect x="108" y="21" width="9" height="9" fill="var(--warning)"/><text x="121" y="29">2 hand / occluder</text>
+        <rect x="108" y="36" width="9" height="9" fill="var(--muted-foreground)" opacity=".35"/><text x="121" y="44">0 background</text>
+        <rect x="108" y="51" width="9" height="9" fill="none" stroke="var(--foreground)" stroke-dasharray="2 2"/><text x="121" y="59">3 uncertain edge</text>
+      </g>
+    </svg>
+    <p>You tap the object once. <b>SAM2.1</b> follows it through every frame, hands found by <b>GroundingDINO</b>.</p>
+  </div>
+</div>
+
+<!-- ===== gate ===== -->
+<div class="gate">
+  <svg width="74" height="58" viewBox="0 0 74 58">
+    <circle cx="37" cy="32" r="22" fill="none" stroke="var(--border)" stroke-width="6"/>
+    <path d="M37 32 L37 10 A22 22 0 0 1 56 21 Z" fill="var(--solve)" opacity=".85"/>
+    <text x="37" y="56" text-anchor="middle" font-size="9" fill="var(--muted-foreground)">phone turn</text>
+  </svg>
+  <div>
+    <div class="t" style="margin:0">2 · The gyro picks the mode automatically</div>
+    <div class="sub">It measures how far the phone itself turned during the recording (the angle 90 % of frames stay within).</div>
+    <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+      <span class="pill">≥ 30° → phone walked round → <b>standing</b></span>
+      <span class="pill">&lt; 30° → phone held still → <b>in hand</b></span>
+    </div>
+  </div>
+</div>
+
+<!-- ===== fork ===== -->
+<div class="fork">
+  <div class="colhead"><span class="tag">Standing on a table</span><div class="t">Phone walks round a still object</div></div>
+  <div class="colhead"><span class="tag">Turned in the hand</span><div class="t">Object turns, phone stays put</div></div>
+</div>
+
+<div class="lab">Which pixels pose the cameras</div>
+<div class="row">
+  <div class="card">
+    <svg width="100%" height="96" viewBox="0 0 300 96" id="px-stand"></svg>
+    <p>Object <b>and</b> room together: the room stands still, so table, walls and floor are all landmarks. Each label is shrunk on its own so the object’s edge gives no features.</p>
+  </div>
+  <div class="card">
+    <svg width="100%" height="96" viewBox="0 0 300 96" id="px-hand"></svg>
+    <p>Object <b>only</b>: the room moves against the object, so it is masked out, and the hand too. The 3D frame is the object’s own.</p>
+  </div>
+</div>
+
+<div class="lab">🔵 Features · ALIKED, images capped at 1600 px</div>
+<div class="row">
+  <div class="card"><div style="display:flex;align-items:baseline;gap:8px"><span class="big">3,886</span><span class="sub">features per image (median)</span></div>
+    <svg width="100%" height="22" viewBox="0 0 300 22"><rect x="0" y="6" width="300" height="10" rx="5" fill="var(--feat)"/></svg></div>
+  <div class="card"><div style="display:flex;align-items:baseline;gap:8px"><span class="big">350</span><span class="sub">features per image · 11× fewer</span></div>
+    <svg width="100%" height="22" viewBox="0 0 300 22"><rect x="0" y="6" width="300" height="10" rx="5" fill="var(--border)"/><rect x="0" y="6" width="27" height="10" rx="5" fill="var(--feat)"/></svg></div>
+</div>
+
+<div class="lab">🔵 Which image pairs get matched · LightGlue · 300 images = 44,551 possible pairs</div>
+<div class="row">
+  <div class="card">
+    <canvas id="m-gyro" width="300" height="160" style="width:100%;height:auto;display:block"></canvas>
+    <p style="margin-top:6px"><b>Gyro pairs:</b> views looking from directions under 45° apart, plus 10 nearest and 10 neighbours in time. <b>16,124 pairs</b> (36 %).</p>
+  </div>
+  <div class="card">
+    <canvas id="m-anch" width="300" height="160" style="width:100%;height:auto;display:block"></canvas>
+    <p style="margin-top:6px"><b>Anchor pairs:</b> 40 anchors spread in time, each view with its neighbours and nearby anchors. <b>2,509 pairs</b> (6 %). Your scan’s first build was refused, so it retried with <b>all 44,551</b>.</p>
+  </div>
+</div>
+
+<div class="lab">🟠 Solve cameras · COLMAP incremental mapper + bundle adjustment</div>
+<div class="row">
+  <div class="card">
+    <svg width="100%" height="110" viewBox="0 0 300 110" id="solve-stand"></svg>
+    <div class="kv"><span>Mapper runs</span><span>1</span></div>
+    <div class="kv"><span>Views registered</span><span>299 / 299</span></div>
+    <div class="kv"><span>Sparse 3D points</span><span>76,023</span></div>
+    <div class="kv"><span>Checked against gyro</span><span class="ok">rotation ≤ 1°, gravity ≤ 8°</span></div>
+  </div>
+  <div class="card">
+    <svg width="100%" height="110" viewBox="0 0 300 110" id="solve-hand"></svg>
+    <div class="kv"><span>Mapper runs</span><span>3 (anchors → all pairs)</span></div>
+    <div class="kv"><span>Views registered</span><span>266 → 276 / 299</span></div>
+    <div class="kv"><span>Sparse 3D points</span><span>6,903</span></div>
+    <div class="kv"><span>Checked against gyro</span><span>not possible (object moves)</span></div>
+  </div>
+</div>
+
+<div class="lab">What each mode can see</div>
+<div class="row">
+  <div class="card"><p><b>~59 %</b> of directions. The underside touching the table is never seen: <span class="warn">30 % of the outline left open</span> and reported. Up = gravity.</p></div>
+  <div class="card"><p><b>~84 %</b> of directions. Turning in the hand shows the bottom too, so the model can close all round.</p></div>
+</div>
+
+<!-- ===== shared tail ===== -->
+<div style="margin-top:6px">
+  <h2>3 · Same finish for both modes: build the shape</h2>
+  <div class="sub">From here the code path is identical; only the camera poses differ.</div>
+</div>
+<div class="shape">
+  <div class="card"><span class="step">1</span>
+    <span class="tag"><i class="dot" style="background:var(--shape)"></i>Scale</span>
+    <svg width="170" height="74" viewBox="0 0 170 74">
+      <circle cx="20" cy="37" r="8" fill="none" stroke="var(--foreground)" stroke-width="1.5"/>
+      <line x1="30" y1="37" x2="150" y2="37" stroke="var(--muted-foreground)" stroke-dasharray="3 3"/>
+      <rect x="148" y="22" width="14" height="30" rx="3" fill="var(--feat)"/>
+      <text x="88" y="28" text-anchor="middle" font-size="10" fill="var(--foreground)">LiDAR depth (metres)</text>
+      <text x="88" y="54" text-anchor="middle" font-size="10" fill="var(--muted-foreground)">SfM depth (no units)</text>
+    </svg>
+    <p>COLMAP has no units. LiDAR depth ÷ SfM depth (median over all frames) = <b>metres per unit</b>. LiDAR’s only job.</p>
+  </div>
+  <div class="card"><span class="step">2</span>
+    <span class="tag"><i class="dot" style="background:var(--shape)"></i>Check views · hull</span>
+    <svg width="170" height="74" viewBox="0 0 170 74" id="hull"></svg>
+    <p>Every view’s outline votes on a voxel grid. Views that disagree stop voting (in hand: <b>276 → 268</b>). Under half agreeing = <b>no model</b>. Result: an outer bound, ~0.3 mm voxels.</p>
+  </div>
+  <div class="card"><span class="step">3</span>
+    <span class="tag"><i class="dot" style="background:var(--stereo)"></i>Stereo depth</span>
+    <svg width="170" height="74" viewBox="0 0 170 74" id="carve"></svg>
+    <p>COLMAP <b>PatchMatch</b> on 120 views, object pixels only, photometric then geometric pass. Depth may only <b>carve</b> the hull where ≥ 3 views agree.</p>
+  </div>
+  <div class="card"><span class="step">4</span>
+    <span class="tag"><i class="dot" style="background:var(--shape)"></i>Checks</span>
+    <svg width="170" height="74" viewBox="0 0 170 74">
+      <g font-size="10" fill="var(--foreground)">
+        <text x="6" y="18">stereo vs sparse points</text><text x="164" y="18" text-anchor="end" font-family="var(--font-mono)">≤ 0.70 mm</text>
+        <text x="6" y="40">stereo vs outlines</text><text x="164" y="40" text-anchor="end" font-family="var(--font-mono)">agree</text>
+        <text x="6" y="62">LiDAR vs model</text><text x="164" y="62" text-anchor="end" font-family="var(--font-mono)">3.1–3.3 mm</text>
+      </g>
+    </svg>
+    <p>Stereo that contradicts the outlines is thrown away. Two objections together = <b>refused</b>, with the reason.</p>
+  </div>
+  <div class="card"><span class="step">5</span>
+    <span class="tag"><i class="dot" style="background:var(--shape)"></i>Shape prior</span>
+    <svg width="170" height="74" viewBox="0 0 170 74" id="prior"></svg>
+    <p><b>Hunyuan3D-Omni</b> guesses the shape from one photo + 2,048 measured points. Kept only where both it and the views say solid: it <b>removes junk, never adds</b>.</p>
+  </div>
+  <div class="card"><span class="step">6</span>
+    <span class="tag"><i class="dot" style="background:var(--shape)"></i>Mesh · colour · export</span>
+    <svg width="170" height="74" viewBox="0 0 170 74" id="mesh"></svg>
+    <p>Marching cubes; each vertex tagged <b>stereo</b>, <b>outline</b> or <b>unseen</b>; colour from the views that see it. <b>GLB · STL · PLY</b>.</p>
+  </div>
+</div>
+
+</div>
+<script>
+const NS='http://www.w3.org/2000/svg';
+function el(p,tag,a){const e=document.createElementNS(NS,tag);for(const k in a)e.setAttribute(k,a[k]);p.appendChild(e);return e}
+const cs=getComputedStyle(document.documentElement);
+const C=n=>cs.getPropertyValue(n).trim()||'#888';
+
+// ingest: 1960 frames -> 300
+(()=>{const s=document.getElementById('ingest');
+ for(let i=0;i<48;i++){el(s,'rect',{x:4+i*4,y:8,width:3,height:16,fill:'var(--muted-foreground)',opacity:.35})}
+ for(let i=0;i<48;i+=2){el(s,'rect',{x:4+i*4,y:28,width:3,height:12,fill:'var(--prep)',opacity:.55})}
+ for(let i=0;i<48;i+=7){el(s,'rect',{x:4+i*4,y:44,width:3,height:14,fill:'var(--prep)'})}
+ const t=(y,x,txt)=>{const e=el(s,'text',{x,y,'font-size':9,fill:'var(--muted-foreground)','text-anchor':'end'});e.textContent=txt};
+})();
+
+// pixel-use frames
+function frame(id,mode){const s=document.getElementById(id);
+ const g=el(s,'g',{});
+ // two frames side by side
+ [0,1].forEach(k=>{const ox=k*152;
+  el(g,'rect',{x:ox+2,y:2,width:144,height:92,rx:5,fill:'var(--muted)',stroke:'var(--border)'});
+  // wall picture, plant, table
+  const bgOn = mode==='stand';
+  const bgf = bgOn?'var(--feat)':'var(--muted-foreground)';
+  const bgo = bgOn?0.55:0.18;
+  el(g,'rect',{x:ox+14+k*8,y:12,width:30,height:22,fill:bgf,opacity:bgo});
+  el(g,'rect',{x:ox+104-k*6,y:10,width:14,height:40,rx:3,fill:bgf,opacity:bgo});
+  el(g,'rect',{x:ox+2,y:62,width:144,height:32,fill:bgf,opacity:bgOn?0.35:0.12});
+  // object
+  const ang = mode==='hand'? (k?28:-12):0;
+  const cx=ox+74+(mode==='stand'?(k?10:-6):0), cy=52;
+  const o=el(g,'g',{transform:`rotate(${ang} ${cx} ${cy})`});
+  el(o,'ellipse',{cx,cy,rx:22,ry:17,fill:'var(--feat)'});
+  el(o,'rect',{x:cx-6,y:cy-24,width:12,height:9,rx:2,fill:'var(--feat)'});
+  // dots on object
+  const n= mode==='stand'?7:4;
+  for(let i=0;i<n;i++){el(o,'circle',{cx:cx-14+((i*37)%28),cy:cy-8+((i*23)%16),r:1.6,fill:'var(--background)'})}
+  if(mode==='stand'){for(let i=0;i<26;i++){el(g,'circle',{cx:ox+6+((i*53)%138),cy:(i%3==0?16+((i*17)%30):66+((i*13)%24)),r:1.4,fill:'var(--background)'})}}
+  if(mode==='hand'){el(g,'path',{d:`M${ox+96} 94 C${ox+98} 76 ${ox+104} 66 ${ox+118} 60 L${ox+124} 66 C${ox+112} 74 ${ox+110} 84 ${ox+112} 94Z`,fill:'var(--warning)',opacity:.8});
+    el(g,'line',{x1:ox+8,y1:8,x2:ox+140,y2:88,stroke:'var(--muted-foreground)',opacity:.0})}
+ });
+ const lab=el(s,'text',{x:150,y:-2,'font-size':9,fill:'var(--muted-foreground)','text-anchor':'middle'});
+}
+frame('px-stand','stand');frame('px-hand','hand');
+
+// pair matrices
+function matrix(id,kind){const cv=document.getElementById(id);const ctx=cv.getContext('2d');
+ const N=60, S=2.3, ox=6, oy=6;
+ const on=C('--feat'), off=C('--border'), retry=C('--warning');
+ const draw=(ox,pairFn,colorFn,title)=>{
+  for(let i=0;i<N;i++)for(let j=0;j<N;j++){
+   const p=pairFn(i,j); ctx.fillStyle = p?colorFn(p):off; ctx.globalAlpha = p?1:0.45;
+   ctx.fillRect(ox+j*S,oy+i*S,S-0.3,S-0.3)}
+  ctx.globalAlpha=1; ctx.fillStyle=C('--muted-foreground'); ctx.font='10px '+(C('--font-sans')||'sans-serif');
+  ctx.fillText(title,ox,oy+N*S+12);
+ };
+ if(kind==='gyro'){
+  // phone walks round ~1.3 turns: direction angle
+  const ang=i=>i/N*470;
+  const f=(i,j)=>{if(i===j)return 0;let d=Math.abs(ang(i)-ang(j))%360;d=Math.min(d,360-d);return (d<45||Math.abs(i-j)<=3)?1:0};
+  draw(ox,f,()=>on,'matched: 36 %');
+  ctx.fillStyle=C('--muted-foreground');ctx.fillText('each row/column = one view',ox+N*S+12,oy+20);
+  ctx.fillText('in time order',ox+N*S+12,oy+34);
+  ctx.fillText('band = similar direction',ox+N*S+12,oy+62);
+  ctx.fillText('side blocks = same side',ox+N*S+12,oy+76);
+  ctx.fillText('seen again after a full lap',ox+N*S+12,oy+90);
+ } else {
+  const A=new Set();for(let k=0;k<8;k++)A.add(Math.round(k*(N-1)/7));
+  const f=(i,j)=>{if(i===j)return 0;if(Math.abs(i-j)<=1)return 1;if(A.has(i)&&A.has(j))return 1;
+    const near=(a,b)=>A.has(b)&&Math.abs(a-b)<=(N/7)*1.05;if(near(i,j)||near(j,i))return 1;return 0};
+  draw(ox,f,()=>on,'1st: anchors 6 %');
+  const ox2=ox+N*S+14;
+  draw(ox2,(i,j)=>i===j?0:(f(i,j)?1:2),p=>p===1?on:retry,'retry: all pairs');
+ }
+}
+matrix('m-gyro','gyro');matrix('m-anch','anch');
+
+// solve diagrams
+function solve(id,mode){const s=document.getElementById(id);
+ const cx=150,cy=64;
+ // points
+ const n= mode==='stand'?70:22;
+ for(let i=0;i<n;i++){
+  const a=i*2.4, r= mode==='stand'? (i%3===0?10+((i*7)%14): 34+((i*11)%16)) : 6+((i*5)%12);
+  el(s,'circle',{cx:cx+Math.cos(a)*r*(mode==='stand'?1.9:1.3),cy:cy+Math.sin(a)*r*0.75,r:1.5,fill:(mode==='stand'&&r>30)?'var(--muted-foreground)':'var(--feat)',opacity:(mode==='stand'&&r>30)?.6:1})}
+ el(s,'ellipse',{cx,cy,rx:18,ry:12,fill:'none',stroke:'var(--feat)','stroke-width':1.5});
+ const cams=mode==='stand'?12:12;
+ for(let k=0;k<cams;k++){
+  const a=k/cams*Math.PI*2;
+  const R=mode==='stand'?{x:128,y:40}:{x:64,y:38};
+  const x=cx+Math.cos(a)*R.x, y=cy+Math.sin(a)*R.y;
+  if(mode==='hand'&&k>0&&k<cams){}
+  const ang=Math.atan2(cy-y,cx-x)*180/Math.PI;
+  const g=el(s,'g',{transform:`translate(${x} ${y}) rotate(${ang})`});
+  el(g,'path',{d:'M-6 -5 L4 0 L-6 5 Z',fill:'var(--solve)'});
+  if(mode==='stand' && k<cams-1){const a2=(k+1)/cams*Math.PI*2;el(s,'line',{x1:x,y1:y,x2:cx+Math.cos(a2)*R.x,y2:cy+Math.sin(a2)*R.y,stroke:'var(--solve)',opacity:.35,'stroke-dasharray':'2 2'})}
+ }
+ const t=el(s,'text',{x:4,y:12,'font-size':9.5,fill:'var(--muted-foreground)'});
+ t.textContent= mode==='stand'?'cameras circle the room; points on object + room':'object-centred: cameras “orbit” a turning object';
+}
+solve('solve-stand','stand');solve('solve-hand','hand');
+
+// hull
+(()=>{const s=document.getElementById('hull');
+ const cx=85,cy=40;
+ for(let k=0;k<6;k++){const a=k/6*Math.PI;const dx=Math.cos(a)*70,dy=Math.sin(a)*34;
+  el(s,'line',{x1:cx-dx,y1:cy-dy,x2:cx+dx,y2:cy+dy,stroke:'var(--border)'});}
+ el(s,'polygon',{points:'58,30 72,14 100,14 114,30 116,52 100,66 70,66 56,52',fill:'var(--shape)',opacity:.35,stroke:'var(--shape)'});
+ el(s,'ellipse',{cx,cy:41,rx:24,ry:19,fill:'none',stroke:'var(--foreground)','stroke-dasharray':'3 2'});
+ const t=el(s,'text',{x:85,y:73,'font-size':9,fill:'var(--muted-foreground)','text-anchor':'middle'});t.textContent='hull (fill) vs true shape (dashed)';
+})();
+// carve
+(()=>{const s=document.getElementById('carve');
+ el(s,'polygon',{points:'58,30 72,14 100,14 114,30 116,52 100,66 70,66 56,52',fill:'none',stroke:'var(--shape)','stroke-dasharray':'2 2'});
+ el(s,'path',{d:'M61 40 C61 26 72 22 85 22 C98 22 109 26 109 40 C109 54 100 60 92 58 C88 56 84 54 80 58 C72 62 61 54 61 40Z',fill:'var(--stereo)',opacity:.55,stroke:'var(--stereo)'});
+ for(let k=0;k<3;k++){el(s,'line',{x1:12+k*6,y1:8+k*26,x2:62,y2:40,stroke:'var(--stereo)',opacity:.6})}
+ for(let k=0;k<3;k++){el(s,'path',{d:`M${6+k*6} ${4+k*26} l10 4 l-10 4z`,fill:'var(--solve)'})}
+ const t=el(s,'text',{x:85,y:73,'font-size':9,fill:'var(--muted-foreground)','text-anchor':'middle'});t.textContent='stereo carves the hull';
+})();
+// prior
+(()=>{const s=document.getElementById('prior');
+ el(s,'path',{d:'M61 40 C61 26 72 22 85 22 C98 22 109 26 109 40 C109 54 100 60 92 58 C88 56 84 54 80 58 C72 62 61 54 61 40Z',fill:'var(--stereo)',opacity:.55});
+ el(s,'path',{d:'M108 30 l14 -8 l4 6 l-14 10z',fill:'var(--destructive)',opacity:.7});
+ el(s,'line',{x1:104,y1:16,x2:132,y2:40,stroke:'var(--destructive)','stroke-width':2});
+ el(s,'line',{x1:132,y1:16,x2:104,y2:40,stroke:'var(--destructive)','stroke-width':2});
+ el(s,'path',{d:'M61 40 C61 26 72 22 85 22 C98 22 109 26 109 40 C109 54 100 62 85 62 C70 62 61 54 61 40Z',fill:'none',stroke:'var(--foreground)','stroke-dasharray':'3 2'});
+ const t=el(s,'text',{x:85,y:73,'font-size':9,fill:'var(--muted-foreground)','text-anchor':'middle'});t.textContent='outline junk cut; dents stay measured';
+})();
+// mesh
+(()=>{const s=document.getElementById('mesh');
+ const cols=['var(--stereo)','var(--stereo)','var(--stereo)','var(--shape)','var(--stereo)','var(--border)'];
+ let k=0;
+ for(let r=0;r<4;r++)for(let c=0;c<6;c++){const x=52+c*11+(r%2)*5.5,y=12+r*12;
+  const col=(r===3&&c>3)?'var(--muted-foreground)':(c===0||c===5||r===0&&c>3)?'var(--shape)':'var(--stereo)';
+  el(s,'path',{d:`M${x} ${y} l11 0 l-5.5 12z`,fill:col,opacity:.8,stroke:'var(--card)','stroke-width':.8});
+  el(s,'path',{d:`M${x+11} ${y} l-5.5 12 l11 0z`,fill:col,opacity:.6,stroke:'var(--card)','stroke-width':.8});}
+ const L=[['var(--stereo)','stereo'],['var(--shape)','outline'],['var(--muted-foreground)','unseen']];
+ L.forEach(([c,t],i)=>{el(s,'rect',{x:20+i*50,y:64,width:8,height:8,fill:c});const e=el(s,'text',{x:31+i*50,y:71,'font-size':9,fill:'var(--muted-foreground)'});e.textContent=t});
+})();
+</script>
+</body></html>

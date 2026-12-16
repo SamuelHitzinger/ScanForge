@@ -74,10 +74,15 @@ class MvsConfig:
     # centre), skipping those under ``partner_min_deg`` (too little parallax). 2026-12-15 (quality-20261215): on the
     # composite print 01 COLMAP's choice left 13 / 17 of 35 crack-floor points with three usable partners; the
     # nearest directions gave 35 / 33 (CAD ray casts from the solved cameras). Default since 2026-12-15 (with
-    # ReconConfig.stereo_keep_outline off; user's choice once the 9-case suite passed): print 01 standing F@1
+    # ReconConfig.stereo_keep_outline off): print 01 standing F@1
     # 0.672 -> 0.679 alone, 0.730 with the outline restore off; in hand 0.604 -> 0.620 / 0.636. "auto": COLMAP's choice.
     partners: str = "directions"
     partner_min_deg: float = 3.0
+    # Merged COLMAP extensions. Leave both omitted for stock-compatible depth.
+    # The model written by prepare() has COLMAP's half-pixel principal point.
+    # ScanForge fuses maps itself, using the original integer-centre Kc.
+    use_pixel_centers: bool = False
+    geom_depth_refine: bool = False
 
 
 @dataclass
@@ -350,6 +355,9 @@ def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, s
               "--PatchMatchStereo.window_radius", str(config.window_radius),
               *(["--PatchMatchStereo.window_step", str(config.window_step)] if config.window_step != 1 else []),
               *(["--PatchMatchStereo.num_samples", str(config.num_samples)] if config.num_samples != 15 else [])]
+    if config.use_pixel_centers:
+        common.extend(["--PatchMatchStereo.use_pixel_centers", "1"])
+    refine = ["--PatchMatchStereo.geom_depth_refine", "1"] if config.geom_depth_refine else []
     tail = ["--PatchMatchStereo.filter_min_num_consistent", str(config.min_consistent),
             "--PatchMatchStereo.filter_geom_consistency_max_cost", str(config.max_reproj_px),
             "--PatchMatchStereo.max_image_size", str(config.max_side)]
@@ -359,7 +367,7 @@ def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, s
     if _single_run(config):
         return [undistort, (0.05, "Measuring surface depth from the photos",
                             [*common, "--PatchMatchStereo.num_iterations", str(config.iterations),
-                             "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *tail])]
+                             "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *refine, *tail])]
     # COLMAP's own photometric pass is this one: no geometric term, no filter (patch_match.cc, PatchMatchController).
     parts = [["--config_path", str(path)] for path in part_configs(work, config)] if config.processes > 1 else [[]]
     geometric = config.iterations if config.geometric_iterations is None else config.geometric_iterations
@@ -371,7 +379,7 @@ def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, s
                "--PatchMatchStereo.geom_consistency", "0", "--PatchMatchStereo.filter", "0", *tail] for part in parts]),
             (0.5, "Checking surface depth between the photos",
              [[*common, *part, "--PatchMatchStereo.num_iterations", str(geometric),
-               "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *tail] for part in parts])]
+               "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *refine, *tail] for part in parts])]
 
 
 def _settings(config: MvsConfig) -> dict:
@@ -386,7 +394,8 @@ def _settings(config: MvsConfig) -> dict:
     settings.pop("probe_views", None)                    # changes when maps are made, not what they hold
     if settings["geometric_iterations"] in (None, settings["iterations"]):   # one COLMAP run, as before
         settings.pop("geometric_iterations")
-    for name, old in (("processes", 1), ("window_step", 1), ("num_samples", 15)):
+    for name, old in (("processes", 1), ("window_step", 1), ("num_samples", 15),
+                      ("use_pixel_centers", False), ("geom_depth_refine", False)):
         if settings[name] == old:
             settings.pop(name)
     return settings

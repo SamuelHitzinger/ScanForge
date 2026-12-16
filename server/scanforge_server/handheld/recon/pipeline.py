@@ -2,8 +2,8 @@
 
 Steps, each leaving its artefacts in the output folder:
 
-1. ``sfm``      camera poses relative to the chosen segment (segment-only SfM, RGB); for an object that
-                stood still while the phone walked round it, poses of the whole static scene (stationary.py)
+1. ``sfm``      camera poses relative to the chosen segment (segment-only SfM, RGB), with the
+                whole static scene available as a fallback on a walk (stationary.py)
 2. ``scale``    metres per SfM unit from the depth sensor (the only use of sensor depth)
 3. ``verify``   silhouette consensus: which registered views agree; coarse visual hull
 4. ``hull``     fine visual hull of the trusted views: the outline evidence, an outer bound
@@ -57,6 +57,10 @@ class ReconConfig:
     # build with them is refused (stationary.object_first has the measurements: stereo 0.57 -> 0.21 mm off the
     # solve's points, 32 -> 11 min of pose solve on print 01_control). False: the scene first, as until 2026-12-15.
     standing_object_first: bool = True
+    # If two block standard errors span more than 1% on either side of the scale
+    # estimate, try the independent scene solve before committing to this geometry.
+    # Measures repeatability across the recording, not absolute sensor calibration.
+    standing_scale_max_se: float = 0.005
     gyro_max_step_deg: float = 1.0      # scene poses against the gyro, consecutive frames (median), above which they are not used
     gyro_max_tilt_deg: float = 8.0      # ... and in tilt over the whole recording (median)
     gyro_min_coverage: float = 0.8      # share of the working frames, and of the scene's poses, that must carry an attitude
@@ -157,7 +161,7 @@ class ReconConfig:
     # outline shape. Four CPU attempts to clean it (anyobject-20261112/fusion/clean/) stayed between the two: the
     # far views' 2-3 mm error is in the depth itself. Until 2026-11-17 it therefore applied to object poses only;
     # since then it applies to every pose route, and the depth's own quality decides (stereo_max_point_gap_mm).
-    # Off since 2026-12-15 (the user's choice, given the suite passed): with standing objects posed from their own
+    # Off since 2026-12-15: with standing objects posed from their own
     # pixels (standing_object_first) and stereo partners by viewing direction (mvs.partners), the restore put back
     # 26 % of what stereo carved and left seams and a filled crack. Composite print 01 against its CAD (rigid F@1,
     # grip excluded): standing 0.679 with the restore -> 0.728 without (similarity 0.878 -> 0.907; crack open, no
@@ -527,9 +531,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         timings[name] = round(timings.get(name, 0.0) + time.monotonic() - started - sum(timings.values()), 2)
 
     # 1. poses ---------------------------------------------------------------------------
-    # Turned in the hand, the object is posed from its own pixels. Standing still while the phone
-    # walks round it, it is one rigid body with the room and is posed from both; the phone's gyro
-    # says which to try and checks the scene's poses (stationary.py).
+    # Both modes try object pixels first. On a walk the gyro can check the result
+    # and the room provides an independent fallback (stationary.py).
     solve = dict(cancel=cancel, reuse=reuse_sfm, progress=lambda f, t: tick(0.5 * f, t))
     if forced is not None:
         try:
@@ -640,6 +643,13 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             record["refused"] = str(exc)
         pose_source = state["pose_source"] = {**pose_source, "second_pass": record}
         timed("verify")
+    if pose_source.get("standing") and pose_source["used"] == "object" and config.standing_object_first:
+        se = metric["relative_block_se"]
+        pose_source["object_first"]["scale_relative_block_se"] = se
+        if se > config.standing_scale_max_se:
+            raise NotReconstructable(
+                f"Unstable object scale across the walk (block standard error {se:.2%}, "
+                f"limit {config.standing_scale_max_se:.2%}). Trying the scene's poses.")
     poses = dict(sfm_m.poses)
     standing = pose_source["used"] == "scene" or bool(pose_source.get("standing"))   # stood still in the room
     trusted = {i: poses[i] for i in agreed.trusted}
@@ -1008,7 +1018,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     extent = np.ptp(shown, axis=0) * 1000
     report = {
         "schema": SCHEMA, "dataset_revision": obs.revision, "segment": config.segment,
-        "config": asdict(config), "units": "m",
+        "config": asdict(config), "units": "m", "colmap_runtime": F.runtime_identity(),
         "frames": {"object": ("the static scene's frame, in which the object is taken to have stood still (SfM gauge of scene and object "
                               "together, metres); poses in registration.npz map it to each camera" if pose_source["used"] == "scene" else
                               "the segment's own frame (SfM gauge, metres); poses in registration.npz map it to each camera"),

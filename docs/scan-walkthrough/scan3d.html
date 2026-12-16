@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ScanForge · Recording walkthrough</title><link rel="stylesheet" href="theme.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-sans);color:var(--foreground);font-size:13px;line-height:1.42}
+button{font:inherit;color:inherit;cursor:pointer}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.seg{display:flex;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.seg button{border:0;background:transparent;padding:6px 12px;font-size:12.5px;font-weight:600;color:var(--muted-foreground)}
+.seg button.on{background:var(--primary);color:var(--primary-foreground)}
+.nav{display:flex;align-items:center;gap:4px}
+.nav>button{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:4px 9px;font-size:12px}
+#dots{display:flex;gap:3px}
+#dots button{width:22px;height:22px;border-radius:50%;border:1px solid var(--border);background:transparent;font-size:10.5px;font-family:var(--font-mono);padding:0;color:var(--muted-foreground)}
+#dots button.on{color:var(--background);font-weight:700;border-color:transparent}
+#stage{position:relative;height:440px;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+#gl{display:block;width:100%;height:440px}
+.css2d{position:absolute;inset:0}
+.lbl{font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:99px;background:var(--popover);color:var(--popover-foreground);border:1px solid var(--border);white-space:nowrap;pointer-events:none}
+#legend{position:absolute;left:10px;top:10px;display:flex;flex-direction:column;gap:3px;font-size:11px;pointer-events:none;background:color-mix(in srgb,var(--background) 78%,transparent);padding:6px 8px;border-radius:8px}
+#legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+#hint{position:absolute;right:10px;bottom:8px;font-size:10.5px;color:var(--muted-foreground);pointer-events:none}
+#live{position:absolute;right:10px;top:10px;font-family:var(--font-mono);font-size:12px;text-align:right;pointer-events:none;background:color-mix(in srgb,var(--background) 78%,transparent);padding:5px 8px;border-radius:8px;white-space:pre}
+.panel{display:grid;grid-template-columns:1fr 300px;gap:14px;margin-top:10px;min-height:236px}
+.kick{font-size:11px;font-weight:650;letter-spacing:.05em;text-transform:uppercase;color:var(--muted-foreground);display:flex;align-items:center;gap:6px}
+.kick i{width:9px;height:9px;border-radius:50%;display:inline-block}
+.ttl{font-size:17px;font-weight:700;margin:2px 0 6px}
+#body{margin:0;color:var(--muted-foreground);font-size:12.8px}
+#body b{color:var(--foreground);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:9px}
+.chip{font-family:var(--font-mono);font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--border);background:var(--card)}
+.time{margin-top:9px;font-size:12px;display:flex;gap:14px;flex-wrap:wrap}
+.time b{font-family:var(--font-mono)}
+.inset{position:relative;background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:10px;display:flex;flex-direction:column;gap:6px;align-items:center;justify-content:center}
+.inset .cap{font-size:10.5px;color:var(--muted-foreground);text-align:center}
+.cvrow{display:flex;gap:6px}
+.cv{position:relative;display:flex;flex-direction:column;align-items:center;gap:3px}
+.cv canvas{border-radius:6px;display:block}
+#ovl{position:absolute;left:0;top:0;pointer-events:none}
+#counter{text-align:center}
+#counter .n{font-family:var(--font-mono);font-size:30px;font-weight:700}
+#counter .s{font-size:11.5px;color:var(--muted-foreground)}
+#toggle{display:flex;gap:4px}
+#toggle button{border:1px solid var(--border);background:transparent;border-radius:8px;padding:3px 9px;font-size:11.5px}
+#toggle button.on{background:var(--secondary);font-weight:650}
+#tl{display:flex;gap:2px;margin-top:12px;height:34px}
+#tl div{border-radius:5px;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:650;color:var(--background);overflow:hidden;white-space:nowrap;cursor:pointer;opacity:.45;min-width:10px}
+#tl div.on{opacity:1;outline:2px solid var(--ring);outline-offset:1px}
+.tlcap{display:flex;justify-content:space-between;font-size:11px;color:var(--muted-foreground);margin-top:4px}
+@media (max-width:600px){.panel{grid-template-columns:1fr}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head><body>
+<header><nav aria-label="Walkthrough"><a href="flow.html">Pipeline</a><a href="scan3d.html">3D tour</a><a href="time.html">Timings</a></nav>
+<h1>How ScanForge built the December 13 scans</h1>
+<p>Historical replay · The diagrams and timings show the original recordings. The duck illustrates the stages with fewer cameras and a coarser grid. The numbers in the 3D voxel display describe the illustration.</p>
+<details open><summary>What changed in the current pipeline</summary>
+<p>Capture adapts focus and exposure during recording. The PC uses quality measurements and object masks to pick frames. Both modes now try object features and anchor pairs first. For a stationary scan, the gyro checks the result. An unstable scale or a failed reconstruction can trigger a second solve using the room.</p>
+<p>The accelerated Windows build runs feature extraction, matching and stereo on the GPU. Stereo chooses partners by viewing direction. Consistent depth can carve into the outline without a final outline restore. The exported size still comes from sensor measurements.</p></details></header>
+<div class="bar">
+  <div class="seg" id="mode"><button data-m="stand" class="on">Standing on a table</button><button data-m="hand">Turned in the hand</button></div>
+  <div class="nav"><button id="prev">◀</button><div id="dots"></div><button id="next">▶</button><button id="tour">▶ Tour</button></div>
+</div>
+<div id="stage"><canvas id="gl"></canvas><div id="legend"></div><div id="live"></div><div id="hint">drag to orbit · scroll to zoom</div></div>
+<div class="panel">
+  <div>
+    <div class="kick" id="kick"></div>
+    <div class="ttl" id="ttl"></div>
+    <p id="body"></p>
+    <div class="chips" id="chips"></div>
+    <div class="time" id="time"></div>
+  </div>
+  <div class="inset">
+    <div class="cvrow" id="camrow">
+      <div class="cv"><div style="position:relative"><canvas id="rgb"></canvas><canvas id="ovl"></canvas></div><span class="cap" id="rgbcap">What the phone sees</span></div>
+      <div class="cv" id="labwrap"><canvas id="lab"></canvas><span class="cap">Labels</span></div>
+    </div>
+    <canvas id="c2d" width="280" height="200"></canvas>
+    <div id="counter"></div>
+    <div id="toggle"></div>
+  </div>
+</div>
+<div id="tl"></div>
+<div class="tlcap"><span id="tlL"></span><span id="tlR"></span></div>
+
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {CSS2DRenderer, CSS2DObject} from 'three/addons/renderers/CSS2DRenderer.js';
+
+const $=id=>document.getElementById(id);
+const V3=(x,y,z)=>new THREE.Vector3(x,y,z);
+// ---------- theme colours ----------
+const pc=document.createElement('canvas');pc.width=pc.height=1;const pctx=pc.getContext('2d',{willReadFrequently:true});
+function css(v,fb){const d=document.createElement('div');d.style.color=`var(${v}, ${fb})`;document.body.appendChild(d);const s=getComputedStyle(d).color;d.remove();pctx.clearRect(0,0,1,1);pctx.fillStyle=fb;pctx.fillStyle=s;pctx.fillRect(0,0,1,1);const a=pctx.getImageData(0,0,1,1).data;return {c:new THREE.Color().setRGB(a[0]/255,a[1]/255,a[2]/255,THREE.SRGBColorSpace),s:`rgb(${a[0]},${a[1]},${a[2]})`,l:(a[0]*.3+a[1]*.59+a[2]*.11)/255};}
+const K={prep:css('--chart-5','#f472b6'),feat:css('--chart-1','#3b82f6'),solve:css('--chart-3','#f59e0b'),stereo:css('--chart-2','#2dd4bf'),shape:css('--chart-4','#a78bfa'),hand:css('--warning','#f97316'),bad:css('--destructive','#ef4444'),fg:css('--foreground','#e5e5e5'),muted:css('--muted-foreground','#8a8a8a'),border:css('--border','#333'),card:css('--card','#111')};
+const DARK=K.fg.l>0.5;
+const STAGE={record:'prep',ingest:'prep',segment:'prep',features:'feat',matching:'feat',solve:'solve',scale:'shape',hull:'shape',stereo:'stereo',prior:'shape',mesh:'shape'};
+
+// ---------- geometry of the scanned object (a printed duck) ----------
+const C0=V3(0.1,0.55,0), S=V3(0.1,0.6,0);
+function sdE(x,y,z,cx,cy,cz,rx,ry,rz){const a=(x-cx)/rx,b=(y-cy)/ry,c=(z-cz)/rz;return (Math.sqrt(a*a+b*b+c*c)-1)*Math.min(rx,ry,rz);}
+function sdf(x,y,z){let d=sdE(x,y,z,0,0.44,0,0.58,0.39,0.42);
+  d=Math.min(d,sdE(x,y,z,0.40,0.92,0,0.25,0.25,0.24));
+  d=Math.min(d,sdE(x,y,z,0.70,0.88,0,0.18,0.055,0.10));
+  d=Math.min(d,sdE(x,y,z,-0.53,0.64,0,0.17,0.11,0.2));return d;}
+// hand (in the object's frame)
+const FING=[-0.27,-0.09,0.09,0.27].map(x=>[[x,0.02,0.30],[x,0.36,0.47],0.055]);
+const THUMB=[[0.15,0.02,-0.25],[0.22,0.30,-0.44],0.06];
+const PALM=[[0,-0.03,0.05],[0.36,0.06,0.3]];
+function sdCap(px,py,pz,a,b,r){const bx=b[0]-a[0],by=b[1]-a[1],bz=b[2]-a[2],ax=px-a[0],ay=py-a[1],az=pz-a[2];let h=(ax*bx+ay*by+az*bz)/(bx*bx+by*by+bz*bz);h=h<0?0:h>1?1:h;const dx=ax-bx*h,dy=ay-by*h,dz=az-bz*h;return Math.sqrt(dx*dx+dy*dy+dz*dz)-r;}
+function sdHand(x,y,z){let d=1e9;for(const f of FING)d=Math.min(d,sdCap(x,y,z,f[0],f[1],f[2]));d=Math.min(d,sdCap(x,y,z,THUMB[0],THUMB[1],THUMB[2]));
+  const c=PALM[0],h=PALM[1];const qx=Math.abs(x-c[0])-h[0],qy=Math.abs(y-c[1])-h[1],qz=Math.abs(z-c[2])-h[2];
+  const ox=Math.max(qx,0),oy=Math.max(qy,0),oz=Math.max(qz,0);d=Math.min(d,Math.sqrt(ox*ox+oy*oy+oz*oz)+Math.min(Math.max(qx,Math.max(qy,qz)),0));return d;}
+
+let mode='stand';
+const HANDON=()=>mode==='hand';
+// does the line through o along d hit object (or hand) anywhere? (silhouette test)
+const BC=V3(0.1,0.55,0),BR=1.0;
+function lineHits(ox,oy,oz,dx,dy,dz,hand){const bx=BC.x-ox,by=BC.y-oy,bz=BC.z-oz;const b=bx*dx+by*dy+bz*dz;const c=bx*bx+by*by+bz*bz-BR*BR;const disc=b*b-c;if(disc<0)return false;const sq=Math.sqrt(disc);let t=Math.max(0,b-sq);const t1=b+sq;
+  while(t<t1){const x=ox+dx*t,y=oy+dy*t,z=oz+dz*t;let d=sdf(x,y,z);if(hand)d=Math.min(d,sdHand(x,y,z));if(d<0.05)return true;t+=Math.max(d*0.95,0.006);}return false;}
+// is point p visible from o? (nothing solid in between; table blocks for standing)
+function visible(ox,oy,oz,px,py,pz,hand,table){if(table&&py<0)return false;let dx=px-ox,dy=py-oy,dz=pz-oz;const L=Math.sqrt(dx*dx+dy*dy+dz*dz);dx/=L;dy/=L;dz/=L;let t=0;const end=L-0.035;
+  while(t<end){const x=ox+dx*t,y=oy+dy*t,z=oz+dz*t;if(table&&y<0)return false;let d=sdf(x,y,z);if(hand)d=Math.min(d,sdHand(x,y,z));if(d<0.002)return false;t+=Math.max(d*0.95,0.006);}return true;}
+// first hit along a ray in the object's frame
+function trace(ox,oy,oz,dx,dy,dz,hand,tmax=8){let t=0;while(t<tmax){const x=ox+dx*t,y=oy+dy*t,z=oz+dz*t;const d=sdf(x,y,z);const h=hand?sdHand(x,y,z):1e9;const m=Math.min(d,h);if(m<0.002)return {t,hand:h<d};t+=Math.max(m*0.95,0.004);}return null;}
+
+// star-shaped mesh of the true surface
+function buildStar(wu,hv){const g=new THREE.SphereGeometry(1,wu,hv);const p=g.attributes.position;const v=new THREE.Vector3();
+  for(let i=0;i<p.count;i++){v.fromBufferAttribute(p,i).normalize();let hit=0;for(let t=1.15;t>0;t-=0.012){if(sdf(S.x+v.x*t,S.y+v.y*t,S.z+v.z*t)<0){hit=t;break;}}
+    let lo=hit,hi=hit+0.012;for(let k=0;k<9;k++){const m=(lo+hi)/2;if(sdf(S.x+v.x*m,S.y+v.y*m,S.z+v.z*m)<0)lo=m;else hi=m;}
+    p.setXYZ(i,S.x+v.x*lo,S.y+v.y*lo,S.z+v.z*lo);}
+  g.computeVertexNormals();return g;}
+const starGeo=buildStar(150,104);
+const NV=starGeo.attributes.position.count;
+const baseCol=new THREE.Color().setRGB(0.92,0.77,0.40,THREE.SRGBColorSpace);
+const eyeCol=new THREE.Color().setRGB(0.12,0.11,0.10,THREE.SRGBColorSpace);
+const printCols=new Float32Array(NV*3);
+{const p=starGeo.attributes.position;const c=new THREE.Color();
+ for(let i=0;i<NV;i++){const x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+  const f=0.80+0.2*(0.5+0.5*Math.sin(x*23+Math.sin(z*17)*2)*Math.sin(y*31))+0.05*Math.sin(y*90);
+  c.copy(baseCol).multiplyScalar(Math.min(1.05,f));
+  if((x-0.58)**2+(y-0.98)**2+(Math.abs(z)-0.15)**2<0.0028)c.copy(eyeCol);
+  c.toArray(printCols,i*3);}}
+starGeo.setAttribute('color',new THREE.BufferAttribute(printCols.slice(),3));
+
+// ---------- renderer ----------
+const stage=$('stage');
+let Wd=stage.clientWidth;const Ht=440;
+const renderer=new THREE.WebGLRenderer({canvas:$('gl'),antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(Wd,Ht);renderer.setClearColor(0,0);
+const css2d=new CSS2DRenderer();css2d.setSize(Wd,Ht);css2d.domElement.className='css2d';stage.insertBefore(css2d.domElement,$('legend'));
+const scene=new THREE.Scene();
+const vcam=new THREE.PerspectiveCamera(38,Wd/Ht,0.05,100);vcam.layers.enableAll();vcam.position.set(3.4,2.6,4.6);
+const controls=new OrbitControls(vcam,css2d.domElement);controls.target.copy(C0);controls.enableDamping=true;controls.minDistance=1.2;controls.maxDistance=12;
+let userMoved=false;controls.addEventListener('start',()=>{userMoved=true;});
+scene.add(new THREE.HemisphereLight(0xffffff,0x555555,1.5));
+const sun=new THREE.DirectionalLight(0xffffff,2.0);sun.position.set(3,5,4);scene.add(sun);
+const fill=new THREE.DirectionalLight(0xffffff,0.6);fill.position.set(-4,2,-3);scene.add(fill);
+const H1=o=>{o.traverse(x=>x.layers.set(1));return o;};
+function label(text){const d=document.createElement('div');d.className='lbl';d.textContent=text;const o=new CSS2DObject(d);o.layers.set(1);return o;}
+
+// ---------- room ----------
+const roomGroup=new THREE.Group();scene.add(roomGroup);
+const roomMats=[];
+function rmat(hex){const m=new THREE.MeshStandardMaterial({color:hex,roughness:.85,transparent:true,opacity:1});roomMats.push(m);return m;}
+function rmesh(geo,hex,x,y,z){const m=new THREE.Mesh(geo,rmat(hex));m.position.set(x,y,z);m.userData.label='room';roomGroup.add(m);return m;}
+const table=rmesh(new THREE.BoxGeometry(5.4,0.1,3.4),0x9c7b5b,0.1,-0.05,0);
+const roomRest=[];
+roomRest.push(rmesh(new THREE.PlaneGeometry(6,3.2),DARK?0x5b6270:0xc9cdd4,0.1,1.5,-1.72));
+roomRest.push(rmesh(new THREE.BoxGeometry(1.1,0.75,0.04),0x2f5f80,-0.9,1.6,-1.69));
+roomRest.push(rmesh(new THREE.BoxGeometry(0.7,0.45,0.05),0xc9a44a,-0.9,1.6,-1.66));
+roomRest.push(rmesh(new THREE.CylinderGeometry(0.18,0.14,0.36,24),0xb45f3c,-1.75,0.18,-0.95));
+{const m=rmesh(new THREE.IcosahedronGeometry(0.38,1),0x4d8b55,-1.75,0.62,-0.95);m.material.flatShading=true;roomRest.push(m);}
+roomRest.push(rmesh(new THREE.BoxGeometry(0.75,0.12,0.5),0x7a3b52,1.75,0.06,-0.85));
+roomRest.push(rmesh(new THREE.BoxGeometry(0.7,0.12,0.46),0x2e6b6b,1.73,0.18,-0.83));
+roomRest.push(rmesh(new THREE.CylinderGeometry(0.14,0.14,0.28,24),0xdedede,-1.35,0.14,1.05));
+roomRest.push(rmesh(new THREE.BoxGeometry(0.9,0.02,0.6),0xe8e3d6,1.3,0.01,0.9));
+
+// ---------- object + hand ----------
+const objGroup=new THREE.Group();objGroup.position.copy(C0);scene.add(objGroup);
+const objInner=new THREE.Group();objInner.position.copy(C0).multiplyScalar(-1);objGroup.add(objInner);
+const objMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.55});
+const objMesh=new THREE.Mesh(starGeo,objMat);objMesh.userData.label='obj';objInner.add(objMesh);
+const handGroup=new THREE.Group();objInner.add(handGroup);
+const skin=new THREE.MeshStandardMaterial({color:0xd8a27f,roughness:.7});
+function capMesh(a,b,r){const A=V3(...a),B=V3(...b);const L=A.distanceTo(B);const m=new THREE.Mesh(new THREE.CapsuleGeometry(r,L,6,14),skin);m.position.copy(A).add(B).multiplyScalar(.5);m.quaternion.setFromUnitVectors(V3(0,1,0),B.clone().sub(A).normalize());m.userData.label='hand';return m;}
+FING.forEach(f=>handGroup.add(capMesh(...f)));handGroup.add(capMesh(...THUMB));
+{const m=new THREE.Mesh(new THREE.BoxGeometry(PALM[1][0]*2,PALM[1][1]*2,PALM[1][2]*2),skin);m.position.set(...PALM[0]);m.userData.label='hand';handGroup.add(m);}
+const handLbl=label('hand · label 2, masked out');handLbl.position.set(0.1,-0.15,0.5);handGroup.add(handLbl);
+
+// ---------- phone ----------
+const phone=new THREE.Group();scene.add(phone);
+function frustumGeo(s){const w=0.16*s,h=0.12*s,d=0.28*s;const P=[0,0,0,-w,-h,d,0,0,0,w,-h,d,0,0,0,w,h,d,0,0,0,-w,h,d,-w,-h,d,w,-h,d,w,-h,d,w,h,d,w,h,d,-w,h,d,-w,h,d,-w,-h,d,-w*.45,h*1.08,d,0,h*1.5,d,0,h*1.5,d,w*.45,h*1.08,d];const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(P,3));return g;}
+const phoneBody=new THREE.Mesh(new THREE.BoxGeometry(0.34,0.17,0.025),new THREE.MeshStandardMaterial({color:0x2a2a2e,roughness:.4}));phoneBody.position.z=-0.02;phone.add(phoneBody);
+const phoneFr=new THREE.LineSegments(frustumGeo(1.5),new THREE.LineBasicMaterial({color:K.prep.c}));phone.add(phoneFr);
+const phoneLbl=label('iPhone');phoneLbl.position.set(0,0.2,0);phone.add(phoneLbl);H1(phone);
+const pcam=new THREE.PerspectiveCamera(50,4/3,0.05,30);pcam.layers.set(0);scene.add(pcam);
+
+// ---------- camera poses (object frame), per mode ----------
+const NC=36;const Y=V3(0,1,0),X=V3(1,0,0);
+const PW=V3(0,0.78,2.7);
+function qHand(s,out=new THREE.Quaternion()){const qy=new THREE.Quaternion().setFromAxisAngle(Y,s*Math.PI*2*0.92);const qx=new THREE.Quaternion().setFromAxisAngle(X,0.72*Math.sin(s*Math.PI*3));return out.copy(qx).multiply(qy);}
+function standPose(s){const th=s*470*Math.PI/180,el=(25+8*Math.sin(3*th))*Math.PI/180,R=2.6;return {pos:V3(C0.x+R*Math.cos(el)*Math.sin(th),C0.y+R*Math.sin(el),C0.z+R*Math.cos(el)*Math.cos(th)),up:V3(0,1,0)};}
+function handPose(s){const inv=qHand(s).invert();return {pos:PW.clone().sub(C0).applyQuaternion(inv).add(C0),up:V3(0,1,0).applyQuaternion(inv)};}
+const MD={};
+function rnd(seed){let s=seed>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
+function modeData(m){if(MD[m])return MD[m];const D={};const R=rnd(m==='stand'?7:11);
+  D.cams=[];for(let i=0;i<NC;i++){const s=i/(NC-1);const p=m==='stand'?standPose(s):handPose(s);const o=new THREE.Object3D();o.position.copy(p.pos);o.up.copy(p.up);o.lookAt(C0);D.cams.push({pos:p.pos,up:p.up,q:o.quaternion.clone(),dir:p.pos.clone().sub(C0).normalize()});}
+  // pairs
+  const pr=[];const anchors=new Set([0,6,12,18,24,30,35]);
+  for(let i=0;i<NC;i++)for(let j=i+1;j<NC;j++){
+    if(m==='stand'){const a=D.cams[i].dir.angleTo(D.cams[j].dir)*180/Math.PI;if(a<45||j-i===1)pr.push([i,j,0]);}
+    else{let k=0;if(j-i===1)k=1;else if(anchors.has(i)&&anchors.has(j))k=1;else if((anchors.has(j)&&j-i<=12)||(anchors.has(i)&&j-i<=12))k=1;pr.push([i,j,k?0:1]);}}
+  pr.sort((a,b)=>a[2]-b[2]||(a[0]+a[1])-(b[0]+b[1]));D.pairs=pr;D.nFirst=pr.filter(p=>p[2]===0).length;
+  // features
+  const P=starGeo.attributes.position,N=starGeo.attributes.normal;D.fo=[];
+  const want=m==='stand'?330:110;let guard=0;
+  while(D.fo.length<want&&guard++<20000){const i=Math.floor(R()*NV);const x=P.getX(i),y=P.getY(i),z=P.getZ(i);if(m==='stand'&&y<0.1)continue;if(m==='hand'&&sdHand(x,y,z)<0.09)continue;D.fo.push({p:V3(x,y,z),n:V3(N.getX(i),N.getY(i),N.getZ(i))});}
+  D.fr=[];if(m==='stand'){const add=(x,y,z,n)=>D.fr.push({p:V3(x,y,z),n});
+    for(let i=0;i<430;i++){const x=-2.4+R()*5,z=-1.6+R()*3.2;if((x-0.1)**2+z*z<0.4)continue;add(x,0.002,z,V3(0,1,0));}
+    for(let i=0;i<220;i++)add(-2.8+R()*5.8,0.05+R()*2.9,-1.71,V3(0,0,1));
+    for(let i=0;i<120;i++)add(-1.45+R()*1.1,1.23+R()*0.74,-1.64,V3(0,0,1));
+    for(let i=0;i<80;i++){const a=R()*Math.PI*2,b=(R()-.5)*Math.PI;const n=V3(Math.cos(a)*Math.cos(b),Math.sin(b),Math.sin(a)*Math.cos(b));add(-1.75+n.x*.39,0.62+n.y*.39,-0.95+n.z*.39,n);}
+    for(let i=0;i<70;i++)add(1.4+R()*.7,0.245,-1.07+R()*.46,V3(0,1,0));}
+  // per-feature: which camera saw it first
+  const feats=[...D.fo,...D.fr];for(const f of feats){let best=-1,bi=0;for(let i=0;i<NC;i++){const v=D.cams[i].pos.clone().sub(f.p).normalize().dot(f.n);if(v>best){best=v;bi=i;}}f.cam=bi;f.j=V3(R()-.5,R()-.5,R()-.5).normalize();}
+  D.feats=feats;
+  // failed registrations (in hand): 276/299
+  D.failed=m==='hand'?new Set([9,21,30]):new Set();
+  D.badView=m==='hand'?15:-1;
+  MD[m]=D;return D;}
+
+// ---------- helper objects in the object frame ----------
+const camsPivot=new THREE.Group();camsPivot.position.copy(C0);scene.add(camsPivot);
+const camsInner=new THREE.Group();camsInner.position.copy(C0).multiplyScalar(-1);camsPivot.add(camsInner);
+const frs=[];for(let i=0;i<NC;i++){const f=new THREE.LineSegments(frustumGeo(1),new THREE.LineBasicMaterial({color:K.muted.c,transparent:true,opacity:.9}));camsInner.add(f);frs.push(f);}H1(camsPivot);
+function placeCams(D){D.cams.forEach((c,i)=>{frs[i].position.copy(c.pos);frs[i].quaternion.copy(c.q);frs[i].scale.setScalar(1);});}
+
+// trail (in-hand record): camera positions in the object's frame, rotates with the object
+const trailGeo=new THREE.BufferGeometry();trailGeo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(400*3),3));
+const trail=new THREE.Line(trailGeo,new THREE.LineDashedMaterial({color:K.prep.c,dashSize:.06,gapSize:.05}));objInner.add(trail);H1(trail);
+{const a=trailGeo.attributes.position;for(let i=0;i<400;i++){const p=handPose(i/399).pos;a.setXYZ(i,p.x,p.y,p.z);}trail.computeLineDistances();}
+
+// points
+function ptsObj(n,size,color){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));g.setAttribute('color',new THREE.BufferAttribute(new Float32Array(n*3),3));const m=new THREE.PointsMaterial({size,vertexColors:true,sizeAttenuation:true,transparent:true,depthWrite:false});const p=new THREE.Points(g,m);p.frustumCulled=false;H1(p);return p;}
+const featObj=ptsObj(400,0.035);objInner.add(featObj);
+const featRoom=ptsObj(1000,0.035);roomGroup.add(featRoom);
+const sparse=ptsObj(1400,0.035);camsInner.add(sparse);
+const depthPts=ptsObj(NC*240,0.026);camsInner.add(depthPts);
+const lidarPts=ptsObj(80,0.04);scene.add(lidarPts);
+function segs(n,mat){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*6),3));g.setAttribute('color',new THREE.BufferAttribute(new Float32Array(n*6),3));const l=new THREE.LineSegments(g,mat||new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.55}));l.frustumCulled=false;H1(l);return l;}
+const pairLines=segs(700,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.3}));camsInner.add(pairLines);
+const corrLines=segs(40,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.9}));camsInner.add(corrLines);
+const lidarLines=segs(80,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.5}));scene.add(lidarLines);
+const scaleRays=segs(60,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.6}));camsInner.add(scaleRays);
+// ruler
+const ruler=new THREE.Group();{const P=[-0.62,0,0.62,0.9,0,0.62];for(let x=-0.6;x<=0.9;x+=0.1){P.push(x,0,0.62,x,0.06,0.62);}const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(P,3));ruler.add(new THREE.LineSegments(g,new THREE.LineBasicMaterial({color:K.fg.c})));const l=label('size in mm, from LiDAR');l.position.set(0.14,-0.1,0.62);ruler.add(l);}objInner.add(ruler);H1(ruler);
+
+// voxels
+const VS=0.06,G0=V3(-0.80,-0.30,-0.56),NX=30,NY=26,NZ=19,NVOX=NX*NY*NZ;
+const vox=new THREE.InstancedMesh(new THREE.BoxGeometry(VS*.9,VS*.9,VS*.9),new THREE.MeshStandardMaterial({color:0xffffff,roughness:.6}),NVOX);vox.frustumCulled=false;camsInner.add(vox);H1(vox);
+const vc=[];for(let k=0;k<NVOX;k++){const i=k%NX,j=Math.floor(k/NX)%NY,l=Math.floor(k/(NX*NY));vc.push(V3(G0.x+(i+.5)*VS,G0.y+(j+.5)*VS,G0.z+(l+.5)*VS));}
+const vsd=vc.map(p=>sdf(p.x,p.y,p.z));
+const HULLV=[0,4,9,13,18,22,27,31];
+function hullData(D){if(D.hull)return D.hull;const hand=mode==='hand';const rm=new Int16Array(NVOX).fill(999);
+  HULLV.forEach((ci,k)=>{if(ci===D.badView)return;const c=D.cams[ci].pos;for(let v=0;v<NVOX;v++){if(rm[v]!==999)continue;const p=vc[v];let dx=p.x-c.x,dy=p.y-c.y,dz=p.z-c.z;const L=Math.hypot(dx,dy,dz);if(!lineHits(c.x,c.y,c.z,dx/L,dy/L,dz/L,hand))rm[v]=k;}});
+  // stereo carve: outside the surface and seen from >=3 cameras
+  const carve=new Uint8Array(NVOX),junk=new Uint8Array(NVOX);const cand=[];
+  for(let v=0;v<NVOX;v++){if(rm[v]!==999||vsd[v]<=VS*0.3)continue;const p=vc[v];let n=0;for(let i=0;i<NC&&n<3;i+=1){const c=D.cams[i].pos;if(visible(c.x,c.y,c.z,p.x,p.y,p.z,hand,!hand))n++;}
+    if(n>=3){carve[v]=1;cand.push(v);}else junk[v]=p.y<0&&!hand?2:1;}
+  cand.sort((a,b)=>vsd[b]-vsd[a]);const ct=new Float32Array(NVOX).fill(1e9);cand.forEach((v,r)=>ct[v]=r/cand.length);
+  D.hull={rm,carve,junk,ct,nHull:rm.reduce((a,r)=>a+(r===999),0)};return D.hull;}
+const _m=new THREE.Matrix4(),_q=new THREE.Quaternion(),_s=new THREE.Vector3();
+function setVox(fn){let n=0;for(let v=0;v<NVOX;v++){const r=fn(v);let sc=r?r[0]:0;if(sc>0)n++;_s.setScalar(sc);_m.compose(vc[v],_q,_s);vox.setMatrixAt(v,_m);if(r)vox.setColorAt(v,r[1]);}vox.instanceMatrix.needsUpdate=true;if(vox.instanceColor)vox.instanceColor.needsUpdate=true;return n;}
+
+// stereo depth samples per camera
+function depthData(D){if(D.depth)return D.depth;const hand=mode==='hand';const R=rnd(5);const out=[];
+  for(let i=0;i<NC;i++){const c=D.cams[i].pos;const arr=[];let g=0;while(arr.length<200&&g++<900){const tgt=V3(C0.x+(R()-.5)*1.6,C0.y+(R()-.5)*1.0,C0.z+(R()-.5)*0.9);const d=tgt.sub(c).normalize();const h=trace(c.x,c.y,c.z,d.x,d.y,d.z,hand);if(!h||h.hand)continue;const p=c.clone().addScaledVector(d,h.t);if(!hand&&p.y<0.01)continue;arr.push([p,h.t]);}out.push(arr);}
+  D.depth=out;return out;}
+// final mesh with support classes
+const finalMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.55,side:THREE.DoubleSide});
+const finalMesh=new THREE.Mesh(new THREE.BufferGeometry(),finalMat);scene.add(finalMesh);
+const cutMesh=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial({color:K.muted.c,wireframe:true,transparent:true,opacity:.25}));scene.add(cutMesh);H1(cutMesh);
+const priorGhost=new THREE.Mesh(starGeo,new THREE.MeshBasicMaterial({color:K.shape.c,wireframe:true,transparent:true,opacity:.18}));priorGhost.scale.setScalar(1.0);camsInner.add(priorGhost);H1(priorGhost);
+function meshData(D){if(D.mesh)return D.mesh;const hand=mode==='hand';const P=starGeo.attributes.position,N=starGeo.attributes.normal;const cls=new Uint8Array(NV);
+  for(let i=0;i<NV;i++){const x=P.getX(i),y=P.getY(i),z=P.getZ(i);if(!hand&&y<0.1){cls[i]=2;continue;}if(hand&&sdHand(x,y,z)<0.09){cls[i]=1;continue;}
+    let n=0;const nx=N.getX(i),ny=N.getY(i),nz=N.getZ(i);for(let k=0;k<NC&&n<3;k++){const c=D.cams[k].pos;const dx=c.x-x,dy=c.y-y,dz=c.z-z;if(dx*nx+dy*ny+dz*nz<0.15*Math.hypot(dx,dy,dz))continue;if(visible(c.x,c.y,c.z,x+nx*0.02,y+ny*0.02,z+nz*0.02,hand,!hand))n++;}cls[i]=n>=3?0:1;}
+  const idx=starGeo.index.array;const keep=[],cut=[];for(let t=0;t<idx.length;t+=3){const a=idx[t],b=idx[t+1],c=idx[t+2];(cls[a]===2||cls[b]===2||cls[c]===2?cut:keep).push(a,b,c);}
+  const sup=new Float32Array(NV*3);const cc=[K.stereo.c,K.shape.c,K.muted.c];for(let i=0;i<NV;i++)cc[cls[i]].toArray(sup,i*3);
+  const counts=[0,0,0];for(let i=0;i<NV;i++)counts[cls[i]]++;
+  D.mesh={keep,cut,sup,counts};return D.mesh;}
+let meshView='support';
+function showFinal(D){const M=meshData(D);const g=new THREE.BufferGeometry();g.setAttribute('position',starGeo.attributes.position);g.setAttribute('normal',starGeo.attributes.normal);g.setAttribute('color',new THREE.BufferAttribute(meshView==='support'?M.sup:printCols,3));g.setIndex(M.keep);finalMesh.geometry.dispose();finalMesh.geometry=g;
+  const g2=new THREE.BufferGeometry();g2.setAttribute('position',starGeo.attributes.position);g2.setIndex(M.cut);cutMesh.geometry.dispose();cutMesh.geometry=g2;}
+
+// ---------- inset renderers ----------
+const rgbR=new THREE.WebGLRenderer({canvas:$('rgb'),antialias:true});rgbR.setPixelRatio(Math.min(devicePixelRatio,2));rgbR.setClearColor(DARK?0x23262c:0xdfe2e7,1);
+const labR=new THREE.WebGLRenderer({canvas:$('lab'),antialias:true});labR.setPixelRatio(Math.min(devicePixelRatio,2));labR.setClearColor(0x4b4f57,1);
+const LM={obj:new THREE.MeshBasicMaterial({color:K.feat.c}),hand:new THREE.MeshBasicMaterial({color:K.hand.c}),room:new THREE.MeshBasicMaterial({color:0x6b7079})};
+const labelled=[];scene.traverse(o=>{if(o.isMesh&&o.userData.label)labelled.push(o);});
+function swapLabels(on){for(const o of labelled){if(on){o.userData.orig=o.material;o.material=LM[o.userData.label];}else if(o.userData.orig){o.material=o.userData.orig;}}}
+let insetSize=[280,210];
+function setInset(kind){const cam=['cam','labels','features'].includes(kind);$('camrow').style.display=cam?'flex':'none';$('labwrap').style.display=kind==='labels'?'flex':'none';
+  $('c2d').style.display=['strip','matrix'].includes(kind)?'block':'none';$('counter').style.display=['counter','toggle'].includes(kind)?'block':'none';$('toggle').style.display=kind==='toggle'?'flex':'none';
+  if(cam){insetSize=kind==='labels'?[136,102]:[280,210];rgbR.setSize(...insetSize);labR.setSize(...insetSize);const o=$('ovl');o.width=insetSize[0]*2;o.height=insetSize[1]*2;o.style.width=insetSize[0]+'px';o.style.height=insetSize[1]+'px';o.getContext('2d').clearRect(0,0,o.width,o.height);}
+  $('rgbcap').textContent=kind==='features'?'ALIKED features in this image':'What the phone sees';}
+
+// ---------- steps ----------
+const fmt=s=>s<1?'<1 s':s<60?Math.round(s)+' s':`${Math.floor(s/60)}m ${String(Math.round(s%60)).padStart(2,'0')}s`;
+const T={stand:{record:65,ingest:111,segment:250,features:[31.3,13.9],matching:[1378.6,529.7],solve:[484,453.3],scale:0.5,hull:17.5,stereo:[434.2,14.4],prior:[138.9,124.3],mesh:29.5},
+         hand:{record:65,ingest:127,segment:242,features:[17.6,15.7],matching:[416,48.3],solve:[225.3,525.9],scale:0.8,hull:23.3,stereo:[397.3,14.9],prior:[119.4,136.6],mesh:24.4}};
+const STEPS=[
+ {k:'record',name:'Record',inset:'cam',view:'world',
+  txt:{stand:'You walk round the object with the phone. The object never moves, so every frame sees it from a new direction. The phone logs its <b>own rotation</b> with the gyro, which keeps growing past 360° here.',
+       hand:'The phone stays almost still while your hand turns the object. Seen from the object, the camera travels round it. The dashed trail is where the camera sits <b>in the object’s own frame</b>, and it turns with the object. The solver uses this later.'},
+  chips:['65 s','~1,960 frames','RGB 4032×3024 · 30 fps','LiDAR 320×240','gyro attitude'],
+  legend:[['prep','phone + camera view'],['muted','frames captured']]},
+ {k:'ingest',name:'Ingest',inset:'strip',view:'world',
+  txt:{stand:'The PC decodes the video and pairs every RGB frame with the LiDAR depth taken at the same moment (0 ms offset; the red rays are one frame’s depth samples). It keeps <b>1,200 tracking frames</b> for segmentation and <b>300 working images</b> for the model.',
+       hand:'The PC decodes the video and pairs every RGB frame with the LiDAR depth taken at the same moment (0 ms offset; the red rays are one frame’s depth samples). It keeps <b>1,200 tracking frames</b> for segmentation and <b>300 working images</b> for the model.'},
+  chips:['1,960 → 1,200 → 300','depth paired by time'],legend:[['prep','LiDAR depth samples']]},
+ {k:'segment',name:'Segment',inset:'labels',view:'world',
+  txt:{stand:'You tapped the object once. <b>SAM2.1</b> tracks it through all 1,200 tracking frames, helped by an online colour model, and <b>GroundingDINO</b> finds hands. Every pixel gets a label: <b>1 object</b>, <b>2 hand/occluder</b>, <b>0 background</b>, 3 uncertain edge. Then 300 images, labels and depth points are published as one dataset.',
+       hand:'You tapped the object once. <b>SAM2.1</b> tracks it through all 1,200 tracking frames, even as it turns and the fingers move over it. <b>GroundingDINO</b> finds the hand. Every pixel gets a label: <b>1 object</b>, <b>2 hand/occluder</b>, <b>0 background</b>, 3 uncertain edge.'},
+  chips:['SAM2.1 tracker','GroundingDINO hands','~0.16 s / frame'],legend:[['feat','1 · object'],['hand','2 · hand / occluder'],['muted','0 · background']]},
+ {k:'features',name:'Features',inset:'features',view:'world',
+  txt:{stand:'<b>ALIKED</b> finds distinctive points (specks, print lines, eyes, corners) in each image at up to 1600 px. A standing object stands still with the room, so features come from the <b>object and the room</b>: table, wall, picture, plant. Median <b>3,886 per image</b>.',
+       hand:'Only the <b>object’s pixels</b> count. The room and the hand move against the object, so their features would mislead the solver, and they are masked out. Median <b>350 per image</b>, 11× fewer.'},
+  chips:{stand:['3,886 / image','object + room'],hand:['350 / image','object only']},legend:[['feat','feature point']]},
+ {k:'matching',name:'Match pairs',inset:'matrix',view:'obj',
+  txt:{stand:'<b>LightGlue</b> finds the same features in two images. Not every pair: the gyro says which way each image looked, and only pairs looking from directions <b>under 45° apart</b> (plus near neighbours in time) are matched. That is 16,124 of 44,551 pairs. At ~3,900 features a side this is the costliest step.',
+       hand:'The gyro can’t pick pairs here: the object turned, not the phone. Instead <b>anchor pairs</b>: 40 views spread in time are matched with each other, and every view with its neighbours and nearby anchors (2,509 pairs). Your scan’s first build was <b>refused</b>, so ScanForge matched <b>all 44,551</b> pairs (orange) and solved again.'},
+  chips:{stand:['16,124 pairs (36 %)','~85 ms / pair'],hand:['2,509 anchor pairs','+ all 44,551 retry','~9 ms / pair']},legend:[['feat','matched pair'],['hand','retry: all pairs'],['fg','shared features of one pair']]},
+ {k:'solve',name:'Solve cameras',inset:'counter',view:'obj',
+  txt:{stand:'COLMAP’s incremental mapper starts from two well-matched images, triangulates their shared points, then adds <b>one image at a time</b>, placing each from points it already sees. <b>Bundle adjustment</b> keeps nudging all cameras and points until each point lands within ~1.3 px. Finally the gyro checks the result: rotations within 1°, gravity within 8°.',
+       hand:'Same mapper, but in the <b>object’s frame</b>: the cameras come out orbiting a still object, so the hand and phone motion don’t matter. It took 3 mapper runs (anchors, then all pairs). 276 of 299 images registered (grey = not placed). No gyro check is possible.'},
+  chips:{stand:['1 mapper run','299 / 299 placed','76,023 points','1.31 px'],hand:['3 mapper runs','276 / 299 placed','6,903 points','1.38 px']},legend:[['solve','placed camera'],['feat','sparse 3D point'],['muted','not placed']]},
+ {k:'scale',name:'Scale',inset:'counter',view:'near',
+  txt:{stand:'Structure from motion has <b>no units</b>, so the model could be any size. LiDAR measures metres. Per frame it takes the median LiDAR depth ÷ SfM depth at the sparse points, then the median over all frames gives <b>metres per unit</b>. This is LiDAR’s only geometric job: its ~4–5 mm noise is too coarse for shape.',
+       hand:'Structure from motion has <b>no units</b>, so the model could be any size. LiDAR measures metres. Per frame it takes the median LiDAR depth ÷ SfM depth at the sparse points, then the median over all frames gives <b>metres per unit</b>. This is LiDAR’s only geometric job: its ~4–5 mm noise is too coarse for shape.'},
+  chips:['median of medians','block-resampled uncertainty'],legend:[['prep','LiDAR depth rays']]},
+ {k:'hull',name:'Outline hull',inset:'counter',view:'near',
+  txt:{stand:'Each view’s object outline says “the object is inside this cone”. Voxels outside any view’s cone are removed. Outlines can’t see dents, so the neck stays filled. <b>No view sees under the table</b>, so the hull reaches below it. Fewer than half the views agreeing means <b>no model</b>.',
+       hand:'Each view’s object outline says “the object is inside this cone”. Voxels outside any cone are removed, while hand pixels abstain, so the hull stays fat under the fingers. One view’s outline <b>disagreed</b> (red) and stopped voting: 276 → <b>268 trusted</b>. Fewer than half agreeing means <b>no model</b>.'},
+  chips:['~0.3 mm voxels (coarse here)','occluder pixels abstain'],legend:[['shape','hull voxel'],['shape','voting view'],['bad','removed / distrusted']]},
+ {k:'stereo',name:'Stereo depth',inset:'counter',view:'near',
+  txt:{stand:'COLMAP <b>PatchMatch</b> estimates a depth for every object pixel in 120 views: a photometric pass, then a geometric consistency pass. Depth maps are fused. Where ≥ 3 views agree the surface lies further in, the hull is <b>carved</b> and the neck dent appears. Stereo may only carve, never add. A gate checks it against the sparse points (≤ 0.70 mm).',
+       hand:'COLMAP <b>PatchMatch</b> estimates a depth for every object pixel in 120 views: a photometric pass, then a geometric consistency pass. Depth maps are fused. Where ≥ 3 views agree the surface lies further in, the hull is <b>carved</b>. Under the fingers no view sees the surface, so the hull stays there. Stereo may only carve, never add.'},
+  chips:['120 views','2 passes','≥ 3 views to carve','gate 0.70 mm'],legend:[['stereo','depth sample (colour = distance)'],['shape','remaining voxels']]},
+ {k:'prior',name:'Shape prior',inset:'counter',view:'near',
+  txt:{stand:'<b>Hunyuan3D-Omni</b> guesses a complete shape from one photo plus 2,048 measured points (wireframe). The default merge <b>intersects</b>: keep only what both the guess and the views hold solid. Outline junk (red) goes. Measured surface stays exactly as stereo made it. <b>It never adds material.</b> Below the table (grey) nothing was ever seen.',
+       hand:'<b>Hunyuan3D-Omni</b> guesses a complete shape from one photo plus 2,048 measured points (wireframe). The default merge <b>intersects</b>: keep only what both the guess and the views hold solid. The outline junk left under the fingers (red) goes. Measured surface stays exactly as stereo made it. <b>It never adds material.</b>'},
+  chips:['1 photo + 2,048 pts','merge = intersect'],legend:[['shape','prior guess'],['bad','junk removed'],['muted','never seen']]},
+ {k:'mesh',name:'Mesh & export',inset:'toggle',view:'near',
+  txt:{stand:'Marching cubes turns voxels into a mesh. <b>Every vertex records its evidence</b>: stereo (≥ 3 views measured it within ~1 mm), outline only, or unseen. The underside touched the table and is <b>cut open</b>: 30 % of the outline area, flagged in the report. Colour is a robust average of the views that see each vertex.',
+       hand:'Marching cubes turns voxels into a mesh. <b>Every vertex records its evidence</b>: stereo (≥ 3 views measured it within ~1 mm), outline only, or unseen. Turning in the hand showed the bottom too, so the model <b>closes all round</b>. Under the fingers it is outline only. Colour is a robust average of the views that see each vertex.'},
+  chips:['GLB (m, Y-up)','STL (mm)','PLY','report.json'],legend:[['stereo','stereo-measured'],['shape','outline only'],['muted','unseen / cut']]},
+];
+// build dots
+STEPS.forEach((s,i)=>{const b=document.createElement('button');b.textContent=i+1;b.title=s.name;b.onclick=()=>go(i);$('dots').appendChild(b);});
+let step=0,t=0,tour=false,tourT=0;
+const D0=()=>modeData(mode);
+
+// visibility helpers
+const ALL={room:roomGroup,featObj,featRoom,sparse,depthPts,lidarPts,pairLines,corrLines,lidarLines,scaleRays,ruler,vox,cams:camsPivot,phone,trail,hand:handGroup,obj:objMesh,final:finalMesh,cut:cutMesh,prior:priorGhost};
+function show(list){for(const k in ALL)ALL[k].visible=list.includes(k);}
+function roomFade(a){roomMats.forEach(m=>{m.opacity=a;m.depthWrite=a>0.9;});}
+const views={world:{stand:[3.6,2.7,4.8],hand:[3.3,1.9,4.6]},obj:{stand:[3.9,3.4,5.2],hand:[3.7,2.9,4.8]},near:{stand:[2.1,1.6,2.7],hand:[2.1,1.4,2.7]}};
+let camAnim=null;
+function go(i,keepCam){step=(i+STEPS.length)%STEPS.length;t=0;tourT=0;enter(keepCam);}
+function enter(keepCam){const s=STEPS[step],D=D0();swapLabels(false);placeCams(D);
+  objGroup.quaternion.identity();objGroup.scale.setScalar(1);camsPivot.scale.setScalar(1);roomGroup.position.set(0,mode==='hand'?-1.0:0,0);roomFade(1);table.visible=true;roomRest.forEach(m=>m.visible=true);handLbl.visible=false;
+  [...$('dots').children].forEach((b,k)=>{b.classList.toggle('on',k===step);b.style.background=k===step?K[STAGE[STEPS[k].k]].s:'transparent';});
+  $('kick').innerHTML=`<i style="background:${K[STAGE[s.k]].s}"></i>Step ${step+1} of ${STEPS.length} · ${mode==='stand'?'standing on a table':'turned in the hand'}`;
+  $('ttl').textContent=s.name;$('body').innerHTML=s.txt[mode];
+  const ch=Array.isArray(s.chips)?s.chips:s.chips[mode];$('chips').innerHTML=ch.map(c=>`<span class="chip">${c}</span>`).join('');
+  const tm=T[mode][s.k];$('time').innerHTML=s.k==='record'?`<span>On the phone: <b>65 s</b> of recording</span>`:Array.isArray(tm)?`<span>Stock: <b>${fmt(tm[0])}</b></span><span>accelerated COLMAP: <b>${fmt(tm[1])}</b></span>`:`<span>PC: <b>${fmt(tm)}</b></span>`;
+  $('legend').innerHTML=s.legend.map(([c,l])=>`<div><i style="background:${K[c].s}"></i>${l}</div>`).join('');
+  setInset(s.inset);$('live').textContent='';
+  const H=mode==='hand';
+  // per-step visibility
+  if(['record','ingest','segment','features'].includes(s.k)){
+    show(['room','obj','phone',...(H?['hand','trail']:['cams']),...(s.k==='ingest'?['lidarPts','lidarLines']:[]),...(s.k==='features'?['featObj',...(H?[]:['featRoom'])]:[])]);
+    handLbl.visible=H&&s.k!=='record';if(H&&s.k==='features'){roomFade(0.22);}
+    if(s.k==='segment')swapLabels(true);
+    fillFeat(D);
+  } else if(s.k==='matching'){show(['obj','cams','pairLines','corrLines',...(H?[]:['room','featRoom'])]);if(!H)roomFade(0.35);fillPairs(D);}
+  else if(s.k==='solve'){show(['cams','sparse',...(H?[]:['room'])]);if(!H){roomFade(0.25);}}
+  else if(s.k==='scale'){show(['obj','cams','scaleRays','ruler',...(H?[]:['room'])]);if(!H){roomRest.forEach(m=>m.visible=false);roomFade(.5);}fillScale(D);}
+  else if(s.k==='hull'||s.k==='stereo'||s.k==='prior'){show(['vox','cams',...(s.k==='stereo'?['depthPts']:[]),...(s.k==='prior'?['prior']:[]),...(H?[]:['room'])]);if(!H){roomRest.forEach(m=>m.visible=false);roomFade(.18);}
+    $('counter').innerHTML='<div class="n">…</div><div class="s">computing</div>';}
+  else if(s.k==='mesh'){show(['final','cut',...(H?[]:['room'])]);if(!H){roomRest.forEach(m=>m.visible=false);roomFade(.35);}
+    $('toggle').innerHTML=`<button data-v="support" class="${meshView==='support'?'on':''}">Evidence</button><button data-v="colour" class="${meshView==='colour'?'on':''}">Colour</button>`;
+    [...$('toggle').children].forEach(b=>b.onclick=()=>{meshView=b.dataset.v;enter(true);});
+    const M=meshData(D);showFinal(D);const tot=M.counts[0]+M.counts[1]+M.counts[2];
+    $('counter').innerHTML=`<div class="s" style="margin-bottom:6px">share of model surface (this demo)</div><div style="display:flex;gap:14px;justify-content:center">${[['stereo','stereo',0],['shape','outline',1],['muted',H?'unseen':'cut open',2]].map(([c,l,k])=>`<div><div class="n" style="font-size:20px;color:${K[c].s}">${Math.round(M.counts[k]/tot*100)}%</div><div class="s">${l}</div></div>`).join('')}</div>`;}
+  for(const v of frs){v.material.color.copy(K.muted.c);v.visible=true;v.scale.setScalar(1);}
+  // camera
+  if(!keepCam){const p=views[s.view][mode];camAnim={from:vcam.position.clone(),to:V3(...p),ft:controls.target.clone(),tt:s.view==='world'&&H?V3(0.1,0.45,0.6):C0.clone(),t:0};userMoved=false;}
+  timeline();}
+
+// fill helpers
+function fillFeat(D){const a=featObj.geometry.attributes,b=featRoom.geometry.attributes;D.fo.forEach((f,i)=>{a.position.setXYZ(i,f.p.x+f.n.x*.012,f.p.y+f.n.y*.012,f.p.z+f.n.z*.012);K.feat.c.toArray(a.color.array,i*3);});featObj.geometry.setDrawRange(0,D.fo.length);a.position.needsUpdate=a.color.needsUpdate=true;
+  D.fr.forEach((f,i)=>{b.position.setXYZ(i,f.p.x+f.n.x*.012,f.p.y+f.n.y*.012,f.p.z+f.n.z*.012);K.feat.c.toArray(b.color.array,i*3);});featRoom.geometry.setDrawRange(0,D.fr.length);b.position.needsUpdate=b.color.needsUpdate=true;}
+function fillPairs(D){const a=pairLines.geometry.attributes;D.pairs.forEach(([i,j,k],n)=>{const p=D.cams[i].pos,q=D.cams[j].pos;a.position.setXYZ(n*2,p.x,p.y,p.z);a.position.setXYZ(n*2+1,q.x,q.y,q.z);const c=k?K.hand.c:K.feat.c;c.toArray(a.color.array,n*6);c.toArray(a.color.array,n*6+3);});a.position.needsUpdate=a.color.needsUpdate=true;pairLines.geometry.setDrawRange(0,0);}
+function fillScale(D){const a=scaleRays.geometry.attributes;let n=0;const R=rnd(3);for(const ci of [2,11,20,29]){const c=D.cams[ci].pos;for(let k=0;k<14;k++){const tg=V3(C0.x+(R()-.5)*1.2,C0.y+(R()-.5)*.8,C0.z+(R()-.5)*.6);const d=tg.sub(c).normalize();const h=trace(c.x,c.y,c.z,d.x,d.y,d.z,mode==='hand');if(!h||h.hand)continue;const p=c.clone().addScaledVector(d,h.t);a.position.setXYZ(n*2,c.x,c.y,c.z);a.position.setXYZ(n*2+1,p.x,p.y,p.z);K.prep.c.toArray(a.color.array,n*6);K.prep.c.toArray(a.color.array,n*6+3);n++;}}a.position.needsUpdate=a.color.needsUpdate=true;scaleRays.geometry.setDrawRange(0,n*2);}
+
+// ---------- per-frame step logic ----------
+const tmpO=new THREE.Object3D();const _v=new THREE.Vector3(),_w=new THREE.Vector3();
+function setPhone(pos,up){phone.position.copy(pos);phone.up.copy(up);phone.lookAt(C0);pcam.position.copy(pos);pcam.up.copy(up);pcam.lookAt(C0);}
+let lidarClock=0;
+function worldTick(dt,D){const H=mode==='hand';const s=(t/10)%1;
+  if(H){qHand(s,objGroup.quaternion);const wob=V3(Math.sin(t*1.7)*.02,Math.sin(t*2.3)*.015,0);setPhone(PW.clone().add(wob),Y);
+    trailGeo.setDrawRange(0,Math.max(2,Math.floor(s*399)));
+    $('live').textContent=`phone turned: ${(2+1.5*Math.abs(Math.sin(t*.6))).toFixed(0)}°  → in hand\nframes: ${Math.floor(s*1960)}`;}
+  else{const p=standPose(s);setPhone(p.pos,p.up);D.cams.forEach((c,i)=>frs[i].visible=i/(NC-1)<=s);
+    $('live').textContent=`phone turned: ${Math.round(s*470)}°  ${s*470>=30?'→ standing':''}\nframes: ${Math.floor(s*1960)}`;}
+  if(STEPS[step].k==='ingest'){lidarClock-=dt;if(lidarClock<=0){lidarClock=0.25;castLidar();}}}
+function castLidar(){pcam.updateMatrixWorld();const a=lidarLines.geometry.attributes,b=lidarPts.geometry.attributes;let n=0;const inv=new THREE.Matrix4().copy(objInner.matrixWorld).invert();const o=pcam.position.clone();
+  for(let gy=0;gy<7;gy++)for(let gx=0;gx<10;gx++){const ndc=V3((gx+.5)/10*2-1+(Math.random()-.5)*.08,(gy+.5)/7*2-1,0.5).unproject(pcam);const d=ndc.sub(o).normalize();
+    // object (in its frame)
+    const lo=o.clone().applyMatrix4(inv),ld=o.clone().add(d).applyMatrix4(inv).sub(lo).normalize();const h=trace(lo.x,lo.y,lo.z,ld.x,ld.y,ld.z,mode==='hand',6);
+    let tt=h?h.t:1e9;const ty=roomGroup.position.y;if(d.y<0){const tp=(ty-o.y)/d.y;if(tp>0&&tp<tt)tt=tp;}if(d.z<0){const tw=(-1.72-o.z)/d.z;if(tw>0&&tw<tt)tt=tw;}if(tt>20)continue;
+    const p=o.clone().addScaledVector(d,tt);a.position.setXYZ(n*2,o.x,o.y,o.z);a.position.setXYZ(n*2+1,p.x,p.y,p.z);K.prep.c.toArray(a.color.array,n*6);K.prep.c.toArray(a.color.array,n*6+3);b.position.setXYZ(n,p.x,p.y,p.z);K.prep.c.toArray(b.color.array,n*3);n++;}
+  a.position.needsUpdate=a.color.needsUpdate=b.position.needsUpdate=b.color.needsUpdate=true;lidarLines.geometry.setDrawRange(0,n*2);lidarPts.geometry.setDrawRange(0,n);}
+// strip inset
+function drawStrip(){const c=$('c2d'),x=c.getContext('2d');const W=c.width,H=c.height;x.clearRect(0,0,W,H);const s=(t/10)%1;
+  x.font='11px '+getComputedStyle(document.body).fontFamily;
+  const rows=[['1,960 recorded',98,1,K.muted.s,.45],['1,200 tracking',98,1.63,K.prep.s,.55],['300 working',98,6.5,K.prep.s,1]];
+  rows.forEach(([lab,n,every,col,al],r)=>{const y=22+r*58;x.fillStyle=K.fg.s;x.fillText(lab,0,y-6);for(let i=0;i<n;i++){const on=Math.floor(i/every)!==Math.floor((i-1)/every)||every===1;if(!on)continue;x.globalAlpha=al;x.fillStyle=col;x.fillRect(i*2.85,y,2,24);}x.globalAlpha=1;});
+  x.fillStyle=K.fg.s;x.fillRect(s*279,12,1.5,170);x.fillStyle=K.muted.s;x.fillText('each tick = 20 recorded frames',0,196);}
+// features inset overlay
+function drawFeatOverlay(D){const o=$('ovl'),x=o.getContext('2d');x.clearRect(0,0,o.width,o.height);pcam.updateMatrixWorld();objInner.updateMatrixWorld(true);const sx=o.width/2,sy=o.height/2;x.fillStyle=K.feat.s;x.strokeStyle='rgba(0,0,0,.5)';
+  const H=mode==='hand';const camL=pcam.position.clone().applyMatrix4(new THREE.Matrix4().copy(objInner.matrixWorld).invert());
+  const draw=(list,toWorld,isObj)=>{for(const f of list){_v.copy(f.p);_w.copy(f.n);let vis;
+      if(isObj){vis=_w.dot(_v.clone().sub(camL).negate())>0&&visible(camL.x,camL.y,camL.z,_v.x+_w.x*.02,_v.y+_w.y*.02,_v.z+_w.z*.02,H,false);_v.applyMatrix4(objInner.matrixWorld);}
+      else{_v.applyMatrix4(roomGroup.matrixWorld);vis=_w.dot(pcam.position.clone().sub(_v))>0;if(vis){const a=_v.clone().applyMatrix4(new THREE.Matrix4().copy(objInner.matrixWorld).invert());vis=visible(camL.x,camL.y,camL.z,a.x,a.y,a.z,false,false);}}
+      if(!vis)continue;_v.project(pcam);if(Math.abs(_v.x)>1||Math.abs(_v.y)>1||_v.z>1)continue;const X=(_v.x+1)*sx,Yp=(1-_v.y)*sy;x.beginPath();x.arc(X,Yp,3.2,0,7);x.fill();x.stroke();}};
+  draw(D.fo,null,true);if(!H)draw(D.fr,null,false);}
+// pair matrix inset
+function drawMatrix(D,reveal){const c=$('c2d'),x=c.getContext('2d');const W=c.width,H=c.height;x.clearRect(0,0,W,H);const S=4.6,ox=4,oy=6;
+  x.globalAlpha=.35;x.fillStyle=K.border.s;x.fillRect(ox,oy,NC*S,NC*S);x.globalAlpha=1;
+  D.pairs.slice(0,reveal).forEach(([i,j,k])=>{x.fillStyle=k?K.hand.s:K.feat.s;x.fillRect(ox+j*S,oy+i*S,S-.6,S-.6);x.fillRect(ox+i*S,oy+j*S,S-.6,S-.6);});
+  x.fillStyle=K.fg.s;x.font='600 11px '+getComputedStyle(document.body).fontFamily;const tx=ox+NC*S+10;
+  x.fillText('view × view',tx,oy+12);x.font='11px '+getComputedStyle(document.body).fontFamily;x.fillStyle=K.muted.s;
+  const lines=mode==='stand'?['band: similar','direction','corners: same side','after a full lap','','real scan:','16,124 / 44,551']:['diagonal: next view','grid: anchors','orange: retry','','real scan:','2,509 anchors','then 44,551'];
+  lines.forEach((l,i)=>x.fillText(l,tx,oy+30+i*15));}
+
+function matchTick(D){const H=mode==='hand';const T0=H?3.2:6;const total=D.pairs.length;let reveal;
+  if(!H)reveal=Math.min(total,Math.floor(total*Math.min(1,t/T0)));else{reveal=t<T0?Math.floor(D.nFirst*t/T0):t<4.4?D.nFirst:Math.min(total,D.nFirst+Math.floor((total-D.nFirst)*(t-4.4)/3.5));}
+  pairLines.geometry.setDrawRange(0,reveal*2);drawMatrix(D,reveal);
+  $('live').textContent=H?(t<T0?'anchor pairs…':t<4.4?'build refused → retry':'matching all pairs'):`pairs under 45°: ${Math.round(16124*reveal/total).toLocaleString()}`;
+  // correspondences for one pair
+  const pi=Math.floor(t/0.9)%Math.max(1,reveal);const pr=D.pairs[pi]||D.pairs[0];const [i,j]=pr;const ci=D.cams[i].pos,cj=D.cams[j].pos;const a=corrLines.geometry.attributes;let n=0;
+  D.cams.forEach((c,k)=>frs[k].material.color.copy(k===i||k===j?K.fg.c:K.muted.c));
+  for(const f of D.fo){if(n>=9)break;if(f.n.dot(ci.clone().sub(f.p))>0.3&&f.n.dot(cj.clone().sub(f.p))>0.3){for(const c of [ci,cj]){a.position.setXYZ(n*2,c.x,c.y,c.z);a.position.setXYZ(n*2+1,f.p.x,f.p.y,f.p.z);K.fg.c.toArray(a.color.array,n*6);K.feat.c.toArray(a.color.array,n*6+3);n++;}}}
+  a.position.needsUpdate=a.color.needsUpdate=true;corrLines.geometry.setDrawRange(0,n*2);
+  if(t>11)t=0;}
+
+function solveTick(D){const H=mode==='hand';const per=0.2;const tt=t;const a=sparse.geometry.attributes;
+  let placed=0;const R=rnd(9);
+  D.cams.forEach((c,i)=>{const f=frs[i];const failed=D.failed.has(i);const rt=0.5+(i<2?0:i*per);
+    const off=V3(R()-.5,R()-.5,R()-.5).multiplyScalar(1.6);const tilt=new THREE.Quaternion().setFromEuler(new THREE.Euler(R()-.5,R()-.5,R()-.5));
+    if(failed){f.visible=tt>rt;f.position.copy(c.pos).add(off.multiplyScalar(.5));f.quaternion.copy(c.q).multiply(tilt);f.material.color.copy(tt>NC*per+0.8?K.bad.c:K.muted.c);return;}
+    if(tt<rt){f.visible=false;return;}f.visible=true;placed++;const k=Math.min(1,(tt-rt)/0.35);const e=1-Math.pow(1-k,3);
+    const ba=0.05*Math.exp(-(tt-rt)*1.2)*Math.sin(tt*9+i);
+    f.position.copy(c.pos).addScaledVector(off,1-e).addScalar(ba);f.quaternion.copy(c.q).multiply(tilt.slice?tilt:new THREE.Quaternion().slerp(tilt,1-e));f.material.color.copy(k<1?K.fg.c:K.solve.c);});
+  let n=0;for(const ft of D.feats){if(n>=1400)break;const rt=0.6+(ft.cam<2?0:ft.cam*per)+0.1;if(tt<rt||D.failed.has(ft.cam)&&tt<NC*per)continue;const A=0.14*Math.exp(-(tt-rt)*1.4)+0.012*Math.exp(-tt*.35);
+    a.position.setXYZ(n,ft.p.x+ft.j.x*A,ft.p.y+ft.j.y*A,ft.p.z+ft.j.z*A);(ft.n.y>0.99&&!D.fo.includes(ft)?K.muted.c:K.feat.c).toArray(a.color.array,n*3);n++;}
+  if(!H){/* room points shown muted */}
+  a.position.needsUpdate=a.color.needsUpdate=true;sparse.geometry.setDrawRange(0,n);
+  const tot=H?276:299;const frac=placed/(NC-D.failed.size);const err=(4.2-(4.2-(H?1.38:1.31))*Math.min(1,tt/(NC*per+1))).toFixed(2);
+  $('counter').innerHTML=`<div class="n">${Math.round(frac*tot)} <span style="font-size:16px;color:var(--muted-foreground)">/ 299</span></div><div class="s">images placed</div><div class="n" style="font-size:20px;margin-top:8px">${err} px</div><div class="s">mean reprojection error (bundle adjustment)</div>`;
+  $('live').textContent=placed<2?'start pair':placed<NC-D.failed.size?'adding images + bundle adjustment':(H?'3 not placed (grey)':'all placed · gyro check ✓');
+  if(t>NC*per+4)t=0;}
+
+function scaleTick(){const k=t<3?1+0.38*Math.sin(t*2.4):1;const s=t<3?k:1;objGroup.scale.setScalar(s);camsPivot.scale.setScalar(s);ruler.visible=t>=3.2;
+  $('counter').innerHTML=t<3.2?`<div class="n">? m</div><div class="s">SfM alone: any size fits the images</div>`:`<div class="n" style="font-size:22px">metres / unit</div><div class="s">= median over frames of<br>median(LiDAR depth ÷ SfM depth)</div>`;
+  $('live').textContent=t<3.2?'unitless model':'metric model';if(t>8)t=0;}
+
+const cHull=K.shape.c.clone(),cBad=K.bad.c.clone(),cGrey=K.muted.c.clone();
+let lastVoxKey='';
+function hullTick(D){const Hd=hullData(D);const per=0.9;const k=Math.floor(t/per),f=(t%per)/per;
+  HULLV.forEach((ci,i)=>{frs[ci].material.color.copy(ci===D.badView&&i<=k?K.bad.c:i===k?K.shape.c:K.muted.c);frs[ci].scale.setScalar(i===k?1.6:1);});
+  const n=setVox(v=>{const r=Hd.rm[v];if(r===999||r>k)return [1,cHull];if(r<k)return null;return [1-f,cBad];});
+  $('counter').innerHTML=`<div class="n">${n.toLocaleString()}</div><div class="s">voxels left of ${NVOX.toLocaleString()}</div><div class="s" style="margin-top:8px">view ${Math.min(k+1,HULLV.length)} of ${HULLV.length} voting${D.badView>=0&&k>=HULLV.indexOf(D.badView)?' · 1 distrusted':''}</div>`;
+  $('live').textContent=k<HULLV.length?`carving with view ${k+1}`:'outline hull done';if(t>HULLV.length*per+3)t=0;}
+const depthCol=new THREE.Color();
+function stereoTick(D){const Hd=hullData(D);const dd=depthData(D);const prog=Math.min(1,t/7);
+  const n=setVox(v=>{if(Hd.rm[v]!==999)return null;if(Hd.carve[v]){if(Hd.ct[v]<prog)return null;}return [1,cHull];});
+  // depth samples: cycle camera triplets
+  const tri=Math.floor(t/0.55);const a=depthPts.geometry.attributes;let m=0;
+  for(let k=0;k<=Math.min(tri,11);k++)for(const ci of [k*3,k*3+1,k*3+2]){if(ci>=NC)continue;for(const [p,d] of dd[ci]){depthCol.setHSL(0.66*Math.min(1,Math.max(0,(d-1.6)/1.6)),.85,.55);a.position.setXYZ(m,p.x,p.y,p.z);depthCol.toArray(a.color.array,m*3);m++;}}
+  a.position.needsUpdate=a.color.needsUpdate=true;depthPts.geometry.setDrawRange(0,m);
+  D.cams.forEach((c,i)=>{const on=Math.floor(i/3)===Math.min(tri,11)&&t<7;frs[i].material.color.copy(on?K.stereo.c:K.muted.c);frs[i].scale.setScalar(on?1.5:1);});
+  $('counter').innerHTML=`<div class="n">${n.toLocaleString()}</div><div class="s">voxels left after carving (from ${Hd.nHull.toLocaleString()} in the hull)</div>`;
+  $('live').textContent=t<7?`depth maps: views ${Math.min(tri,11)*3+1}–${Math.min(tri,11)*3+3}`:'fused & carved';if(t>10)t=0;}
+function priorTick(D){const Hd=hullData(D);const H=mode==='hand';let junk=0;
+  const n=setVox(v=>{if(Hd.rm[v]!==999||Hd.carve[v])return null;const j=Hd.junk[v];if(j===1){junk++;if(t<1)return [1,cHull];if(t<2.4)return [1,cBad];if(t<3)return [1-(t-2.4)/.6,cBad];return null;}if(j===2){return t<1?[1,cHull]:[1,cGrey];}return [1,cHull];});
+  priorGhost.visible=t>0.4;
+  $('counter').innerHTML=`<div class="n" style="color:${K.bad.s}">${junk}</div><div class="s">junk voxels removed by the intersect merge</div><div class="n" style="font-size:20px;margin-top:8px">0</div><div class="s">voxels added</div>`;
+  $('live').textContent=t<1?'prior guess':t<3?'intersect: drop junk':'measured surface unchanged';if(t>7)t=0;}
+
+// ---------- timeline ----------
+function timeline(){const tl=$('tl');tl.innerHTML='';const tm=T[mode];let tot=0;
+  STEPS.forEach((s,i)=>{const v=Array.isArray(tm[s.k])?tm[s.k][0]:tm[s.k];if(s.k!=='record')tot+=v;const d=document.createElement('div');d.style.flexGrow=Math.max(v,28);d.style.flexBasis='0';d.style.background=K[STAGE[s.k]].s;d.className=i===step?'on':'';d.title=`${s.name}: ${fmt(v)}`;const sh=v/(mode==='stand'?2875:1593);d.textContent=sh>0.16?`${s.name} ${fmt(v)}`:sh>0.06?fmt(v):'';d.onclick=()=>go(i);tl.appendChild(d);});
+  $('tlL').textContent='Original scan with stock COLMAP · select a step';$('tlR').textContent=`total ${mode==='stand'?'48m 55s':'27m 15s'}`;}
+
+// ---------- controls ----------
+$('prev').onclick=()=>{tour=false;$('tour').textContent='▶ Tour';go(step-1);};
+$('next').onclick=()=>{tour=false;$('tour').textContent='▶ Tour';go(step+1);};
+$('tour').onclick=()=>{tour=!tour;$('tour').textContent=tour?'❚❚ Tour':'▶ Tour';tourT=0;};
+[...$('mode').children].forEach(b=>b.onclick=()=>{mode=b.dataset.m;[...$('mode').children].forEach(x=>x.classList.toggle('on',x===b));go(step);});
+
+// ---------- loop ----------
+const clock=new THREE.Clock();
+function frame(){const dt=Math.min(clock.getDelta(),0.05);t+=dt;const D=D0();const k=STEPS[step].k;
+  if(tour){tourT+=dt;if(tourT>12){go(step+1);}}
+  if(camAnim&&!userMoved){camAnim.t+=dt/1.2;const e=1-Math.pow(1-Math.min(1,camAnim.t),3);vcam.position.lerpVectors(camAnim.from,camAnim.to,e);controls.target.lerpVectors(camAnim.ft,camAnim.tt,e);if(camAnim.t>=1)camAnim=null;}
+  if(['record','ingest','segment','features'].includes(k))worldTick(dt,D);
+  if(k==='ingest')drawStrip();
+  if(k==='matching')matchTick(D);
+  if(k==='solve')solveTick(D);
+  if(k==='scale')scaleTick();
+  if(k==='hull')hullTick(D);
+  if(k==='stereo')stereoTick(D);
+  if(k==='prior')priorTick(D);
+  if(k==='mesh'){camsPivot.rotation.y=0;}
+  controls.update();renderer.render(scene,vcam);css2d.render(scene,vcam);
+  if(['record','segment','features'].includes(k)){rgbR.render(scene,pcam);if(k==='segment'){swapLabels(false);rgbR.render(scene,pcam);swapLabels(true);labR.render(scene,pcam);}if(k==='features'&&Math.floor(t*20)%2===0)drawFeatOverlay(D);}
+  requestAnimationFrame(frame);}
+new ResizeObserver(()=>{Wd=stage.clientWidth;renderer.setSize(Wd,Ht);css2d.setSize(Wd,Ht);vcam.aspect=Wd/Ht;vcam.updateProjectionMatrix();}).observe(stage);
+go(0);frame();
+window.__go=go;window.__t=v=>{t=v;};window.__mode=m=>{mode=m;[...$('mode').children].forEach(x=>x.classList.toggle('on',x.dataset.m===m));go(step);};
+</script>
+</body></html>

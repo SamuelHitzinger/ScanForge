@@ -13,17 +13,16 @@ rotations and, from the object 20 cm in front of the lens, the camera positions 
 points against 0.26 for the room alone; all 297 views then agree on the object's outline at
 0.99 and the model is 1.7 mm from the reference duck, where the in-hand model is 0.9 mm).
 
-The order of the decision follows its cost; a pose solve is 12 to 25 minutes of GPU:
+The default order of the decision:
 
 1. The gyro, free: how far did the phone turn (``attitude.phone_turn``)? Below
    ``walk_min_turn_deg`` the object was turned in the hand and nothing here runs: such a
    capture stays on exactly the path it had.
-2. Otherwise the scene (background and object pixels together) is solved for the frames the
-   object path would use, and the result must agree with the gyro (``attitude.agreement``),
-   which is a valid witness exactly because this solve claims that everything stands still.
-3. The outline consensus of the object path then judges those poses like any others. Scene
-   poses that the object's outlines (or its depth, for the scale) reject are taken to mean that
-   the object moved in the room after all; only then is the object solved on its own.
+2. On a walk, first solve the object's own pixels and check against the gyro. The pipeline
+   checks the outlines and scale stability before accepting this solution.
+3. If that fails, solve background and object together and check the gyro again. The
+   object's outlines and depth still judge the result. If they reject the scene, the
+   object may have moved, so the object-only path can recover without assuming a walk.
 
 What the two checks do not prove: that the object stood still. The gyro vouches for the
 camera's rotations, not its positions and not the object; the outlines notice an object that
@@ -37,7 +36,7 @@ room, and too few of them send the object to its own solve (``segment_part``); a
 finds no consistent depth there, which the pipeline reports as a model carried by outlines
 only.
 
-The result handed on is the scene's poses with the sparse points that lie on the object, in
+For a scene solve the result is the scene's poses with the sparse points that lie on the object, in
 the shape of an object-only solve, so that scale, bounds, consensus, hull and stereo run
 unchanged. The frame of the model is then the room's.
 """

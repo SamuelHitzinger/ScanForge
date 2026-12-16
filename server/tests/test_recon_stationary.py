@@ -986,6 +986,28 @@ def test_default_merge_without_restore_still_records_the_pose_alarm(tmp_path, mo
     assert report["surface"]["support_vertex_fraction"]["stereo"] > 0.5
 
 
+def test_uncertain_standing_scale_retries_scene_without_rescaling(tmp_path, monkeypatch):
+    pipeline = module("pipeline")
+    capture = Capture(walk())
+    patch_solver(monkeypatch, capture)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    measure = pipeline.S.metric_scale
+
+    def uncertain_first(obs, sfm):
+        metric = measure(obs, sfm)
+        if len(capture.calls) == 1:
+            metric["relative_block_se"] = 0.008
+        return metric
+
+    monkeypatch.setattr(pipeline.S, "metric_scale", uncertain_first)
+    report = pipeline.reconstruct(capture, tmp_path / "retry", config(standing_object_first=True))
+    source = report["pose_source"]
+    assert source["used"] == "scene"
+    assert source["object_first"]["scale_relative_block_se"] == 0.008
+    assert "Unstable object scale" in source["object_first"]["refused"]
+    assert abs(report["scale"]["metres_per_unit"] * UNITS_PER_METRE - 1) < 0.005
+
+
 def test_standing_object_comes_back_as_a_model_without_its_underside(tmp_path, monkeypatch):
     pipeline, evaluate = module("pipeline"), module("evaluate")
     capture = Capture(walk())

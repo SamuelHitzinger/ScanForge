@@ -1,0 +1,34 @@
+:root {
+  --font-sans: system-ui, sans-serif;
+  --font-mono: ui-monospace, Consolas, monospace;
+  --background: #fff;
+  --foreground: #17263a;
+  --muted-foreground: #48596f;
+  --border: #cbd6e1;
+  --muted: #f2f6fb;
+  --card: #fafbfd;
+  --popover: #fff;
+  --popover-foreground: var(--foreground);
+  --primary: #274ca5;
+  --primary-foreground: #fff;
+  --accent-surface: #e7efff;
+  --ring: var(--primary);
+  --secondary: var(--accent-surface);
+  --chart-1: #2962c1;
+  --chart-2: #007a74;
+  --chart-3: #ad5800;
+  --chart-4: #7640a9;
+  --chart-5: #a52b67;
+  --warning: #cc5a05;
+  --success: #137a48;
+  --destructive: #bc3030;
+  --radius: 10px;
+}
+html body { max-width: 1120px; margin: auto; padding: clamp(12px, 3vw, 32px); }
+header { margin-bottom: 24px; }
+header nav { display: flex; gap: 20px; font-weight: 600; }
+header a, header summary { color: var(--primary); }
+header h1 { margin: 18px 0 6px; font-size: clamp(20px, 3vw, 28px); }
+header p { margin: 6px 0; color: var(--muted-foreground); max-width: 105ch; }
+header details { padding: 10px 14px; margin-top: 12px; background: var(--muted); border-radius: var(--radius); }
+header summary { cursor: pointer; font-weight: 650; }

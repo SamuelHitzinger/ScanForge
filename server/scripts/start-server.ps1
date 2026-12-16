@@ -3,7 +3,7 @@
 # Only adds a serve for -TailnetPort; existing `tailscale serve` entries on other ports are untouched.
 param([switch]$Background, [int]$Port = 8765, [int]$TailnetPort = 48765)
 $ErrorActionPreference = "Stop"
-$Home_ = Join-Path $env:USERPROFILE "ScanForgeServer"
+$Home_ = if ($env:SCANFORGE_HOME) { $env:SCANFORGE_HOME } else { Join-Path $env:USERPROFILE "ScanForgeServer" }
 $Server = Split-Path -Parent $PSScriptRoot
 $Py = "$Home_\venv\Scripts\python.exe"
 

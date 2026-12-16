@@ -160,9 +160,23 @@ class SfmResult:
                        d["points"], d["point_error_px"], obs, json.loads(str(d["stats"])))
 
 
+MERGED_CLI = "tools/colmap-461a92f2/bin/colmap.exe"
+STOCK_CLI = "tools/colmap/bin/colmap.exe"
+
+
 def colmap_executable() -> Path:
     override = os.environ.get("SCANFORGE_COLMAP")
-    path = Path(override) if override else settings.home / "tools/colmap/bin/colmap.exe"
+    if override:
+        path = Path(override)
+        if not path.is_file():
+            raise ToolError(f"SCANFORGE_COLMAP does not point to a file: {path}")
+        return path.resolve()
+    # The merged CLI includes the CUDA feature matcher and batched PatchMatch.
+    # Keep the stock installation available for rollback and other machines.
+    fast = settings.home / MERGED_CLI
+    if fast.is_file():
+        return fast
+    path = settings.home / STOCK_CLI
     if not path.is_file():
         found = shutil.which("colmap")
         if not found:
@@ -171,11 +185,42 @@ def colmap_executable() -> Path:
     return path
 
 
-def tool_identity() -> tuple:
+def _small_image_cli(primary: Path) -> Path:
+    stock = settings.home / STOCK_CLI
+    if not os.environ.get("SCANFORGE_COLMAP") and primary == settings.home / MERGED_CLI and stock.is_file():
+        return stock
+    return primary
+
+
+def pose_executable(size) -> Path:
+    """Keep stock pose estimation for sub-tracking-resolution inputs when installed.
+
+    The merged pose solve changed the sparse geometry enough to lose surface
+    accuracy on a 640 px test. Dense stereo still uses the merged CLI.
+    An explicit override always selects one executable for the entire pipeline.
+    """
+    primary = colmap_executable()
+    return _small_image_cli(primary) if max(size) < settings.hh_track_side else primary
+
+
+def tool_identity(path: Path | None = None) -> tuple:
     """Enough to notice a replaced COLMAP: path, size and modification time of the executable."""
-    path = colmap_executable()
+    path = path or colmap_executable()
     stat = path.stat()
     return (str(path), stat.st_size, stat.st_mtime_ns)
+
+
+def runtime_identity() -> dict:
+    """Fingerprint the CLI for published revisions without exposing local paths."""
+    try:
+        path = colmap_executable()
+    except ToolError:
+        return {"available": False}
+    result = {"available": True, "binary": model_identity(path)}
+    small = _small_image_cli(path)
+    if small != path:
+        result.update(small_pose_binary=model_identity(small), small_pose_below_px=settings.hh_track_side)
+    return result
 
 
 def tool_env() -> dict:
@@ -581,7 +626,7 @@ def _fingerprint(work: Path, kept, size, K, segment, config: SfmConfig, revision
     commands it is given (a changed option must not reuse an old solve)."""
     digest = hashlib.sha256(repr((revision, segment, config_identity(config), list(kept), tuple(size),
                                   np.asarray(K, float).round(9).tolist())).encode())
-    digest.update(repr((tool_identity(), command_identity(work, commands))).encode())
+    digest.update(repr((tool_identity(pose_executable(size)), command_identity(work, commands))).encode())
     if any("--SequentialMatching.vocab_tree_path" in args for _, _, args in commands):
         tree = vocabulary_tree()                         # a replaced tree finds other loops: not the same solve
         stat = tree.stat() if tree is not None else None
@@ -669,7 +714,7 @@ def explain_refusal(summary: dict | None) -> str:
     return ""
 
 
-def _again_fingerprint(work: Path, source: Path, keep, remove, names: dict, config: SfmConfig, commands) -> str:
+def _again_fingerprint(work: Path, source: Path, keep, remove, names: dict, config: SfmConfig, commands, executable) -> str:
     """Identity of a second pass: the first pass's own stamp (dataset, frames, masks, images, settings and tool, i.e.
     everything its database was built from), the bytes of the model it continues, which views stay and which are
     taken out, the settings and the exact commands. Not the database file: COLMAP's mapper writes to it on every
@@ -683,7 +728,8 @@ def _again_fingerprint(work: Path, source: Path, keep, remove, names: dict, conf
             digest.update(path.read_bytes())
     digest.update(repr((sorted(int(i) for i in keep), sorted(int(i) for i in remove),
                         sorted((int(k), v) for k, v in names.items()), config_identity(config))).encode())
-    digest.update(repr((tool_identity(), [[a.replace(str(work), "<work>") for a in args] for args in commands])).encode())
+    args = [[a.replace(str(work), "<work>") for a in cmd] for cmd in commands]
+    digest.update(repr((tool_identity(executable), args)).encode())
     return digest.hexdigest()
 
 
@@ -717,7 +763,8 @@ def continue_solve(work: Path, first: SfmResult, keep, *, config: SfmConfig | No
         return None
     names = {int(p.stem.split("_")[1]): p.name for p in images.iterdir()}
     again = work / "again"
-    colmap, env, log = str(colmap_executable()), tool_env(), work / "colmap.log"
+    executable = pose_executable(first.size)
+    colmap, env, log = str(executable), tool_env(), work / "colmap.log"
     # A first pass from "anchors" pairs matched each view with a few anchors only. The views taken out are matched
     # with every anchor before they are registered again, so that each can attach to any side of the trusted model.
     anchors = first.stats.get("anchors") if first.stats.get("pairs") == "anchors" else None
@@ -737,7 +784,7 @@ def continue_solve(work: Path, first: SfmResult, keep, *, config: SfmConfig | No
     # little elsewhere, and every later step that hashes the poses (stereo: ~30 min on the hand-turned duck scan2) is
     # computed again and the model moves by tenths of a mm. So the second pass is kept with the identity of
     # everything it read and reused while that is unchanged (2026-11-18): an unchanged rerun gives the same model.
-    fingerprint = _again_fingerprint(work, source, keep, remove, names, config, commands)
+    fingerprint = _again_fingerprint(work, source, keep, remove, names, config, commands, executable)
     stamp = again / "inputs.json"
     try:
         stored = json.loads(stamp.read_text(encoding="utf-8")) if stamp.is_file() else None
@@ -829,7 +876,7 @@ def run_sfm(obs: Observations, segment, work: Path, *, config: SfmConfig | None 
             progress(1.0, "Camera poses solved (reused)")
         return SfmResult.load(work / "sfm.npz")
     stamp.unlink(missing_ok=True)
-    colmap, env, log = str(colmap_executable()), tool_env(), work / "colmap.log"
+    colmap, env, log = str(pose_executable(size)), tool_env(), work / "colmap.log"
     (work / "database.db").unlink(missing_ok=True)
     shutil.rmtree(work / "sparse", ignore_errors=True)
     (work / "sparse").mkdir()
