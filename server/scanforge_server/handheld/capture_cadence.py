@@ -103,11 +103,24 @@ def _capture_cadence(bundle):
             return isinstance(t, (int, float)) and math.isfinite(t) and (start is None or t >= start) and (end is None or t < end)
         rgb_rows = [f for f in bundle.frames if 'seg' in f and inside(f, 't_rgb')]
         rgb = [f['t_rgb'] for f in rgb_rows]
-        depth = [f['t_depth'] for f in bundle.depth_frames() if inside(f, 't_depth')]
+        depth_rows = [f for f in bundle.depth_frames() if inside(f, 't_depth')]
+        depth = [f['t_depth'] for f in depth_rows]
+        def periods(rows, stream):
+            targets = [f.get(f'target_{stream}_fps') for f in rows]
+            result = []
+            variable = 15 in targets
+            for i, row in enumerate(rows):
+                dt = row.get(f'{stream}_sample_duration_s')
+                if 15 in targets[i:i+2]:
+                    dt = max(1/15, dt if type(dt) in (int, float) else 0)
+                elif stream == 'depth' and variable:
+                    dt = 1/30
+                result.append(dt)
+            return result
         pairs = _nearest_offsets(np.asarray(rgb), np.sort(np.asarray(depth)))
         return dict(rgb=cadence(rgb, _object(bundle.manifest.get('rgb_format')).get('fps'),
-                               [f.get('rgb_sample_duration_s') for f in rgb_rows]),
-            depth=cadence(depth),  # Stored depth fps may be the RGB-selected rate, not measured depth cadence.
+                               periods(rgb_rows, 'rgb')),
+            depth=cadence(depth, sample_durations=periods(depth_rows, 'depth')),
             timestamp_pairing=dict(rgb_samples=len(rgb), paired_rgb_samples=len(pairs), unpaired_rgb_samples=len(rgb)-len(pairs),
                 paired_fraction=len(pairs)/len(rgb) if rgb else None,
                 method='existing_nearest_timestamp_half_median_depth_interval; reported clocks, not physical lag'))

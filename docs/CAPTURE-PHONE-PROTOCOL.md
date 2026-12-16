@@ -1,4 +1,90 @@
-# Capture qualification — 2026-11-18
+# Capture qualification
+
+## 2026-12-16 — In-hand focus after tracking loss
+
+Build 155 recorded the 4032 × 3024 carton scan (job 20261216-164402-9ed3e1)
+with refocus enabled. It accepted the 14.08 ms shutter for a 14 ms request.
+Vision stopped providing a measured box 1.43 s into the scan. Lens position
+stayed at 0.160784 across 1,979 stored RGB frames with no focus transitions.
+The initial estimated focus was 20 cm. The centre of the depth map moved out
+to about 34 cm, then returned. In the warm 15 fps video phase only 444 of
+888 RGB callbacks carried depth.
+
+Build 156 enables refocus by default for new normal In hand object scans
+with Automatic exposure. With no box, use a fresh registered depth map
+to check a central foreground surface. This drives focus only. It never
+relabels the target or earns coverage. A stable change in optical distance
+can trigger a one-shot autofocus request even after sharpness history
+expires. The centre hold is 0.8 s, the tracked hold 0.6 s, with at least
+3 s between attempts and at most eight per scan. Avoid new sweeps in the
+last 1.5 s before the recording deadline. Reset the independent depth
+limit once video drops to 15 fps so depth can follow video.
+
+Replaying the Swift policy on the 1,184 lost-box depth samples in this
+scan, assuming the lens reaches each target, requested focus at 34.69 s
+and 53.35 s. Check real lens movement, mask detail, per-frame K, transition
+exclusion and actual depth cadence on a fresh near–far–near take. Watch for
+focus on a hand or the table when it fills the centre. The default resolution
+may fall back to 1920 × 1440 after the previous full-resolution depth gaps.
+
+## 2026-12-16 — Shutter rounding regression
+
+Build 154 stopped before Record with only “custom shutter exceeded the motion
+bound” on the 4032 × 3024 preview. The actual exposure was not recorded.
+The requested-duration check allowed 2% while the separate limit allowed
+20 µs. Check both 14 ms in hand and 10 ms stationary with small positive
+readback errors. The request stays bounded and the same tolerance applies
+to setup and in-scan changes. A larger overshoot gets one shorter request
+with ISO compensation. If custom verification fails, check a fixed lock
+independently, including cadence. Inspect rgb_format.locks.custom_attempt
+and exposure_scope. Fixed fallback has no adaptive shutter or gain.
+
+For a phone check, use the original mixed-light scene and Automatic settings.
+Record should become available even if the primary preview box disappears.
+Verify exposure, ISO, camera mode, drops and the recorded seed on the PC.
+Brief tracking recovery needs two strong observations overlapping the last
+box within 0.8 s. Longer gaps retain the previous seed fallback.
+
+## 2026-12-15 — Next build, after the two build 152 control scans
+
+Keep the two controls at 1920 × 1440. Repeat the same views and lighting on
+the updated build, with quality extension off for the timed comparison. Compare
+inside the same object's PC masks, including loss intervals. Inspect the
+shutter × ISO product and time to settle, noise, repeat-view colour, median
+and worst-decile blur, clipped object pixels, mask drift and registration.
+Run the print benchmark before changing default experimental options.
+
+Test the experiments independently. Verify that a pause at a new distance
+can trigger a single focus sweep, that no sweeping frame becomes a working
+view, and that the same shape registers before and after the change. For
+Apple Log, check for Main10 output, paired 320 × 180 depth, unchanged colour
+on return and highlight recovery. Use the new PC decoder. For macro, inspect
+saved close-ups separately. Check both object directions and depth stability
+across temperature-driven rate changes. A full extra 30 s under lost tracking
+is a bounded fallback. Direction counts alone cannot establish full coverage.
+
+## 2026-12-13 — Adaptive rear capture, pending device validation
+
+Keep this separate from the ongoing print benchmark. Record two 60 s passes after
+the phone is available. Save the build and job IDs. Run `python server/scripts/check_capture.py --json JOB1 JOB2`.
+
+1. Stationary, a matte textured print with a dim start, a bright window behind it
+   during the orbit, then a return to the starting light. Keep some white detail
+   on the object. Check torch level before lock, any glare, gain requests and actual
+   EXIF, banding, clipping inside PC masks, frame drops and heat. A window alone
+   should leave gain alone. Check colour agreement on return to the same view.
+2. In hand, turn a dark or shiny part over a cluttered table and move through the
+   near limit and back out. Check noise, sharpness inside PC masks, lock readback,
+   box drift, speech and recording continuity. Loss must hold ISO. Verify stable
+   focal length, RGB/depth association and tracking through the turn.
+
+Also inspect `capabilities.json` for the reported rear camera sets, minimum focus
+distances and MultiCam formats. Do not infer sustained operation from enumeration.
+Check a distant Scene tap in preview and confirm the far preference on supported devices.
+Compare against an identical fixed-light take if gain, glare or colour seams are suspect.
+Check delivery and reconstruction on the paired recordings before claiming an improvement.
+
+## Historical protocol — 2026-11-18
 
 Use one recorded app build and the iPhone 16 Pro Max. Save build, OS, workflow, lighting,
 print identifier and take order with every job. Commit, push and GitHub Actions build

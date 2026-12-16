@@ -3,6 +3,55 @@ import CoreVideo
 @testable import ScanForge
 
 final class HandheldPreviewTests: XCTestCase {
+    func testQualityAndGyroWithoutVisionBox() throws {
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 640, 480,
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nil, &buffer), kCVReturnSuccess)
+        let pb = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(pb, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pb, 0))
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        memset(base, 10, stride * 480)
+        for y in 160..<320 { memset(base.advanced(by: y * stride + 210), 255, 220) }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        XCTAssertNil(FramePhotometry.sample(pb, subject: .null))
+        XCTAssertNil(FramePhotometry.sample(pb, subject: .infinite))
+        XCTAssertNil(FramePhotometry.sample(pb, subject: .zero))
+        XCTAssertNil(FramePhotometry.sample(pb, subject: CGRect(x: CGFloat.nan, y: 0, width: 1, height: 1)))
+        let sample = try XCTUnwrap(FramePhotometry.sample(pb, subject: CGRect(x: 0, y: 0, width: 0.1, height: 0.1)))
+        XCTAssertEqual(sample.reading.centre.bright, 1)
+        XCTAssertEqual(sample.reading.subject.p95, 10)
+        XCTAssertEqual(sample.reading.direction, 0)
+        XCTAssertEqual(sample.noise, 0)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(sample.metadata))
+        let feedback = HandheldFeedback(queue: .main, calibratedRear: true)
+        for i in 0...10 {
+            var frame = RGBDRecordingWriter.Frame(pixelBuffer: pb, rgbTime: Double(i)/30,
+                info: ["gyro_rad_s": 2.0, "exposure_s": 0.01])
+            feedback.process(&frame)
+            XCTAssertNil(frame.info["roi"])
+            XCTAssertNotNil(frame.info["warning_moving_too_fast"])
+        }
+        XCTAssertTrue(feedback.state.tooFast)
+    }
+
+    func testLogMeterUsesHighByteAndHigherBitrateForFaintDetails() throws {
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, 128, 96,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, nil, &buffer)
+        guard status == kCVReturnSuccess, let pb = buffer else { throw XCTSkip("10-bit buffers unavailable") }
+        CVPixelBufferLockBaseAddress(pb, [])
+        let data = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pb, 0))
+        let count = CVPixelBufferGetBytesPerRowOfPlane(pb, 0) * 96 / 2
+        data.assumingMemoryBound(to: UInt16.self).initialize(repeating: 123 << 8, count: count)
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        let sample = try XCTUnwrap(FramePhotometry.sample(pb, subject: CGRect(x: 0, y: 0, width: 1, height: 1)))
+        XCTAssertTrue((105...130).contains(sample.reading.subject.p95))
+        XCTAssertEqual(sample.sharpness, 0)
+        XCTAssertEqual(sample.rows.count, 36)
+        XCTAssertEqual(RGBDRecordingWriter.videoBitrate(width: 1920, height: 1440, fps: 30, fineDetail: true), 26_542_080)
+    }
+
     private func source() -> LabCaptureSource {
         let format = LabFormat(id: 0, width: 640, height: 480, fps: 30,
             depthWidth: 0, depthHeight: 0, depthPixelFormat: "test",

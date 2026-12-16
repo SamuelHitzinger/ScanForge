@@ -56,8 +56,6 @@ final class HandheldFeedback {
     enum Limits {
         static let minConfidence: Float = 0.3
         static let edgeMargin: CGFloat = 0.02
-        /// Sharpness below this share of the recent best (decaying over ~10 s) is "blurry".
-        static let blurRatio = 0.35
         // Until 2026-11-18 "too fast" was also box speed > 0.6 image heights/s or flow > 90 native px/s; it is now
         // CaptureWarnings.tooFast (gyro rate or predicted blur, thresholds from recordings).
         /// Tracker and measurements run on every n-th RGB frame.
@@ -82,6 +80,7 @@ final class HandheldFeedback {
     private var request: VNTrackObjectRequest?
     private var seedGeneration = UUID()
     private var lostAt: Double?
+    private var trackingGap: CapturePolicy.TrackingGap?
     private var frameCount = 0
     private var lastSeen: Double?
     private var trackingSince: Double?
@@ -250,6 +249,7 @@ final class HandheldFeedback {
             companionGeneration = UUID()
             companionTrackers = []
             lostAt = nil
+            trackingGap = nil
             request = nil
             grid = nil
             lockedFocusRange = nil
@@ -262,6 +262,14 @@ final class HandheldFeedback {
 
     func process(_ frame: inout RGBDRecordingWriter.Frame) {
         defer {
+            // Check after tracking so the loss frame itself keeps the gyro hold
+            // and display window. A nil flow measurement clears the box blur hold.
+            if calibratedRear, !state.tracking, let pb = frame.pixelBuffer, let t = frame.rgbTime {
+                let motion = CaptureWarnings.Motion(flowPxPerSecond: nil, gyroRadPerSecond: frame.info["gyro_rad_s"] as? Double,
+                    exposureSeconds: frame.info["exposure_s"] as? Double, imageWidth: CVPixelBufferGetWidth(pb), sharpnessRatio: nil)
+                state.tooFast = warnings.motion(motion, at: t)
+                frame.info["warning_moving_too_fast"] = state.tooFast
+            }
             if calibratedRear { measureAssociatedDistance(frame: &frame) }
             if let lastSeen, state.tracking { frame.info["roi_measured_rgb_pts"] = lastSeen }
             liveGuidance?.submit(frame, feedback: state)
@@ -270,7 +278,7 @@ final class HandheldFeedback {
         if let lostAt {
             state.tracking = false
             state.lostSeconds = max(0, t - lostAt)
-            return // Loss never silently assigns identity to a distractor.
+            guard trackingGap?.active(at: t) == true else { return }
         }
         guard let request else { return }
         frameCount += 1
@@ -281,29 +289,41 @@ final class HandheldFeedback {
         if !companionTrackers.isEmpty { trackCompanions(pb) }
 
         var box: CGRect?
+        var measured: VNDetectedObjectObservation?
         do {
             try handler.perform([request], on: pb, orientation: .up)
             if let observation = request.results?.first as? VNDetectedObjectObservation {
-                request.inputObservation = observation
+                measured = observation
                 if observation.confidence >= Limits.minConfidence { box = HandheldCoordinates.visionBoxToNative(observation.boundingBox) }
             }
         } catch {
-            // A failed track is a loss. No automatic re-acquisition from the last box.
+            // Keep the last trusted input observation.
         }
 
+        if lostAt != nil, let last = state.roi {
+            guard trackingGap?.accepts(box, confidence: measured?.confidence ?? 0, last: last, time: t) == true else { return }
+            lostAt = nil
+            trackingGap = nil
+            grid = nil
+            trackingSince = t
+            clearDistanceAssociation(reason: "tracking_resumed")
+            frame.info["tracking_resumed"] = true
+        }
         guard let b = box, b.width > 0.01, b.height > 0.01, b.midX > 0, b.midX < 1, b.midY > 0, b.midY < 1 else {
             lostAt = lastSeen ?? t
+            if calibratedRear { trackingGap = CapturePolicy.TrackingGap(started: t) }
             state.tracking = false
             state.lostSeconds = max(0, t - (lostAt ?? t))
             state.blurry = false
-            state.tooFast = false
+            if calibratedRear { warnings.resetDistance() }
+            else { state.tooFast = false; warnings.reset() }
             state.tooClose = false
             state.tooCloseForFocus = false
             state.tooFarForFocus = false
-            warnings.reset()
             lastCentre = nil
             return
         }
+        if let measured { request.inputObservation = measured }
         let roi = b.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         let m = Limits.edgeMargin
         state.roi = roi
@@ -336,9 +356,15 @@ final class HandheldFeedback {
         if state.tracking {
             let warning = warnings.warningForDistance(result.median,
                 minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, focusRange: lockedFocusRange, at: now)
-            state.tooCloseForFocus = warning == .nearerThanFocus
-            state.tooFarForFocus = warning == .fartherThanFocus
-            state.tooClose = warning == .nearLensLimit || state.tooCloseForFocus
+            // Distance alone is not a fault: on the first composite scans (2026-12-13) the frames flagged "too close"
+            // were sharper than the rest (focus had locked at the distance the user held). Warn when the picture is
+            // blurry, or when the object is far inside the lens limit.
+            let minimum = frame.info["minimum_focus_distance_m"] as? Double
+            let veryClose = (result.median ?? .infinity) < 0.8 * CaptureWarnings.nearLimit(minimumFocusMetres: minimum)
+            frame.info["distance_warning_raw"] = warning.map { String(describing: $0) } ?? "none"
+            state.tooCloseForFocus = warning == .nearerThanFocus && (state.blurry || veryClose)
+            state.tooFarForFocus = warning == .fartherThanFocus && state.blurry
+            state.tooClose = (warning == .nearLensLimit && (state.blurry || veryClose)) || state.tooCloseForFocus
             frame.info["warning_too_close"] = state.tooClose
             frame.info["warning_too_close_for_focus"] = state.tooCloseForFocus
             frame.info["warning_too_far_for_focus"] = state.tooFarForFocus
@@ -368,8 +394,7 @@ final class HandheldFeedback {
         let width = CVPixelBufferGetWidth(pb)
         lastCentre = (CGPoint(x: box.midX, y: box.midY), t)
         // "Moving too fast" (2026-11-18, CaptureWarnings): predicted blur of the object (normal flow in its box times
-        // the exposure) as a share of the image width, the phone's rotation during the exposure, or sharpness well
-        // below the recent best; each held 0.25 s.
+        // the exposure) as a share of the image width, or phone rotation during exposure, each held 0.25 s.
         var flowPxPerSecond: Double?
         var sharpnessRatio: Double?
 
@@ -394,19 +419,22 @@ final class HandheldFeedback {
             let decayed = best.map { $0.value * exp(-(t - $0.t) / 10) } ?? 0
             best = (max(decayed, luma.sharpness), t)
             let settled = trackingSince.map { t - $0 > 1 } ?? false
-            state.blurry = settled && luma.sharpness < Limits.blurRatio * (best?.value ?? 0)
             if settled, let top = best?.value, top > 0 { sharpnessRatio = luma.sharpness / top }
         }
-        let motion = CaptureWarnings.Motion(flowPxPerSecond: flowPxPerSecond, gyroRadPerSecond: frame.info["gyro_rad_s"] as? Double,
+        let motion = CaptureWarnings.Motion(flowPxPerSecond: state.inFrame ? flowPxPerSecond : nil,
+                                            gyroRadPerSecond: frame.info["gyro_rad_s"] as? Double,
                                             exposureSeconds: frame.info["exposure_s"] as? Double, imageWidth: width,
                                             sharpnessRatio: sharpnessRatio)
+        state.blurry = motion.sharpness
         state.tooFast = warnings.motion(motion, at: t)
         frame.info["warning_moving_too_fast"] = state.tooFast
         if !calibratedRear { state.distance = nil }
         if !calibratedRear, let depth = frame.depth, let size = frame.depthSize {
             state.distance = Self.medianDepth(depth, width: size.0, height: size.1, box: box)
             if let distance = state.distance { frame.info["roi_distance_m"] = distance }
-            state.tooClose = warnings.distance(state.distance, minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, at: t)
+            let distanceWarning = warnings.distance(state.distance,     // always called: it keeps its own hold state
+                minimumFocusMetres: frame.info["minimum_focus_distance_m"] as? Double, at: t)
+            state.tooClose = distanceWarning && state.blurry
         }
     }
 
@@ -420,6 +448,7 @@ final class HandheldFeedback {
         if !keepLost {
             clearDistanceAssociation(reason: "start_tracker")
             lostAt = nil
+            trackingGap = nil
             lastSeen = time
             trackingSince = time
             lastCentre = nil
@@ -510,18 +539,20 @@ final class HandheldFeedback {
         let step = max(1, Int((Double((x1 - x0) * (y1 - y0)) / 20_000).squareRoot()))
         var sum = 0.0, sumSq = 0.0, n = 0.0
         var lumaSum = 0.0, dark = 0.0, bright = 0.0
+        let bytes = FramePhotometry.tenBit(pb) ? 2 : 1
+        func sample(_ offset: Int, _ x: Int) -> Int { Int(y[offset + x * bytes + bytes - 1]) }
         let fullRange = CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         var yy = y0
         while yy < y1 {
             let r = yy * row
             var xx = x0
             while xx < x1 {
-                let lap = 4 * Int(y[r + xx]) - Int(y[r + xx - 1]) - Int(y[r + xx + 1]) - Int(y[r - row + xx]) - Int(y[r + row + xx])
+                let lap = 4 * sample(r, xx) - sample(r, xx - 1) - sample(r, xx + 1) - sample(r - row, xx) - sample(r + row, xx)
                 let v = Double(lap)
                 sum += v
                 sumSq += v * v
                 n += 1
-                let code = Int(y[r + xx])
+                let code = sample(r, xx)
                 lumaSum += Double(code)
                 if code <= (fullRange ? 5 : 20) { dark += 1 }
                 if code >= (fullRange ? 250 : 231) { bright += 1 }
@@ -540,8 +571,8 @@ final class HandheldFeedback {
             for gx in 0..<gw {
                 var acc = 0
                 for sy in stride(from: 2, to: cell, by: 4) {
-                    let r = (gy * cell + sy) * row + gx * cell
-                    for sx in stride(from: 2, to: cell, by: 4) { acc += Int(y[r + sx]) }
+                    let r = (gy * cell + sy) * row + gx * cell * bytes
+                    for sx in stride(from: 2, to: cell, by: 4) { acc += sample(r, sx) }
                 }
                 values[gy * gw + gx] = Float(acc) / 16
             }

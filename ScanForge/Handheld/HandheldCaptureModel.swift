@@ -40,6 +40,18 @@ final class HandheldCaptureModel {
     var prompt = ""
     var sensor = HandheldSensor.current
     var exposurePolicy: CaptureExposurePolicy = .automatic
+    var allowTorchAssist = true
+    private var refocusChoice: Bool?
+    var allowRefocus: Bool {
+        get { refocusChoice ?? (workflow == .inHand && scanMode == .normalObject) }
+        set { refocusChoice = newValue }
+    }
+    var appleLog = false
+    var extendForQuality = true
+    private var mayExtend: Bool { sensor == .avfLiDAR && scanMode.isObject && extendForQuality }
+    private var scanLimit: Double { HandheldConfig.scanSeconds(scene: isScene) + (mayExtend ? 30 : 0) }
+    private var progress = ScanProgress()
+    private(set) var extending = false
     var workflow: CaptureWorkflow = .inHand
     /// Surface scans stand still and are walked over: the stationary workflow, no in-hand segmentation.
     var scanMode: CaptureScanMode = .normalObject {
@@ -126,7 +138,7 @@ final class HandheldCaptureModel {
     private var lastFrameAt = 0.0
     private var scanStart: Double?
     private var selectedAt: Double?
-    private var lossCued = false
+    private var edgeSince: Double?
     private var phases: [[String: Any]] = []
     private var rgbFormat: [String: Any] = [:]
     private let speech = AVSpeechSynthesizer()
@@ -180,7 +192,8 @@ final class HandheldCaptureModel {
     }
 
     var readyToRecord: Bool {
-        guard state == .ready, isScene || live.feedback?.tracking == true, lostObjectNumber == nil,
+        // A box that lost the object still allows Record: the PC's tracker follows it from the last box (2026-12-13 scans).
+        guard state == .ready, isScene || live.feedback?.roi != nil, lostObjectNumber == nil,
               pendingObjectAdditions == 0 else { return false }
         if usesSurfaceViewMap && workflow == .inHand {
             return guidance.segmentation.state == .tracking && guidance.segmentation.mask != nil
@@ -218,15 +231,26 @@ final class HandheldCaptureModel {
         let arkit = sensor == .arkitSceneDepth
         let isRearLiDAR = sensor == .avfLiDAR
         var formats = arkit ? LabFormat.arFormats() : (sensor.labMode.captureDevice().map(LabFormat.avFormats(for:)) ?? [])
-        if isRearLiDAR { formats = formats.filter { $0.avFormat?.supportedColorSpaces.contains(.sRGB) == true } }
+        let log = isRearLiDAR && appleLog
+        if isRearLiDAR { formats = formats.filter { $0.avFormat?.supportedColorSpaces.contains(log ? .appleLog : .sRGB) == true } }
+        let logFormat = formats.first { candidate in
+            guard let av = candidate.avFormat else { return false }
+            return candidate.width == 3840 && candidate.height == 2160 && candidate.fps == 30
+                && CMFormatDescriptionGetMediaSubType(av.formatDescription) == kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+        }
+        if log && logFormat == nil {
+            error = "4K Apple Log with paired LiDAR is unavailable. Turn off Apple Log to use normal capture."
+            return
+        }
         let requested: CaptureResolution = isRearLiDAR ? resolution : .standard
         let free = HandheldFiles.freeBytes()
+        let reserveDetail = isRearLiDAR && exposurePolicy == .automatic
         let thermal = ProcessInfo.processInfo.thermalState
         let fullFormat = isRearLiDAR ? HandheldConfig.pickFormat(formats, arkit: false, resolution: .full) : nil
         let fallback = requested == .automatic ? AutomaticCameraSetup.resolutionFallback(
             previousFailure: fullResolutionSuspension, thermalEligible: thermal == .nominal || thermal == .fair,
             fullAvailable: fullFormat != nil, enoughStorage: fullFormat.map {
-                free >= HandheldConfig.sizeEstimate(for: $0, arkit: false).storageNeeded(scene: isScene)
+                free >= HandheldConfig.sizeEstimate(for: $0, arkit: false, fineDetail: reserveDetail).storageNeeded(scene: isScene, extend: mayExtend)
             } ?? false) : nil
         let selectedResolution = requested == .automatic ? (fallback == nil ? CaptureResolution.full : .standard) : requested
         // Eligibility failures must really fall back to a smaller pair. Preserve existing compatible-size
@@ -234,16 +258,16 @@ final class HandheldCaptureModel {
         let selectedFormats = requested == .automatic && selectedResolution == .standard
             ? formats.filter { $0.width <= CaptureResolution.standard.width && $0.height <= CaptureResolution.standard.height }
             : formats
-        guard let format = selectedResolution == .full ? fullFormat
-                : HandheldConfig.pickFormat(selectedFormats, arkit: arkit, resolution: selectedResolution) else {
+        guard let format = log ? logFormat : (selectedResolution == .full ? fullFormat
+                : HandheldConfig.pickFormat(selectedFormats, arkit: arkit, resolution: selectedResolution)) else {
             error = requested == .full
                 ? "4032 × 3024 with sRGB and LiDAR depth at 30 fps is unavailable. Choose 1920 × 1440."
                 : "The selected depth camera is not available on this device."
             return
         }
-        let estimate = HandheldConfig.sizeEstimate(for: format, arkit: arkit)
-        guard free >= estimate.storageNeeded(scene: isScene) else {
-            error = "Not enough free storage. Recording and its upload archive need about \(ByteCountFormatter.string(fromByteCount: estimate.storageNeeded(scene: isScene), countStyle: .file))."
+        let estimate = HandheldConfig.sizeEstimate(for: format, arkit: arkit, fineDetail: reserveDetail)
+        guard free >= estimate.storageNeeded(scene: isScene, extend: mayExtend) else {
+            error = "Not enough free storage. Recording and its upload archive need about \(ByteCountFormatter.string(fromByteCount: estimate.storageNeeded(scene: isScene, extend: mayExtend), countStyle: .file))."
             return
         }
         guard thermal.rawValue < ProcessInfo.ThermalState.serious.rawValue else {
@@ -281,6 +305,7 @@ final class HandheldCaptureModel {
                      "fps": fps, "stabilization": arkit ? "uncontrolled (ARKit)" : "off",
                      "camera": sensor == .frontTrueDepth ? "front_truedepth" : "back_wide", "auto_macro": false,
                      "locks": ["focus": false, "exposure": false, "white_balance": false]]
+        if log { rgbFormat["encoding"] = "apple_log_10bit_bt2020" }
         var captureSettings: [String: Any] = ["version": 1, "resolution": recorded, "resolution_requested": requested.rawValue,
             "resolution_default": isRearLiDAR ? CaptureResolution.automatic.rawValue : CaptureResolution.standard.rawValue,
             "video_bitrate_bps": RGBDRecordingWriter.videoBitrate(width: format.width, height: format.height, fps: fps),
@@ -296,18 +321,22 @@ final class HandheldCaptureModel {
                          "distance_window_s": CaptureWarnings.distanceWindowSeconds]]
         if isRearLiDAR {
             let automaticExposure = exposurePolicy == .automatic
-            let automaticResolution = requested == .automatic
+            let automaticResolution = !log && requested == .automatic
             captureSettings["auto_setup"] = ["version": AutomaticCameraSetup.version,
                 "source": automaticExposure && automaticResolution && globalToneMappingEnabled ? "automatic" : "manual",
                 "exposure_source": automaticExposure ? "automatic" : "manual",
                 "exposure_policy": exposurePolicy.rawValue, "workflow": workflow.rawValue,
+                "torch_preference": allowTorchAssist, "refocus_at_pauses": allowRefocus && scanMode.isObject && automaticExposure,
+                "extend_for_quality": mayExtend,
+                "allow_torch_assist": allowTorchAssist && automaticExposure && !isScene,
+                "frame_quality": "v1 full-range Y, central third of each axis, 48x36 points, flat diagonal residual noise proxy",
                 "resolution_source": automaticResolution ? "automatic" : "manual",
-                "resolution_requested": requested.rawValue, "resolution_selected": selectedResolution.rawValue,
+                "resolution_requested": requested.rawValue, "resolution_selected": log ? "apple_log_4k" : selectedResolution.rawValue,
                 "resolution_configured": recorded, "resolution_readback": "awaiting_first_rgb",
                 "resolution_reason": automaticResolution ? (fallback ?? "full_eligible") : "manual_choice",
                 "resolution_validation": "provisional_device_validation_pending",
                 "thermal_state_at_selection": thermal.rawValue, "storage_available_bytes": free,
-                "storage_required_bytes": estimate.storageNeeded(scene: isScene),
+                "storage_required_bytes": estimate.storageNeeded(scene: isScene, extend: mayExtend),
                 "global_tone_mapping": ["requested": globalToneMappingEnabled, "state": "awaiting_camera"],
                 "flicker": ["state": "not_evaluated", "decision": "shutter_unchanged", "reason": "requires_device_validation"]]
         }
@@ -319,7 +348,10 @@ final class HandheldCaptureModel {
             // Pixels stay unmirrored; only HandheldPreview mirrors the front-camera display.
             "orientation": ["sensor": "landscape_native", "mirrored": false, "preview_mirrored": sensor == .frontTrueDepth,
                             "interface": "portrait", "camera_position": sensor == .frontTrueDepth ? "front" : "back"],
-            "size_estimate": estimate.manifest,
+            "size_estimate": estimate.manifest.merging([
+                "seconds_max": Int(scanLimit),
+                "recording_seconds_max": Int(HandheldConfig.maxRecordingSeconds(scene: isScene, extend: mayExtend))
+            ]) { _, new in new },
             "workflow": workflow.rawValue, "capture_group_id": projectID.uuidString, "pass_id": passID.uuidString,
             "pass_index": passIndex, "pass_role": manifestRole.rawValue,
             "capture_settings": captureSettings,
@@ -362,6 +394,12 @@ final class HandheldCaptureModel {
             source.exposurePolicy = isRearLiDAR ? exposurePolicy : .legacy
             source.handheldSettings = captureSettings
             source.handheldWorkflow = workflow
+            if let rear = source as? AVFLabSource {
+                rear.scanMode = scanMode
+                rear.allowTorchAssist = allowTorchAssist
+                rear.allowRefocus = allowRefocus
+                rear.appleLog = log
+            }
             source.requestedGlobalToneMapping = globalToneMappingEnabled
             source.feedback = HandheldFeedback(queue: source.queue, calibratedRear: sensor == .avfLiDAR, fps: fps)
             if sensor == .avfLiDAR {
@@ -689,7 +727,7 @@ final class HandheldCaptureModel {
                 "x": Double(selectedPoint?.x ?? 0), "y": Double(selectedPoint?.y ?? 0),
                 "recording_requested_at": startedAt, "preview_is_recorded": false])
             phase("settle")
-            source.setRecordingDeadline(startedAt + HandheldConfig.maxRecordingSeconds(scene: isScene))
+            source.setRecordingDeadline(startedAt + HandheldConfig.maxRecordingSeconds(scene: isScene, extend: mayExtend))
         } catch {
             self.error = "Couldn't start recording: \(error.localizedDescription)"
             stop(reason: "failed")
@@ -717,9 +755,11 @@ final class HandheldCaptureModel {
             self.closePhase()
             self.state = .scanning
             self.coveragePipeline?.activate()
+            self.progress = ScanProgress()
+            self.extending = false
             self.scanStart = HostClock.now()
             self.phase("scan")
-            source.setRecordingDeadline((self.scanStart ?? HostClock.now()) + HandheldConfig.scanSeconds(scene: self.isScene))
+            source.setRecordingDeadline((self.scanStart ?? HostClock.now()) + self.scanLimit, scanning: true)
             self.cue(self.scanInstruction, force: true)
         }
     }
@@ -753,13 +793,16 @@ final class HandheldCaptureModel {
     private func closePhase() {
         guard !phases.isEmpty else { return }
         let now = HostClock.now()
-        phases[phases.count - 1]["t1"] = scanStart.map { min(now, $0 + HandheldConfig.scanSeconds(scene: isScene)) } ?? now
+        phases[phases.count - 1]["t1"] = scanStart.map { min(now, $0 + scanLimit) } ?? now
         source?.setManifestValue("phases", phases)
     }
 
     private func apply(_ live: LabLive) {
         guard isCapturing else { return }
         self.live = live
+        if state == .scanning, let start = scanStart, let t = live.frameTime, let usable = live.usableSample {
+            progress.observe(elapsed: t - start, usable: usable, attitude: live.attitude)
+        }
         if usesSurfaceViewMap && workflow == .inHand, let livePipeline {
             guidance = livePipeline.snapshot()
         }
@@ -786,7 +829,9 @@ final class HandheldCaptureModel {
         if awaitingRecordedSeed, !recordedSeedRequested, !(usesSurfaceViewMap && workflow == .inHand),
            let frame = live.seedFrame, frame.id >= 0,
            frame.recordingID == recordingID, let source, let roi = live.feedback?.roi,
-           live.feedback?.tracking == true {
+           live.feedback?.tracking == true || HostClock.now() - startedAt > 1.5 {
+            // After a 1.5 s grace the last box anchors the recording even when the live tracker lost the object:
+            // the user is aiming at it, and the PC's tracker takes it from there.
             // A fresh encoded frame anchors the PC bundle. The earlier preview
             // tap is never assigned a recording frame ID or timestamp. Every added object's
             // box centre on this same frame goes with it (multi-tap).
@@ -848,7 +893,15 @@ final class HandheldCaptureModel {
         let text: String
         let distance = feedback.freshDistance(at: HostClock.now())
         let noun = scanMode == .surface ? "region" : "object"
-        if !tracking && lostSeconds > 0 { text = "\(noun.capitalized) lost" }
+        // Vision can also pin a box to the edge indefinitely (1,741 frames in the
+        // composite in-hand take). Give a brief framing cue, then keep gyro/light advice.
+        let now = HostClock.now()
+        if feedback.inFrame || !tracking || !isRecording { edgeSince = nil }
+        else if edgeSince == nil { edgeSince = now }
+        let cameraAdvice = feedback.tooFast ? "Too fast" : live.exposureWarning ?? ""
+        if !tracking && lostSeconds > 0 {
+            text = state == .ready && readyToRecord ? "Live tracking paused. You can still record." : cameraAdvice
+        } else if let edgeSince, now - edgeSince >= 2 { text = cameraAdvice }
         else if !feedback.inFrame { text = "Keep the whole \(noun) in view" }
         else if feedback.tooFast { text = "Too fast" }
         else if feedback.tooCloseForFocus { text = "Too close for focus" }
@@ -862,11 +915,8 @@ final class HandheldCaptureModel {
         else if let warning = live.exposureWarning { text = warning }
         else { text = "" }
         feedbackText = text
-        if lostSeconds > 0 && !lossCued {
-            lossCued = true
-            cue(text, force: true)
-        } else if state == .scanning { cue(text) }
-        if isRecording && lostSeconds >= HandheldConfig.lostStopSeconds { stop(reason: "target_lost") }
+        if state == .scanning { cue(text) }
+        // No automatic stop on a lost live box (it stopped recordings the PC could still use).
     }
 
     private func tick() {
@@ -888,11 +938,16 @@ final class HandheldCaptureModel {
         } else if !isRecording, state == .countdown, !preparationObserving, preparationAttempts.isEmpty, countdown == nil, let selectedAt, now - selectedAt > 15 {
             error = "Object selection or camera locking timed out. Retake to try again."
             stop(reason: "failed")
-        } else if isRecording && now - startedAt >= HandheldConfig.maxRecordingSeconds(scene: isScene) {
+        } else if isRecording && now - startedAt >= HandheldConfig.maxRecordingSeconds(scene: isScene, extend: mayExtend) {
             stop(reason: "time_limit")
         } else if let scanStart {
             scanElapsed = now - scanStart
-            if scanElapsed >= HandheldConfig.scanSeconds(scene: isScene) { stop(reason: "time_limit") }
+            if scanElapsed >= HandheldConfig.scanSeconds(scene: isScene) {
+                if mayExtend && scanElapsed < scanLimit && progress.needsMore(stationary: workflow == .stationary) {
+                    if !extending { cue("Keep going for more detail", force: true) }
+                    extending = true
+                } else { stop(reason: "time_limit") }
+            }
         }
         if isRecording, state == .upright || state == .scanning || (state == .countdown && countdown == nil) { closePhase() }
     }
@@ -913,6 +968,8 @@ final class HandheldCaptureModel {
             if reason == "failed" || reason == "interrupted" { error = previousError; state = .failed }
             return
         }
+        source.setManifestValue("scan_progress", ["sampled_windows": progress.sampled, "usable_windows": progress.good,
+            "camera_directions": progress.directions, "extended": extending, "limit_s": scanLimit] as [String: Any])
         if let coveragePipeline { source.setManifestValue("coverage", coveragePipeline.stop()) }
         if reason != "interrupted" { closePhase() }
         state = .finishing
@@ -986,13 +1043,14 @@ final class HandheldCaptureModel {
 
     private func resetForNextRecording() {
         // A new UUID recording leaves the previous recording/archive on disk until deletion.
+        progress = ScanProgress(); extending = false
         phases = []; scanStart = nil; selectedAt = nil; scanElapsed = 0
         pendingRecording = nil; recordingStarted = false; awaitingRecordedSeed = false
         passID = UUID(); selectedPoint = nil; preparationRetry = false
         preparationStartedAt = nil; preparationAttempts = []
         preparationObserving = false
         lightAdvice = nil; selectedDimensions = nil
-        lossCued = false
+        edgeSince = nil
         live = LabLive(); error = nil; state = .intro
         guidance = LiveGuidance.Snapshot()
         surfaceCoverage = SurfaceCoverageSnapshot()
@@ -1007,6 +1065,10 @@ final class HandheldCaptureModel {
     private func inheritCameraChoices(from manifest: [String: Any]?) {
         let settings = manifest?["capture_settings"] as? [String: Any]
         if let setup = settings?["auto_setup"] as? [String: Any] {
+            appleLog = (manifest?["rgb_format"] as? [String: Any])?["encoding"] as? String == "apple_log_10bit_bt2020"
+            if let extend = setup["extend_for_quality"] as? Bool { extendForQuality = extend }
+            if let refocus = setup["refocus_at_pauses"] as? Bool { allowRefocus = refocus }
+            if let allow = (setup["torch_preference"] ?? setup["allow_torch_assist"]) as? Bool { allowTorchAssist = allow }
             if let raw = setup["resolution_requested"] as? String, let choice = CaptureResolution(rawValue: raw) {
                 resolution = choice
             }

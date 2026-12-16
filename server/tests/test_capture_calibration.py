@@ -297,3 +297,17 @@ def test_plain_failed_status_remains_unusable(capture_scene):
     b.manifest.update(status='failed', stop_reason='failed', failure_reason_detail='failure without prefix recovery')
     assert not b.recoverable_failure
     assert any('Recording failed' in error for error in b.verify()['errors'])
+
+
+def test_reduced_cadence_only_borrows_lens_map_in_same_focus_group(capture_scene):
+    b = Bundle.load(capture_scene)
+    frame = b.frames[0]
+    frame.update(focus_group=1, depth_cal=inline_cal(b, shift=4))
+    resolver = CalibrationResolver(b)
+    resolver.interval = 1 / 30
+    row = dict(frame, t_rgb=frame["t_depth"] + 1/30, target_depth_fps=15)
+    assert resolver.depth_for_rgb(row) is None
+    cal, source = resolver.rgb_calibration(row)
+    assert source == "nearby_same_focus_lens_only"
+    assert cal["depth_intrinsics"] == frame["depth_cal"]["depth_intrinsics"]
+    assert resolver.rgb_calibration(dict(row, focus_group=2))[1] == "first_calibration_fallback"
