@@ -438,6 +438,29 @@ the experiment has two halves: S1 runs EdgeTAM with the PC's hand logic through 
 cases, and S2 runs real Vision output on the real in-hand recordings, because a hand detector here has
 already taken a rendered table for a hand.
 
+**EdgeTAM alone does not keep the PC's masks on hard footage (2026-12-17).** Measured on the PC by
+the segmentation-speed thread, not rerun here: `docs/SEGMENTATION-TRACKER.md` on branch
+`t3/segmentation-speed`, section "Smaller models, and what a phone can use"; data in
+`ScanForgeServer/data/experiments/seg-speed-20261217/`. Smaller video models ran inside the PC's
+own tracker logic (same guards, colour model and hand handling) and were compared with the labels
+of the PC's SAM 2.1 Large tracker, which is not truth; the worst frames were looked at by eye.
+
+- On easy 300-frame slices EdgeTAM agrees with Large at an object IoU of 0.994, like SAM 2.1 tiny,
+  small and base+ (0.994 to 0.995).
+- On hard slices it does not. With a tap 5 px beside the object EdgeTAM loses the object from the
+  first frame; in front of a checkerboard its masks have holes and spill onto the board (mean
+  0.926, 21 frames under 0.8), where Large's are clean. No smaller model alone held up there.
+- A two-step design does: the small model's tracked mask (box, a point inside, the hand as a
+  negative point) prompts SAM 2.1 Large's image model frame by frame. That agrees with the Large
+  tracker as well as the same image model prompted from Large's own masks (checkerboard: 0.985
+  mean, 0.91 minimum; no frame under 0.8 on any slice), with EdgeTAM, tiny or base+ as the tracker.
+- For the phone this splits the job: a small tracker carries the object's identity while
+  recording, and the frames reconstruction uses (about 300) are cut again with the Large image
+  model. Core ML packages of that model are published (`apple/coreml-sam2.1-large`). Its time on
+  the phone is not measured and is in no budget of 5.10: 300 frames cost 60 s at 200 ms a frame
+  and 150 s at 500 ms (Estimated), unless they are cut while recording as the frames are chosen.
+  That time joins experiment X. S1 and S2 stay as they are, with this design as a second arm.
+
 ### 5.7 The generative shape prior
 
 Today's prior (Hunyuan3D-Omni, 14.7 GB of weights, 8.6 GB VRAM) does not fit the phone as it is. Its
@@ -1114,7 +1137,16 @@ What it changes:
   masks has held the 5 Hz of 5.2 for a minute. The ways out, in order of cost: the same setting
   paced at 5 Hz, if the pauses keep the GPU fast (prepared); a conversion of the propagator that
   is right on the Neural Engine (16 frames per second there); masks at a lower rate, about 3 Hz,
-  with propagation between; another tracker.
+  with propagation between; another tracker. Since 2026-12-17 the tracker's masks no longer have to
+  be final: 5.6's two-step design asks the small tracker only to keep hold of the object, and cuts
+  the frames that count with a larger image model.
+- Two causes to test first, both on the Mac, where the failure is the same (suggested by the
+  segmentation-speed thread's partners; not verified). For the empty masks: half-precision overflow
+  inside the propagator's attention. The padding bias is an input the test sets to -10,000, so the
+  test repeats the run with a smaller bias (-100), and separately hands the Neural Engine a memory
+  bank already filled by the GPU, where no slot is padded. For the drop after 20 s: the GPU's clock
+  stepping down under a power budget, or memory allocated per frame that grows; Xcode's GPU
+  counters and allocation trace on the 60 s run show which.
 - The next checks: the tracker paced at 5 Hz for two minutes; ALIKED converted and timed; the
   whole real pair lists timed on the warm phone with the work around each call. Solves are judged
   over several verification draws, because one draw cannot judge the duck (`networks/REPORT.md`).
