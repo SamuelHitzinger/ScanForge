@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HandheldCaptureView: View {
+    @State private var showMacro = false
     @State private var model: HandheldCaptureModel
     @Environment(\.scenePhase) private var scenePhase
     let onFinish: () -> Void
@@ -28,6 +29,10 @@ struct HandheldCaptureView: View {
                                 SurfaceCoverageSummary(snapshot: model.surfaceCoverage)
                             }
                             HandheldProjectActions(projectID: model.projectID)
+                            if model.sensor == .avfLiDAR && model.scanMode.isObject {
+                                Button("Ultra-wide close-ups (experimental)") { showMacro = true }
+                                    .sheet(isPresented: $showMacro) { MacroDetailView(projectID: model.projectID) }
+                            }
                             HStack {
                                 Button("Done", action: onFinish).buttonStyle(.borderedProminent)
                                 Button("Flip pass") { model.recordFlipPass() }.buttonStyle(.bordered)
@@ -90,13 +95,27 @@ struct HandheldCaptureView: View {
                         ForEach(HandheldSensor.allCases) { Text($0.title).tag($0) }
                     }
                     if model.sensor == .avfLiDAR {
-                        Picker("Resolution", selection: $model.resolution) {
-                            ForEach(CaptureResolution.allCases) { Text($0.title).tag($0) }
+                        Toggle("4K Apple Log (experimental)", isOn: $model.appleLog)
+                        if model.appleLog {
+                            Text("16:9 with LiDAR. Requires the updated PC decoder.").font(.caption)
+                        } else {
+                            Picker("Resolution", selection: $model.resolution) {
+                                ForEach(CaptureResolution.allCases) { Text($0.title).tag($0) }
+                            }
                         }
                         Picker("Exposure", selection: $model.exposurePolicy) {
                             ForEach(CaptureExposurePolicy.allCases) { Text($0.title).tag($0) }
                         }
-                        Toggle("Global tone mapping", isOn: $model.globalToneMappingEnabled)
+                        if model.exposurePolicy == .automatic && model.scanMode != .scene {
+                            Toggle("Use low torch light in very dark conditions", isOn: $model.allowTorchAssist)
+                        }
+                        if model.scanMode.isObject {
+                            Toggle("Extend up to 30 s for more detail", isOn: $model.extendForQuality)
+                            if model.exposurePolicy == .automatic {
+                                Toggle("Refocus at pauses (experimental)", isOn: $model.allowRefocus)
+                            }
+                        }
+                        if !model.appleLog { Toggle("Global tone mapping", isOn: $model.globalToneMappingEnabled) }
                         if model.fullResolutionSuspension != nil {
                             // Automatic resolution fell back to 1920 × 1440 after a full-resolution delivery or heat issue.
                             Button("Auto: retry 4032 × 3024") { model.resetAutomaticResolution() }
@@ -205,7 +224,10 @@ struct HandheldCaptureView: View {
         } else {
             parts.append("– cm")
         }
-        if model.state == .scanning { parts.append(String(format: "%.0f s", model.scanElapsed)) }
+        if model.state == .scanning {
+            parts.append(String(format: "%.0f s", model.scanElapsed))
+            if model.extending { parts.append("Extra detail · up to 90 s") }
+        }
         return parts.joined(separator: " · ")
     }
 

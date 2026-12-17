@@ -2,8 +2,8 @@
 
 Steps, each leaving its artefacts in the output folder:
 
-1. ``sfm``      camera poses relative to the chosen segment (segment-only SfM, RGB); for an object that
-                stood still while the phone walked round it, poses of the whole static scene (stationary.py)
+1. ``sfm``      camera poses relative to the chosen segment (segment-only SfM, RGB), with the
+                whole static scene available as a fallback on a walk (stationary.py)
 2. ``scale``    metres per SfM unit from the depth sensor (the only use of sensor depth)
 3. ``verify``   silhouette consensus: which registered views agree; coarse visual hull
 4. ``hull``     fine visual hull of the trusted views: the outline evidence, an outer bound
@@ -52,6 +52,15 @@ class ReconConfig:
     # 0.2-0.3 deg between frames and 1.5-2.3 deg in tilt (1-2 deg of that a fixed camera-to-sensor rotation), wrong
     # ones by 5 and 49.
     walk_min_turn_deg: float = 30.0     # phone rotation from which the capture may be a walk round a standing object
+    # A walk round a standing object is first posed from the object's own pixels (the in-hand solve, anchor pairs),
+    # and taken when those poses agree with the gyro; the scene solve below runs only when they do not, or when the
+    # build with them is refused (stationary.object_first has the measurements: stereo 0.57 -> 0.21 mm off the
+    # solve's points, 32 -> 11 min of pose solve on print 01_control). False: the scene first, as until 2026-12-15.
+    standing_object_first: bool = True
+    # If two block standard errors span more than 1% on either side of the scale
+    # estimate, try the independent scene solve before committing to this geometry.
+    # Measures repeatability across the recording, not absolute sensor calibration.
+    standing_scale_max_se: float = 0.005
     gyro_max_step_deg: float = 1.0      # scene poses against the gyro, consecutive frames (median), above which they are not used
     gyro_max_tilt_deg: float = 8.0      # ... and in tilt over the whole recording (median)
     gyro_min_coverage: float = 0.8      # share of the working frames, and of the scene's poses, that must carry an attitude
@@ -152,7 +161,13 @@ class ReconConfig:
     # outline shape. Four CPU attempts to clean it (anyobject-20261112/fusion/clean/) stayed between the two: the
     # far views' 2-3 mm error is in the depth itself. Until 2026-11-17 it therefore applied to object poses only;
     # since then it applies to every pose route, and the depth's own quality decides (stereo_max_point_gap_mm).
-    stereo_keep_outline: bool = True
+    # Off since 2026-12-15: with standing objects posed from their own
+    # pixels (standing_object_first) and stereo partners by viewing direction (mvs.partners), the restore put back
+    # 26 % of what stereo carved and left seams and a filled crack. Composite print 01 against its CAD (rigid F@1,
+    # grip excluded): standing 0.679 with the restore -> 0.728 without (similarity 0.878 -> 0.907; crack open, no
+    # seams by eye), in hand 0.620 -> 0.636 (0.748 -> 0.781). Shape prior on or off made no difference (0.728/0.730).
+    # data/experiments/quality-20261215 has the runs.
+    stereo_keep_outline: bool = False
     # Stereo is used only when it agrees with the pose solve's own surface points (mvs.point_agreement: median
     # |stereo depth - point depth| at the pixels where the points are seen), for every pose route; above the limit
     # the model is the outline shape and report.stereo.refused says why (2026-11-17, data/experiments/
@@ -173,6 +188,9 @@ class ReconConfig:
     smooth_voxels: float = 0.8          # blur of the field before meshing (removes voxel stairs, not detail)
     min_support_views: int = 2          # a face needs this many views that see it as the segment
     max_unobserved_fraction: float = 0.02   # above this the never-seen surface is cut away instead of delivered
+    # When never-seen surface is cut, unseen patches smaller than this share of the area stay (marked unobserved):
+    # slits on steep surface the views' pixels missed (support.small_unseen). 0: every unseen face is cut.
+    keep_unseen_patch_fraction: float = 0.0
     # Generative shape prior (prior.py: Hunyuan3D-Omni conditioned on one photo and the observed surface, in its own
     # environment, scripts/recon/install_shape_prior.sh). Measured surface is frozen; outline-only surface may be carved
     # <= 3 mm; surface no view saw is filled from the prior and marked support class "prior". On since 2026-11-17 at
@@ -404,15 +422,25 @@ def reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None,
 
 
 def _with_scene_retry(obs: Observations, out: Path, config: ReconConfig, *, progress=None, cancel=None,
-                      reuse_sfm: bool = True, seen: dict, pairs_retry: dict | None = None) -> dict:
-    """One build, and when the scene's poses were used and something refused, a second one from the object's own."""
+                      reuse_sfm: bool = True, seen: dict, pairs_retry: dict | None = None,
+                      object_first: dict | None = None) -> dict:
+    """One build, and when the scene's poses were used and something refused, a second one from the object's own;
+    when a standing object's own poses were used and something refused, a build from the scene's."""
     state: dict = {}
     began = time.monotonic()
     try:
         return _reconstruct(obs, out, config, progress=progress, cancel=cancel, reuse_sfm=reuse_sfm, state=state,
-                            seen=seen, pairs_retry=pairs_retry)
+                            seen=seen, pairs_retry=pairs_retry, **({"object_first": object_first} if object_first else {}))
     except NotReconstructable as exc:
         source = state.get("pose_source") or {}
+        if source.get("used") == "object" and source.get("standing"):
+            # A standing object posed from its own pixels and refused at a later step: the scene's solve, as before
+            # object-first existed (with its own retry from the object's pixels when that is refused too).
+            first = {**(source.get("object_first") or {}), "refused": str(exc),
+                     "attempt_s": round(time.monotonic() - began, 1)}
+            return _with_scene_retry(obs, out, replace(config, standing_object_first=False), progress=progress,
+                                     cancel=cancel, reuse_sfm=reuse_sfm, seen=seen, pairs_retry=pairs_retry,
+                                     object_first=first)
         if source.get("used") != "scene":
             raise
         retry = stationary.outlines_rejected(source, exc)
@@ -446,7 +474,7 @@ def _static_world(obs: Observations, out: Path, config: ReconConfig, static: dic
 
 def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None, *, progress=None,
                  cancel=None, reuse_sfm: bool = True, state: dict | None = None, forced: dict | None = None,
-                 seen: dict | None = None, pairs_retry: dict | None = None) -> dict:
+                 seen: dict | None = None, pairs_retry: dict | None = None, object_first: dict | None = None) -> dict:
     """One attempt. ``state`` receives the pose source that was used; ``forced`` is the pose-source
     record of a second attempt, which solves the object from its own pixels without asking again.
     ``seen["reduced_pairs"]`` is set once the object's own solve came from a reduced pair set; ``pairs_retry``
@@ -503,9 +531,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         timings[name] = round(timings.get(name, 0.0) + time.monotonic() - started - sum(timings.values()), 2)
 
     # 1. poses ---------------------------------------------------------------------------
-    # Turned in the hand, the object is posed from its own pixels. Standing still while the phone
-    # walks round it, it is one rigid body with the room and is posed from both; the phone's gyro
-    # says which to try and checks the scene's poses (stationary.py).
+    # Both modes try object pixels first. On a walk the gyro can check the result
+    # and the room provides an independent fallback (stationary.py).
     solve = dict(cancel=cancel, reuse=reuse_sfm, progress=lambda f, t: tick(0.5 * f, t))
     if forced is not None:
         try:
@@ -519,6 +546,8 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     note(sfm, pose_source)
     if pairs_retry is not None:
         pose_source = {**pose_source, "all_pairs_retry": pairs_retry}
+    if object_first is not None:                            # the standing object's own poses, refused in a first build
+        pose_source = {**pose_source, "object_first": object_first}
     state["pose_source"] = pose_source
     timed("sfm")
 
@@ -614,8 +643,15 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             record["refused"] = str(exc)
         pose_source = state["pose_source"] = {**pose_source, "second_pass": record}
         timed("verify")
+    if pose_source.get("standing") and pose_source["used"] == "object" and config.standing_object_first:
+        se = metric["relative_block_se"]
+        pose_source["object_first"]["scale_relative_block_se"] = se
+        if se > config.standing_scale_max_se:
+            raise NotReconstructable(
+                f"Unstable object scale across the walk (block standard error {se:.2%}, "
+                f"limit {config.standing_scale_max_se:.2%}). Trying the scene's poses.")
     poses = dict(sfm_m.poses)
-    standing = pose_source["used"] == "scene"               # the model's frame is the room's
+    standing = pose_source["used"] == "scene" or bool(pose_source.get("standing"))   # stood still in the room
     trusted = {i: poses[i] for i in agreed.trusted}
     trusted_views = [v for v in views if v.id in trusted]
     # Directions are measured about the object's middle, not the SfM origin.
@@ -739,7 +775,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
                                  "views": len(before_scores)}
         guard_ids = set(before_scores)
         others = [v for v in trusted_views if v.id not in guard_ids]
-        if not depth_ok or keep_outline:
+        if True:                    # every route, restore or not (without it the plain carve below IS the verdict)
             # The pose alarm ("stereo contradicts the outlines") is the verdict on a plain, unrestored carve, whatever
             # is then done with the depth: poses a few degrees off still pass once the outline is restored (replayed:
             # 3 deg, 2 mm), but plain stereo contradicts the outlines there. It is judged with views claiming solid
@@ -799,9 +835,10 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         unobserved_ = float(closed_.area_faces[~seen_].sum() / closed_.area)
         trimmed_ = trim and unobserved_ > config.max_unobserved_fraction
         if trimmed_:
-            v_, f_, _ = (support.trim(cv_, cf_, seen_, min_component_fraction=0.0) if multi
-                         else support.trim(cv_, cf_, seen_))
-            face_seen_ = np.ones(len(f_), bool)
+            keep_ = seen_ | support.small_unseen(cv_, cf_, seen_, config.keep_unseen_patch_fraction)
+            v_, f_, kept_ = (support.trim(cv_, cf_, keep_, min_component_fraction=0.0) if multi
+                             else support.trim(cv_, cf_, keep_))
+            face_seen_ = seen_[kept_]
         else:
             v_, f_, face_seen_ = cv_, cf_, seen_
         cls_ = np.zeros(len(v_), np.uint8)
@@ -828,7 +865,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
             tick(0.85, "Completing the shape with the shape prior")
             try:
                 closed_seen, own_v, own_f, own_cls, _, _ = surface(field_)
-                up = (attitude.up_direction(trusted, attitude.camera_rotations(obs, trusted)) if pose_source["used"] == "scene"
+                up = (attitude.up_direction(trusted, attitude.camera_rotations(obs, trusted)) if standing
                       else guess_up(own_v))
                 merged, prior_report, prior_zone = PR.apply(
                     obs, out / "prior", field=field_, hull_sdf=hull_sdf, fused=fused, lo=lo, voxel=voxel,
@@ -917,7 +954,7 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
         if not stereo["used"]:
             # The gyro checks the camera, the outlines the object. An object that turned about an axis of
             # symmetry while the phone walked passes both, and stereo finding nothing is its only trace.
-            notes.append("The object is posed from the room it stood in, and stereo depth did not confirm its surface: "
+            notes.append(f"The object is posed {'from the room it stood in' if pose_source['used'] == 'scene' else 'as standing in the room'}, and stereo depth did not confirm its surface: "
                          "only its outlines say that it kept still while the phone moved. If it was turned during the "
                          "recording, parts that stand off its axis are missing and the colour is smeared.")
         notes.append(f"The object was posed as standing still while the phone moved round it: its underside and where it touched "
@@ -981,9 +1018,9 @@ def _reconstruct(obs: Observations, out: Path, config: ReconConfig | None = None
     extent = np.ptp(shown, axis=0) * 1000
     report = {
         "schema": SCHEMA, "dataset_revision": obs.revision, "segment": config.segment,
-        "config": asdict(config), "units": "m",
+        "config": asdict(config), "units": "m", "colmap_runtime": F.runtime_identity(),
         "frames": {"object": ("the static scene's frame, in which the object is taken to have stood still (SfM gauge of scene and object "
-                              "together, metres); poses in registration.npz map it to each camera" if standing else
+                              "together, metres); poses in registration.npz map it to each camera" if pose_source["used"] == "scene" else
                               "the segment's own frame (SfM gauge, metres); poses in registration.npz map it to each camera"),
                    "display": "object frame moved by registration.npz T_display (rigid); PLY/STL Z-up, GLB Y-up; "
                               + ("up is against gravity as the phone's motion sensor measured it" if measured_up is not None

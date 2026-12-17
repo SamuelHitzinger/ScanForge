@@ -53,6 +53,8 @@ targets:
     platform: iOS
     sources:
       - path: ScanForge/Lab/CapturePolicy.swift
+      - path: ScanForge/Lab/CaptureLight.swift
+      - path: ScanForge/Lab/AdaptiveCapture.swift
       - path: ScanForge/Lab/CaptureSeedPrompt.swift
       - path: ScanForge/Lab/CoverageFrameJoin.swift
       - path: ScanForge/Lab/CaptureRecoveryMetadata.swift

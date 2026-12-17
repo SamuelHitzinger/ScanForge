@@ -70,6 +70,19 @@ class MvsConfig:
     probe_views: int = 0
     # Each view is compared with COLMAP's choice among all views (shared surface points and angle). Partners
     # in time existed for dense stereo and went with it on 2026-11-16 (docs/RECONSTRUCTION.md).
+    # "directions": each view's ``sources`` nearest viewing directions among the stereo views (seen from the object
+    # centre), skipping those under ``partner_min_deg`` (too little parallax). 2026-12-15 (quality-20261215): on the
+    # composite print 01 COLMAP's choice left 13 / 17 of 35 crack-floor points with three usable partners; the
+    # nearest directions gave 35 / 33 (CAD ray casts from the solved cameras). Default since 2026-12-15 (with
+    # ReconConfig.stereo_keep_outline off): print 01 standing F@1
+    # 0.672 -> 0.679 alone, 0.730 with the outline restore off; in hand 0.604 -> 0.620 / 0.636. "auto": COLMAP's choice.
+    partners: str = "directions"
+    partner_min_deg: float = 3.0
+    # Merged COLMAP extensions. Leave both omitted for stock-compatible depth.
+    # The model written by prepare() has COLMAP's half-pixel principal point.
+    # ScanForge fuses maps itself, using the original integer-centre Kc.
+    use_pixel_centers: bool = False
+    geom_depth_refine: bool = False
 
 
 @dataclass
@@ -342,6 +355,9 @@ def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, s
               "--PatchMatchStereo.window_radius", str(config.window_radius),
               *(["--PatchMatchStereo.window_step", str(config.window_step)] if config.window_step != 1 else []),
               *(["--PatchMatchStereo.num_samples", str(config.num_samples)] if config.num_samples != 15 else [])]
+    if config.use_pixel_centers:
+        common.extend(["--PatchMatchStereo.use_pixel_centers", "1"])
+    refine = ["--PatchMatchStereo.geom_depth_refine", "1"] if config.geom_depth_refine else []
     tail = ["--PatchMatchStereo.filter_min_num_consistent", str(config.min_consistent),
             "--PatchMatchStereo.filter_geom_consistency_max_cost", str(config.max_reproj_px),
             "--PatchMatchStereo.max_image_size", str(config.max_side)]
@@ -351,7 +367,7 @@ def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, s
     if _single_run(config):
         return [undistort, (0.05, "Measuring surface depth from the photos",
                             [*common, "--PatchMatchStereo.num_iterations", str(config.iterations),
-                             "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *tail])]
+                             "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *refine, *tail])]
     # COLMAP's own photometric pass is this one: no geometric term, no filter (patch_match.cc, PatchMatchController).
     parts = [["--config_path", str(path)] for path in part_configs(work, config)] if config.processes > 1 else [[]]
     geometric = config.iterations if config.geometric_iterations is None else config.geometric_iterations
@@ -363,18 +379,23 @@ def _commands(work: Path, config: MvsConfig, depth_range) -> list[tuple[float, s
                "--PatchMatchStereo.geom_consistency", "0", "--PatchMatchStereo.filter", "0", *tail] for part in parts]),
             (0.5, "Checking surface depth between the photos",
              [[*common, *part, "--PatchMatchStereo.num_iterations", str(geometric),
-               "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *tail] for part in parts])]
+               "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1", *refine, *tail] for part in parts])]
 
 
 def _settings(config: MvsConfig) -> dict:
     """The settings as the fingerprint reads them. The partner settings removed with dense stereo stay in, at
     the values every saved depth map was made with, so that those maps keep matching their stamps; settings added
     later are left out while they have their old meaning."""
-    settings = {**asdict(config), "partners": "auto", "each_side": 6}
+    settings = asdict(config)
+    # "partners" sits where the removed setting of that name was (the fingerprint is the dict's repr, in order).
+    settings = {**{k: v for k, v in settings.items() if k != "partners"}, "partners": settings["partners"], "each_side": 6}
+    if settings["partners"] == "auto":
+        settings.pop("partner_min_deg")
     settings.pop("probe_views", None)                    # changes when maps are made, not what they hold
     if settings["geometric_iterations"] in (None, settings["iterations"]):   # one COLMAP run, as before
         settings.pop("geometric_iterations")
-    for name, old in (("processes", 1), ("window_step", 1), ("num_samples", 15)):
+    for name, old in (("processes", 1), ("window_step", 1), ("num_samples", 15),
+                      ("use_pixel_centers", False), ("geom_depth_refine", False)):
         if settings[name] == old:
             settings.pop(name)
     return settings
@@ -396,18 +417,34 @@ def _fingerprint(work: Path, segment: int, config: MvsConfig, revision: str, com
     return digest.hexdigest()
 
 
-def partner_list(names: list[str], config: MvsConfig) -> str:
-    """COLMAP's patch-match.cfg: each view's name, then COLMAP's own choice of ``config.sources`` partners."""
-    return "".join(f"{name}\n__auto__, {config.sources}\n" for name in names)
+def direction_partners(names: list[str], centres: np.ndarray, target, count: int, min_deg: float) -> dict:
+    """Each view's ``count`` nearest viewing directions (from ``target`` to the camera centre), skipping views
+    closer than ``min_deg``; views run short only when too few others are far enough apart."""
+    d = np.asarray(centres, float) - np.asarray(target, float)
+    d /= np.linalg.norm(d, axis=1, keepdims=True).clip(min=1e-12)
+    angle = np.degrees(np.arccos(np.clip(d @ d.T, -1.0, 1.0)))
+    out = {}
+    for i, name in enumerate(names):
+        order = [j for j in np.argsort(angle[i], kind="stable") if j != i and angle[i, j] >= min_deg]
+        out[name] = [names[j] for j in order[:count]]
+    return out
 
 
-def write_partner_lists(stereo: Path, names: list[str], config: MvsConfig) -> None:
+def partner_list(names: list[str], config: MvsConfig, partners: dict | None = None) -> str:
+    """COLMAP's patch-match.cfg: each view's name, then its partners: the given ones, else COLMAP's own choice
+    of ``config.sources``."""
+    if partners is None:
+        return "".join(f"{name}\n__auto__, {config.sources}\n" for name in names)
+    return "".join(f"{name}\n{', '.join(partners[name])}\n" for name in names)
+
+
+def write_partner_lists(stereo: Path, names: list[str], config: MvsConfig, partners: dict | None = None) -> None:
     """patch-match.cfg with every view and, for several processes, one list each (every n-th view: neighbours in
     time land in different processes). The partner choice does not depend on the list a view is in."""
-    (stereo / "patch-match.cfg").write_text(partner_list(names, config))
+    (stereo / "patch-match.cfg").write_text(partner_list(names, config, partners))
     if config.processes > 1:
         for k in range(config.processes):
-            (stereo / f"part{k}.cfg").write_text(partner_list(names[k::config.processes], config))
+            (stereo / f"part{k}.cfg").write_text(partner_list(names[k::config.processes], config, partners))
 
 
 def _run_step(colmap: str, args: list, log: Path, env, cancel) -> None:
@@ -527,6 +564,12 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
     dense = work / "dense"
     probed = work / "inputs.probe"
     names = [name for _, name, _, _ in views]
+    partners = None
+    if config.partners == "directions":
+        centres = np.array([-(poses[v[0]][:3, :3].T @ poses[v[0]][:3, 3]) for v in views])
+        partners = direction_partners(names, centres, centre, config.sources, config.partner_min_deg)
+    elif config.partners != "auto":
+        raise ValueError(f"unknown stereo partner choice {config.partners!r}")
     probe = None
     if (stop_early is not None and config.probe_views and len(views) > config.probe_views
             and not _single_run(config) and config.processes <= 1):
@@ -557,7 +600,7 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
                 # The geometric pass of a spread of views first: every photometric map exists, so these are the
                 # maps the whole pass would make. COLMAP then skips them in the pass over all views.
                 config_path = dense / "stereo" / "probe.cfg"
-                config_path.write_text(partner_list([v[1] for v in views if v[0] in probe], config))
+                config_path.write_text(partner_list([v[1] for v in views if v[0] in probe], config, partners))
                 if progress:
                     progress(fraction, "Checking surface depth on a first set of photos")
                 _run_step(colmap, [[*args[0], "--config_path", str(config_path)]], log, env, cancel)
@@ -571,7 +614,7 @@ def run_mvs(obs: Observations, sfm: SfmResult, poses: dict, segment: int, work: 
                 progress(fraction, text)
             _run_step(colmap, args, log, env, cancel)
             if index == 0:                                   # the undistorter wrote a default source list
-                write_partner_lists(dense / "stereo", names, config)
+                write_partner_lists(dense / "stereo", names, config, partners)
                 pending.write_text(fingerprint)
         stamp.write_text(fingerprint)
         pending.unlink(missing_ok=True)

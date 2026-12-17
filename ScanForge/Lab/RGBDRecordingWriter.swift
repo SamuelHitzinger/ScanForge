@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreVideo
 import CryptoKit
+import VideoToolbox
 import Foundation
 
 /// Writes one RGB-D recording ("scanforge-rgbd" v1): Sensor Lab and handheld scans. Read on the
@@ -152,8 +153,8 @@ final class RGBDRecordingWriter {
     private var closed = false
 
     /// HEVC average bitrate (bits/s) used for a segment of this size; also the size estimate.
-    static func videoBitrate(width: Int, height: Int, fps: Double) -> Int {
-        Int(Double(width * height) * max(fps, 1) * 0.25)
+    static func videoBitrate(width: Int, height: Int, fps: Double, fineDetail: Bool = false) -> Int {
+        Int(Double(width * height) * max(fps, 1) * (fineDetail ? 0.32 : 0.25))
     }
 
     #if DEBUG
@@ -458,7 +459,9 @@ final class RGBDRecordingWriter {
             return
         }
         w.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
-        let bitrate = Self.videoBitrate(width: width, height: height, fps: fps)
+        let capture = manifest["capture_settings"] as? [String: Any]
+        let bitrate = Self.videoBitrate(width: width, height: height, fps: fps,
+                                        fineDetail: capture?["fine_detail_encoding"] as? Bool == true)
         var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
@@ -470,7 +473,13 @@ final class RGBDRecordingWriter {
                 AVVideoAllowFrameReorderingKey: false,
             ],
         ]
-        if let color = Self.colorProperties(for: pixelBuffer) { settings[AVVideoColorPropertiesKey] = color }
+        let type = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        if type == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || type == kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange {
+            var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
+            compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel
+            settings[AVVideoCompressionPropertiesKey] = compression
+            // The bundle declares Apple Log. Do not substitute HLG or BT.709 transfer tags.
+        } else if let color = Self.colorProperties(for: pixelBuffer) { settings[AVVideoColorPropertiesKey] = color }
         guard w.canApply(outputSettings: settings, forMediaType: .video) else {
             videoError = "HEVC output settings (including supplied color tags) are unsupported"
             return

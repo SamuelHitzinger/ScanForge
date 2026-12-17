@@ -47,6 +47,30 @@ enum LabCapabilities {
                             "minimumFocusDistance_mm": wide.minimumFocusDistance])
         }
         report["avfoundation"] = cameras
+        // Inventory only. A listed combination still needs a real session cost,
+        // calibration, sustained delivery and thermal checks at the requested sizes.
+        let rear = AVCaptureDevice.DiscoverySession(deviceTypes: [
+            .builtInLiDARDepthCamera, .builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera
+        ], mediaType: .video, position: .back)
+        let devices: [[String: Any]] = rear.devices.map { camera in
+            let formats: [[String: Any]] = camera.formats.enumerated().map { index, format in
+                let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return ["index": index, "width": size.width, "height": size.height,
+                        "subtype": LabFormat.fourCC(CMFormatDescriptionGetMediaSubType(format.formatDescription)),
+                        "multi_cam": format.isMultiCamSupported,
+                        "supports_30": format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 },
+                        "depth_formats": format.supportedDepthDataFormats.count]
+            }
+            let photos = camera.formats.flatMap(\.supportedMaxPhotoDimensions)
+            let largest = photos.max { Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height) }
+            return ["device_type": camera.deviceType.rawValue, "minimum_focus_mm": camera.minimumFocusDistance,
+                    "max_photo": largest.map { [$0.width, $0.height] } ?? [], "formats": formats]
+        }
+        report["rear_multi_cam"] = [
+            "supported": AVCaptureMultiCamSession.isMultiCamSupported, "devices": devices,
+            "device_sets": rear.supportedMultiCamDeviceSets.map { $0.map(\.deviceType.rawValue).sorted() },
+            "scope": "discovery_only_no_session_cost_or_delivery_test"
+        ] as [String: Any]
         var arkit: [String: Any] = [
             "worldTracking": ARWorldTrackingConfiguration.isSupported,
             "sceneDepth": ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth),
@@ -134,6 +158,7 @@ struct LabFormat: Identifiable, Hashable {
          "selectedFps": fps, "depthWidth": depthWidth,
          "depthHeight": depthHeight, "depthPixelFormat": depthPixelFormat]
         if let avFormat { out["rgb"] = Self.describe(avFormat, index: id) }
+        if let arFormat { out["captureDevice"] = arFormat.captureDeviceType.rawValue }
         if let avDepthFormat { out["depth"] = Self.describe(avDepthFormat) }
         if let duration = avFrameDuration { out["selected_paired_fps"] = 1 / duration.seconds }
         return out

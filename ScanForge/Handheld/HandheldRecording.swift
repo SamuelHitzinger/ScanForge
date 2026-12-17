@@ -49,9 +49,9 @@ enum HandheldConfig {
     static func scanSeconds(scene: Bool) -> Double { scene ? sceneScanSeconds : scanSeconds }
     /// Upper bound of one recording, for the storage check.
     static var maxRecordingSeconds: Double { maxRecordingSeconds(scene: false) }
-    static func maxRecordingSeconds(scene: Bool) -> Double {
+    static func maxRecordingSeconds(scene: Bool, extend: Bool = false) -> Double {
         tapTimeout + CapturePolicy.preparationBudgetSeconds + Double(countdown) + uprightSeconds
-            + scanSeconds(scene: scene) + 5
+            + scanSeconds(scene: scene) + (extend && !scene ? 30 : 0) + 5
     }
     /// Stop (and keep the data) when free space falls below this while recording.
     static let minFreeWhileRecording: Int64 = 300_000_000
@@ -146,8 +146,8 @@ enum HandheldConfig {
         var bytesPerSecond: Int { depthRaw + confidenceRaw + video }
         /// Recording plus its upload zip (about the same size again) plus a margin.
         var storageNeeded: Int64 { storageNeeded(scene: false) }
-        func storageNeeded(scene: Bool) -> Int64 {
-            Int64(Double(bytesPerSecond) * HandheldConfig.maxRecordingSeconds(scene: scene)) * 2 + 300_000_000
+        func storageNeeded(scene: Bool, extend: Bool = false) -> Int64 {
+            Int64(Double(bytesPerSecond) * HandheldConfig.maxRecordingSeconds(scene: scene, extend: extend)) * 2 + 300_000_000
         }
 
         var manifest: [String: Any] {
@@ -156,11 +156,11 @@ enum HandheldConfig {
         }
     }
 
-    static func sizeEstimate(for format: LabFormat, arkit: Bool) -> SizeEstimate {
+    static func sizeEstimate(for format: LabFormat, arkit: Bool, fineDetail: Bool = false) -> SizeEstimate {
         let fps = fps(for: format, arkit: arkit)
         // ARKit's depth size is only known once it runs; sceneDepth is 256×192.
         let pixels = format.depthWidth > 0 ? format.depthWidth * format.depthHeight : 256 * 192
-        let video = RGBDRecordingWriter.videoBitrate(width: format.width, height: format.height, fps: fps) / 8
+        let video = RGBDRecordingWriter.videoBitrate(width: format.width, height: format.height, fps: fps, fineDetail: fineDetail) / 8
         return SizeEstimate(depthRaw: Int(Double(pixels * 4) * fps), confidenceRaw: arkit ? Int(Double(pixels) * fps) : 0,
                             video: video)
     }

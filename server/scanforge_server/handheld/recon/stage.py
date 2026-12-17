@@ -104,7 +104,8 @@ def _config(ctx):
             # only modes with their own settings carry the key: Normal and legacy scans keep their stage config
             **({"mode": mode} if profiled else {}),
             # whether the shape prior can run, and with which model, decides the result as much as the config does
-            "shape_prior_runtime": pipeline.PR.runtime_identity()}
+            "shape_prior_runtime": pipeline.PR.runtime_identity(),
+            "colmap_runtime": pipeline.F.runtime_identity()}
 
 
 def revision_id(dataset_revision: str, config: dict, code_version: str) -> str:

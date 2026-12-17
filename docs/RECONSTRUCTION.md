@@ -8,13 +8,15 @@ explains the method, the measurements that decided it, and how to test a change.
 
 ## The method in one paragraph
 
-Only pixels that carry the chosen label shape the model. Where its camera poses come from
-depends on how the object was recorded, which the phone's gyro tells: turned in the hand in
-front of a phone that hardly moves, the object is posed from its own pixels, so the "world" of
-the reconstruction is the segment's own frame and it does not matter that hand and phone both
-move; standing still while the phone walks round it, it is posed from everything that stands
-still, background and object together, and the frame is the room's. RGB decides
-the shape: camera poses from structure from motion, an outer bound from the
+Both recording modes first solve camera poses from object pixels. When the phone moves
+around a stationary object, the gyro checks the rotations. If that solve fails, the
+measured scale is unstable or the reconstruction is rejected, ScanForge tries features
+on the object and in the room together. The report records which solve it used and why.
+The stationary scale check uses the block standard error of the median depth ratio
+across time. Above 0.5% it requests the second solve. A consistent sensor bias can
+pass this check. No CAD or reference dimensions enter reconstruction.
+
+RGB determines the shape through camera poses from structure from motion, an outer bound from the
 silhouettes of all views that agree with each other, and photo-consistent stereo depth that
 carves that bound wherever the surface has texture. The LiDAR depth decides one number:
 metres per SfM unit. Every vertex records what supports it; surface that no view saw is cut
@@ -24,11 +26,11 @@ the job says why.
 
 | Step | Module | What it does |
 |---|---|---|
-| poses | `sfm.py`, `stationary.py`, `attitude.py` | COLMAP 4.2 with ALIKED features and LightGlue matching, features masked to the eroded segment label (for a standing object: to the background and object labels, each eroded on its own), fixed dataset intrinsics, exhaustive matching (a standing object's scene solve: the pairs whose viewing directions, from the phone's attitude, lie under 45 deg apart), incremental mapping; scene poses must agree with the phone's gyro. |
+| poses | `sfm.py`, `stationary.py`, `attitude.py` | COLMAP 4.2.1, ALIKED features and LightGlue matching with fixed intrinsics. Long scans use anchor pairs first and can retry with all pairs. Up to 150 views use all pairs. A scene fallback uses gyro-selected pairs and independently eroded object and background masks. |
 | scale | `scale.py` | median over frames of the per-frame median sensor-depth / SfM-depth ratio at sparse surface points; block-resampled uncertainty; ratio by distance |
 | view check | `verify.py`, `hull.py` | tolerant visual hull by voxel voting (occluder, uncertain and out-of-image pixels abstain); views whose outline the common hull does not reproduce stop voting; fewer than half agreeing means no model; the share of directions the views look from is reported |
 | outline shape | `hull.py` | fine hull of the trusted views (about 0.3 mm voxels) |
-| stereo | `mvs.py`, `volume.py` | COLMAP PatchMatch with geometric consistency on object crops (non-segment pixels blacked out); the depth maps are fused projectively, move the surface only where at least three views voted, and may only carve the hull |
+| stereo | `mvs.py`, `volume.py` | PatchMatch on masked object crops, with sources chosen by viewing direction. At least three views must agree to carve the hull. The default merge leaves accepted cuts in place. The outline consistency check still runs. |
 | checks | `verify.py` | stereo that contradicts the outlines is discarded; median distance between sensor depth and the model per view; two objections together, or a gross sensor distance, mean no model |
 | shape prior | `prior.py` | Hunyuan3D-Omni in its own environment, conditioned on one photo and 2048 points of the observed surface (upright), registered with our scale. Default merge "intersect": the strict merge (carve outline-only surface up to 3 mm, rebuild never-seen regions from the prior), then only what both it and the views' own field hold solid, so the prior removes outline junk and never adds material. Measured surface stays exactly as stereo made it; an outline guard falls back to the views' own surface. On by default since 2026-11-17 (`shape_prior`, `prior_mode`) |
 | mesh, support | `volume.py`, `support.py` | marching cubes; per-vertex class *stereo* (at least three views measured a surface within about 1 mm of that spot: a 0.8 mm band read at the nearest voxel), *silhouette* (seen as the segment, bounded by outlines) or *unobserved* |

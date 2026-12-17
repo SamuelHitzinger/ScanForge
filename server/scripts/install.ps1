@@ -1,8 +1,8 @@
-# One-time setup of the handheld v2 preparation server on Windows + NVIDIA.
-# Creates a Python environment; retired reconstruction tools are not installed.
+# One-time setup of the handheld v2 server on Windows + NVIDIA.
 # Requires: Python 3.12, an NVIDIA GPU with a current driver, internet access.
+param([string]$ColmapPackage)
 $ErrorActionPreference = "Stop"
-$Home_ = Join-Path $env:USERPROFILE "ScanForgeServer"
+$Home_ = if ($env:SCANFORGE_HOME) { $env:SCANFORGE_HOME } else { Join-Path $env:USERPROFILE "ScanForgeServer" }
 $Tools = Join-Path $Home_ "tools"
 $Repo = Split-Path -Parent $PSScriptRoot
 New-Item -ItemType Directory -Force $Tools | Out-Null
@@ -17,6 +17,11 @@ $Py = "$Home_\venv\Scripts\python.exe"
 Write-Host "== ffmpeg"
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
   winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements --silent
+}
+
+if ($ColmapPackage) {
+  & $Py "$PSScriptRoot/install_colmap.py" $ColmapPackage
+  if ($LASTEXITCODE -ne 0) { throw "COLMAP verification or installation failed" }
 }
 
 Write-Host "== Checks"

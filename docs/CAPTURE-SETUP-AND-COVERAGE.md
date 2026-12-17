@@ -305,7 +305,7 @@ from the lens's minimum focus distance stays.
 | candidate | decision | reason |
 |---|---|---|
 | 60 fps | no | LiDAR depth and 4032 run at 30 at most; blur depends on the shutter |
-| 10-bit, Apple Log, HLG | no | no evidence that features or stereo gain; whether they combine with LiDAR depth formats is undocumented; Log needs its own decoding on the PC |
+| 10-bit, Apple Log, HLG | Apple Log experiment | iPhone17,2 reports 4K x422 with Apple Log and paired 320 × 180 LiDAR. The PC uses a dedicated decoder. Sustained delivery and stereo quality still need validation. |
 | ProRes | no | not offered with depth formats as far as documented; 0.25 bpp HEVC already keeps the A/B fair |
 | "saturation" | no | there is no saturation control for video in AVFoundation, and features and stereo work on brightness; colour accuracy only affects the texture |
 | Smart HDR, Deep Fusion | n/a | photo features; Apple documents no such processing on the video data output |

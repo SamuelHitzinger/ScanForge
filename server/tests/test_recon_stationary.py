@@ -236,6 +236,8 @@ def patch_solver(monkeypatch, capture, solver=None):
 
 
 def config(**changes):
+    # The scene-first route is what most tests here are about; object-first has its own tests.
+    changes.setdefault("standing_object_first", False)
     return module("pipeline").ReconConfig(grid=110, coarse_grid=140, hull_width=SIZE[0], **changes)
 
 
@@ -746,6 +748,59 @@ def test_solve_of_scene_and_object_that_follows_the_object_is_not_reused(tmp_pat
     assert capture.calls == [((0, 1), "scene"), (1, "anchors")] and "posed from its own pixels" in record["reason"]
 
 
+def test_standing_object_is_posed_from_its_own_pixels_first_when_the_gyro_agrees(tmp_path, monkeypatch):
+    """A walk round a standing object: the in-hand solve (object pixels, anchor pairs) first, checked by the gyro;
+    the scene is not solved at all (2026-12-15: its poses fit the room, not the object)."""
+    capture = Capture(walk())
+    patch_solver(monkeypatch, capture)
+    solved, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm",
+                                                      config(standing_object_first=True), reuse=True)
+    assert [c[:2] for c in capture.calls] == [(1, "anchors")] and capture.pairs == ["anchors"]
+    assert record["used"] == "object" and record["standing"] is True and record["scene"] is None
+    assert record["object_first"]["gyro"]["step_deg"]["median"] < 0.01 and "rejected" not in record["object_first"]
+    assert "posed from its own pixels" in record["reason"] and "standing still" in record["reason"]
+    assert len(solved.points) == 600
+
+
+def test_standing_object_whose_own_poses_disagree_with_the_gyro_gets_the_scene_solve(tmp_path, monkeypatch):
+    capture = Capture(walk())
+
+    def solver(obs, segment, work, **kwargs):
+        result = capture.run_sfm(obs, segment, work, **kwargs)
+        if segment == 1:                                    # a flake: registered everything at wrong rotations
+            rng = np.random.default_rng(5)
+            for i, T in result.poses.items():
+                E = np.eye(4)
+                E[:3, :3] = Rotation.from_rotvec(np.radians(4.0) * rng.normal(size=3)).as_matrix()
+                result.poses[i] = E @ T
+        return result
+
+    patch_solver(monkeypatch, capture, solver)
+    _, record = module("stationary").solve_poses(capture, 1, tmp_path / "sfm", config(standing_object_first=True),
+                                                 reuse=True)
+    assert [c[:2] for c in capture.calls] == [(1, "anchors"), ((0, 1), "scene")]
+    assert record["used"] == "scene" and "disagree with the phone's gyro" in record["object_first"]["rejected"]
+
+
+def test_standing_object_posed_from_its_own_pixels_and_refused_later_is_built_from_the_scene(tmp_path, monkeypatch):
+    pipeline, errors = module("pipeline"), module("errors")
+    attempts = []
+
+    def attempt(obs, out, config, *, state=None, forced=None, object_first=None, **kw):
+        attempts.append((config.standing_object_first, forced, object_first))
+        if config.standing_object_first:
+            state["pose_source"] = {"used": "object", "standing": True, "phone_turn": {"turn_deg": 150.0},
+                                    "scene": None, "object_first": {"gyro": {}}, "reason": "walked"}
+            raise errors.NotReconstructable("Only 9 of 36 views agree on the object's outline")
+        return {"pose_source": {"used": "scene", "object_first": object_first}}
+
+    monkeypatch.setattr(pipeline, "_reconstruct", attempt)
+    report = pipeline.reconstruct(None, tmp_path, config(standing_object_first=True))
+    assert [a[0] for a in attempts] == [True, False] and attempts[1][1] is None
+    assert report["pose_source"]["used"] == "scene"
+    assert "9 of 36" in report["pose_source"]["object_first"]["refused"]
+
+
 def test_tracks_tell_an_object_that_stood_still_from_one_that_moved(tmp_path, monkeypatch):
     """The gyro vouches for the camera only. Points on a standing object are followed as long as the
     room's; points on an object that was turned fit the room's solve only between neighbouring views."""
@@ -886,20 +941,20 @@ def test_one_stereo_rule_for_standing_and_hand_turned_objects(tmp_path, monkeypa
     route = "object" if held else "scene"
     patch_solver(monkeypatch, capture)
     monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
-    report = pipeline.reconstruct(capture, tmp_path / "good", config())
+    report = pipeline.reconstruct(capture, tmp_path / "good", config(stereo_keep_outline=True))
     stereo = report["stereo"]
     assert report["pose_source"]["used"] == route
     assert stereo["used"] and stereo["depth_trusted"] and not stereo["contradicted"]
     assert stereo["point_agreement"]["abs_median_mm"] < 0.3 and stereo["point_agreement"]["points"] > 200
-    assert not stereo["contradicted"] and stereo["alarm_outline_iou"]["behind_m"] == config().stereo_behind
+    assert not stereo["contradicted"] and stereo["alarm_outline_iou"]["behind_m"] == config(stereo_keep_outline=True).stereo_behind
     # (36 views are all guard views here, so the restore has no independent view to work from; never the route.)
     assert stereo["kept_outline"] == {"skipped": "every trusted view is one of the guard's views"}
-    assert stereo["behind_m"] == config().stereo_truncation
+    assert stereo["behind_m"] == config(stereo_keep_outline=True).stereo_truncation
     assert report["surface"]["support_vertex_fraction"]["stereo"] > 0.5
     assert (tmp_path / "good" / "stereo_agreement.json").is_file()
 
     monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture, deeper=0.002))
-    report = pipeline.reconstruct(capture, tmp_path / "deep", config())
+    report = pipeline.reconstruct(capture, tmp_path / "deep", config(stereo_keep_outline=True))
     stereo = report["stereo"]
     assert report["pose_source"]["used"] == route
     assert stereo["point_agreement"]["abs_median_mm"] == pytest.approx(2.0, abs=0.3)
@@ -910,8 +965,47 @@ def test_one_stereo_rule_for_standing_and_hand_turned_objects(tmp_path, monkeypa
     assert not any("contradicted the outlines" in w for w in report["warnings"])
 
     # Without a limit the same depth is used (the outline restore and the guard are then all that judge it).
-    report = pipeline.reconstruct(capture, tmp_path / "nolimit", config(stereo_max_point_gap_mm=None))
+    report = pipeline.reconstruct(capture, tmp_path / "nolimit", config(stereo_keep_outline=True, stereo_max_point_gap_mm=None))
     assert report["stereo"]["depth_trusted"] and "refused" not in report["stereo"]
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["standing", "in hand"])
+def test_default_merge_without_restore_still_records_the_pose_alarm(tmp_path, monkeypatch, held):
+    """Since 2026-12-15 stereo is merged without the outline restore (and a standing object is posed from its own
+    pixels first). The plain carve is then the pose alarm's verdict, and the report still carries it."""
+    pipeline = module("pipeline")
+    capture = Capture(hold(), turn()) if held else Capture(walk())
+    patch_solver(monkeypatch, capture)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    report = pipeline.reconstruct(capture, tmp_path / "plain", config(standing_object_first=True,
+                                                                     stereo_keep_outline=False))
+    stereo = report["stereo"]
+    assert report["pose_source"]["used"] == "object" and bool(report["pose_source"].get("standing")) is not held
+    assert stereo["used"] and stereo["contradicted"] is False and "kept_outline" not in stereo
+    assert stereo["behind_m"] == stereo["alarm_outline_iou"]["behind_m"] == config().stereo_behind
+    assert report["surface"]["support_vertex_fraction"]["stereo"] > 0.5
+
+
+def test_uncertain_standing_scale_retries_scene_without_rescaling(tmp_path, monkeypatch):
+    pipeline = module("pipeline")
+    capture = Capture(walk())
+    patch_solver(monkeypatch, capture)
+    monkeypatch.setattr(module("mvs"), "run_mvs", stereo_stand_in(capture))
+    measure = pipeline.S.metric_scale
+
+    def uncertain_first(obs, sfm):
+        metric = measure(obs, sfm)
+        if len(capture.calls) == 1:
+            metric["relative_block_se"] = 0.008
+        return metric
+
+    monkeypatch.setattr(pipeline.S, "metric_scale", uncertain_first)
+    report = pipeline.reconstruct(capture, tmp_path / "retry", config(standing_object_first=True))
+    source = report["pose_source"]
+    assert source["used"] == "scene"
+    assert source["object_first"]["scale_relative_block_se"] == 0.008
+    assert "Unstable object scale" in source["object_first"]["refused"]
+    assert abs(report["scale"]["metres_per_unit"] * UNITS_PER_METRE - 1) < 0.005
 
 
 def test_standing_object_comes_back_as_a_model_without_its_underside(tmp_path, monkeypatch):

@@ -45,7 +45,7 @@ enum CaptureResolution: String, CaseIterable, Identifiable {
 }
 
 enum AutomaticCameraSetup {
-    static let version = 1
+    static let version = 3
     static let preferredISO = 400.0
     static let darkISO = 1600.0
     static let minimumShutter = 0.001
@@ -81,8 +81,33 @@ enum AutomaticCameraSetup {
         workflow == .stationary ? 0.010 : 0.014
     }
 
+    // The motion budget constrains the request. A camera can only deliver
+    // discrete exposure times. Use the same tolerance for both comparisons.
+    static func shutterMatches(_ actual: Double, requested: Double) -> Bool {
+        guard actual.isFinite, actual > 0, requested.isFinite, requested > 0 else { return false }
+        return abs(actual - requested) <= max(0.00002, requested * 0.02)
+    }
+
+    static func shutterProblem(actual: Double, requested: Double, workflow: CaptureWorkflow) -> String? {
+        guard requested <= motionBound(for: workflow) + 1e-9 else { return "requested shutter exceeds motion bound" }
+        return shutterMatches(actual, requested: requested) ? nil : "custom shutter did not match the request"
+    }
+
+    // On a real overshoot, request a shorter exposure once and compensate
+    // with ISO. Never feed an invalid measurement back into the camera.
+    static func shorterLock(requested: Double, actual: Double, iso: Double,
+                            minimum: Double, maxISO: Double) -> (seconds: Double, iso: Double)? {
+        guard requested.isFinite, requested > 0, actual.isFinite, actual > requested,
+              !shutterMatches(actual, requested: requested), minimum.isFinite, minimum > 0,
+              iso.isFinite, iso > 0, maxISO.isFinite, maxISO >= iso else { return nil }
+        let seconds = max(minimum, requested - min(actual - requested, requested * 0.1))
+        guard seconds < requested else { return nil }
+        return (seconds, min(maxISO, iso * requested / seconds))
+    }
+
     static func exposure(meterSeconds: Double, meterISO: Double, meterOffset: Double, workflow: CaptureWorkflow,
-                         minSeconds: Double, maxSeconds: Double, minISO: Double, maxISO: Double) -> Exposure? {
+                         minSeconds: Double, maxSeconds: Double, minISO: Double, maxISO: Double,
+                         motionPerWidth: Double? = nil, mainsHz: Int? = nil) -> Exposure? {
         let brightness = meterSeconds * meterISO
         let motionBound = motionBound(for: workflow)
         let maximum = min(maxSeconds, motionBound)
@@ -92,7 +117,8 @@ enum AutomaticCameraSetup {
               minISO.isFinite, minISO > 0, maxISO.isFinite, maxISO >= minISO else { return nil }
         let minimum = min(maximum, max(minSeconds, minimumShutter))
         let lightShutter = brightness / preferredISO
-        let preferredShutter = min(maximum, max(minimum, lightShutter))
+        let preferredShutter = CaptureMeter.shutter(brightness: brightness, minimum: minimum, maximum: maximum,
+            minISO: minISO, speed: motionPerWidth, mains: mainsHz, workflow: workflow)
         let shutterAtMinISO = brightness / minISO
         // Keep metered brightness in bright scenes even if this requires a shutter faster than 1 ms.
         let minimumISOBinds = shutterAtMinISO < preferredShutter
@@ -122,12 +148,13 @@ enum AutomaticCameraSetup {
     }
 
     static func fullResolutionFailure(rgbAttempts: Int, rgbDrops: Int, rgbWithDepth: Int,
-                                      thermalSerious: Bool) -> String? {
+                                      thermalSerious: Bool, expectedDepth: Double? = nil) -> String? {
         if thermalSerious { return "previous_full_thermal" }
         guard rgbAttempts > 0 else { return nil }
         if Double(rgbDrops) / Double(rgbAttempts) > maximumRGBDropFraction { return "previous_full_rgb_drops" }
         let rgbDelivered = rgbAttempts - rgbDrops
-        if rgbDelivered > 0, Double(rgbWithDepth) / Double(rgbDelivered) < minimumDepthFraction {
+        let expected = expectedDepth ?? Double(rgbDelivered)
+        if expected > 0, Double(rgbWithDepth) / expected < minimumDepthFraction {
             return "previous_full_depth_gaps"
         }
         return nil
@@ -150,7 +177,7 @@ enum CapturePassRole: String {
 /// from six real recordings (docs/CAPTURE-INPUT-QUALITY.md, "Capture warnings (2026-11-18)"): views whose predicted
 /// blur passed about 6 px (1920 px) lost SfM observations (standing: 44 % weak at 8-12 px), in-hand already from 4-6 px.
 enum CaptureWarnings {
-    static let version = 2
+    static let version = 3
     /// Predicted blur inside the object box (normal flow × exposure) as a share of the image width: 4.8 px at 1920,
     /// 10.1 px at 4032, i.e. the same physical motion warns the same at both resolutions.
     static let maxBlurWidthFraction = 0.0025
@@ -158,7 +185,7 @@ enum CaptureWarnings {
     /// at 8 ms, 0.6 rad/s did at 30 ms. Blind to an object turned in the hand; the blur term covers that.
     static let maxGyroBlurRadians = 0.015
     /// Sharpness inside the box below this share of the recent best (decaying over 10 s) is blur (the earlier
-    /// "blurry" rule, now part of "moving too fast").
+    /// "blurry" rule). A plainer surface can also lose sharpness, so this alone cannot establish motion.
     static let minSharpnessRatio = 0.35
     /// A term counts once it has held this long: the server keeps the steadiest frame of every 0.2 s, so shorter
     /// bursts cost nothing.
@@ -209,9 +236,11 @@ enum CaptureWarnings {
             else { return nil }
             let blurPerDioptre = focalPixelsPerWidth * (focalLengthMM / 1_000) / fNumber
             let tolerance = CaptureWarnings.maxBlurWidthFraction / blurPerDioptre
-            let focusDioptre = 1 / focusMetres
+            let floor = minimumFocusMetres.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+            let opticalDistance = max(focusMetres, floor)
+            let focusDioptre = 1 / opticalDistance
             guard tolerance.isFinite, tolerance > 0, focusDioptre.isFinite else { return nil }
-            self.focusMetres = focusMetres
+            self.focusMetres = opticalDistance
             self.focalLengthMM = focalLengthMM
             self.fNumber = fNumber
             self.focalPixelsPerWidth = focalPixelsPerWidth
@@ -235,7 +264,7 @@ enum CaptureWarnings {
 
     /// Both warnings over time: feed every measurement, read what to show.
     struct Monitor {
-        private var blur = Hold(), gyro = Hold(), sharpness = Hold()
+        private var blur = Hold(), gyro = Hold()
         private var fastShownUntil = -Double.infinity
         private var closeShownUntil = -Double.infinity
         private var focusHold = Hold()
@@ -248,7 +277,7 @@ enum CaptureWarnings {
 
         /// "Moving too fast" after this measurement.
         mutating func motion(_ m: Motion, at time: Double) -> Bool {
-            let held = [blur.update(m.blur, at: time), gyro.update(m.gyro, at: time), sharpness.update(m.sharpness, at: time)]
+            let held = [blur.update(m.blur, at: time), gyro.update(m.gyro, at: time)]
             if held.contains(true) { fastShownUntil = time + CaptureWarnings.minimumShowSeconds }
             return time < fastShownUntil
         }
@@ -308,6 +337,37 @@ enum CapturePolicy {
     static let payloadLimit = 64 * 1024 * 1024
     static let maxPreparationAttempts = 3
     static let preparationBudgetSeconds = 30.0
+
+    /// Give the existing Vision sequence a short chance to recover. Never
+    /// create an observation from an unverified centre or a different object.
+    struct TrackingGap {
+        let started: Double
+        private var candidate: CGRect?
+        private var previousTime: Double?
+
+        init(started: Double) { self.started = started }
+
+        func active(at time: Double) -> Bool { (0...0.8).contains(time - started) }
+
+        private func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+            let intersection = a.intersection(b)
+            guard !intersection.isNull, !intersection.isEmpty else { return 0 }
+            let area = intersection.width * intersection.height
+            return area / (a.width * a.height + b.width * b.height - area)
+        }
+
+        mutating func accepts(_ box: CGRect?, confidence: Float, last: CGRect, time: Double) -> Bool {
+            guard active(at: time), let box, confidence >= 0.65, overlap(box, last) >= 0.55 else {
+                candidate = nil
+                previousTime = nil
+                return false
+            }
+            defer { candidate = box; previousTime = time }
+            guard let candidate, let previousTime, time > previousTime, time - previousTime <= 0.2 else { return false }
+            return overlap(box, candidate) >= 0.75
+        }
+    }
+
     struct RateRange {
         let minimum: Double
         let maximum: Double

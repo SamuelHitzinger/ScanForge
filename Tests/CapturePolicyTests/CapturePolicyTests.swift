@@ -65,7 +65,7 @@ final class CapturePolicyTests: XCTestCase {
     }
     func testWarningsHoldBeforeShowingAndStayShownBriefly() {
         typealias W = CaptureWarnings
-        let fast = W.Motion(flowPxPerSecond: nil, gyroRadPerSecond: nil, exposureSeconds: nil, imageWidth: 1920, sharpnessRatio: 0.1)
+        let fast = W.Motion(flowPxPerSecond: 800, gyroRadPerSecond: nil, exposureSeconds: 0.01, imageWidth: 1920, sharpnessRatio: 0.1)
         let calm = W.Motion(flowPxPerSecond: nil, gyroRadPerSecond: nil, exposureSeconds: nil, imageWidth: 1920, sharpnessRatio: 0.9)
         var m = W.Monitor()
         XCTAssertFalse(m.motion(fast, at: 10))

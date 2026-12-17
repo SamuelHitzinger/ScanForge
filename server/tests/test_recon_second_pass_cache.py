@@ -52,7 +52,7 @@ def work(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "run", fake_run)
     monkeypatch.setattr(F, "_read", fake_read)
     monkeypatch.setattr(F, "colmap_executable", lambda: Path("colmap.exe"))
-    monkeypatch.setattr(F, "tool_identity", lambda: ("colmap.exe", 1, 1))
+    monkeypatch.setattr(F, "tool_identity", lambda path: (str(path), 1, 1))
     monkeypatch.setattr(F, "tool_env", lambda: {})
     return tmp_path, ids, calls, answer
 

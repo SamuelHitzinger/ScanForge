@@ -59,6 +59,8 @@ struct LabLive {
     var feedback: HandheldFeedback.State?
     var nearFocusMetres: Double?
     var exposureWarning: String?
+    var usableSample: Bool?
+    var attitude: [Double]?
 }
 
 /// A deep copy of the exact RGB frame displayed by the preview. A negative id is
@@ -112,7 +114,9 @@ class LabCaptureSource: NSObject {
     private var pendingManifest: [String: Any] = [:]
     private var seedFrameIDs: [Double: Int] = [:]
     private var trackedSeedRequest: (prompt: String?, completion: (Bool) -> Void)?
-    private var recordingDeadline: Double?
+    private(set) var recordingDeadline: Double?
+    private(set) var inScan = false
+    private var expectedDepth = 0.0
     private var reachedDeadline = false
 
     private(set) var writer: RGBDRecordingWriter?
@@ -177,6 +181,8 @@ class LabCaptureSource: NSObject {
             checkedRGBSize = false
             rgbSizeMismatch = false
             storedRGBWithDepth = 0
+            expectedDepth = 0
+            inScan = false
             seedSelected = false
             previewCompanionsOpen = false
             seedFrameIDs.removeAll()
@@ -217,10 +223,10 @@ class LabCaptureSource: NSObject {
                     || writer.thermalMax >= ProcessInfo.ThermalState.serious.rawValue
                 let failure = rgbSizeMismatch ? "previous_full_delivered_size_mismatch" :
                     AutomaticCameraSetup.fullResolutionFailure(rgbAttempts: rgbAttempts, rgbDrops: rgbDrops,
-                        rgbWithDepth: storedRGBWithDepth, thermalSerious: thermalSerious)
+                        rgbWithDepth: storedRGBWithDepth, thermalSerious: thermalSerious, expectedDepth: expectedDepth)
                 var health: [String: Any] = ["version": AutomaticCameraSetup.version, "rgb_attempts": rgbAttempts,
                     "rgb_flagged_or_encoder_dropped": rgbDrops, "rgb_stored": writer.stats.rgbFrames,
-                    "stored_rgb_with_depth_same_callback": storedRGBWithDepth, "thermal_serious": thermalSerious,
+                    "expected_depth_frames": expectedDepth, "stored_rgb_with_depth_same_callback": storedRGBWithDepth, "thermal_serious": thermalSerious,
                     "state": failure != nil ? "full_suspended" : (rgbAttempts == 0 ? "no_observations" : "within_provisional_limits")]
                 if rgbAttempts > 0 { health["rgb_drop_fraction"] = Double(rgbDrops) / Double(rgbAttempts) }
                 if writer.stats.rgbFrames > 0 {
@@ -387,8 +393,8 @@ class LabCaptureSource: NSObject {
         writer?.setManifestValue("capture_settings", handheldSettings)
     }
 
-    func setRecordingDeadline(_ time: Double) {
-        queue.async { [self] in recordingDeadline = time }
+    func setRecordingDeadline(_ time: Double, scanning: Bool = false) {
+        queue.async { [self] in recordingDeadline = time; inScan = scanning }
     }
 
     /// `companions`: box centres of the added objects of a multi-tap scan on this same frame; they are committed
@@ -480,6 +486,8 @@ class LabCaptureSource: NSObject {
 
     // MARK: - Frames (on `queue`)
 
+    func observeQuality(_ frame: inout RGBDRecordingWriter.Frame) {}
+
     func deliver(_ input: RGBDRecordingWriter.Frame) {
         var frame = input
         let now = frame.rgbTime ?? frame.depthTime ?? HostClock.now()
@@ -501,6 +509,7 @@ class LabCaptureSource: NSObject {
             frame.info["motion_association_error_s"] = m.t - now
         }
         feedback?.process(&frame)
+        observeQuality(&frame)
         var written: (id: Int, rgbStored: Bool)?
         if let writer {
             if recordStart == nil { recordStart = now }
@@ -523,6 +532,7 @@ class LabCaptureSource: NSObject {
                 }
             }
             written = writer.append(f)
+            if written?.rgbStored == true { expectedDepth += frame.info["expected_depth_share"] as? Double ?? 1 }
             if profile == .handheld, !seedSelected, let written, written.rgbStored, let time = frame.rgbTime {
                 seedFrameIDs[time] = written.id
                 // Only frame IDs are retained, never pixels. Allow a bounded
@@ -553,7 +563,8 @@ class LabCaptureSource: NSObject {
             if let c = centre, c.0 > 0 { centerHistory.append((now, c.0)) }
             centerHistory.removeAll { now - $0.t > 1 }
         }
-        guard now - lastPreview > previewInterval else { return }
+        let throttle = profile == .handheld && inScan && thermal != .nominal
+        guard now - lastPreview > (throttle ? 0.12 : previewInterval) else { return }
         lastPreview = now
 
         var live = LabLive()
@@ -595,6 +606,10 @@ class LabCaptureSource: NSObject {
         live.thermal = thermal
         live.tracking = tracking
         live.feedback = feedback?.state
+        if inScan, written?.rgbStored == true {
+            live.usableSample = frame.info["quality_window_usable"] as? Bool ?? false
+            live.attitude = frame.info["attitude"] as? [Double]
+        }
         live.nearFocusMetres = frame.info["near_focus_guidance_m"] as? Double
         live.exposureWarning = frame.info["exposure_warning"] as? String
         onLive?(live)
@@ -806,6 +821,38 @@ class LabCaptureSource: NSObject {
 // MARK: - AVFoundation (rear LiDAR or front TrueDepth)
 
 final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDelegate {
+    var scanMode: CaptureScanMode = .normalObject
+    var allowTorchAssist = false
+    private var tap: CGPoint?
+    private var torchEnabled = false
+    private var attemptedTorch = false
+    private var stability = LensStability()
+    private var preparationLight = CaptureLight.Persistence()
+    private var lowLight = CaptureLight.Persistence()
+    private var latestLight: (delivered: Double, direction: Int, needsTorch: Bool)?
+    private var gain: CaptureLight.Gain?
+    private var lockedDuration: CMTime?
+    private var motionShutter = MotionShutter()
+    private var pendingShutter: (seconds: Double, iso: Double, time: Double)?
+    private var shutterFrozen = false
+    private var faintDetail = CaptureLight.Persistence()
+    private var fineDetail = false
+    private var meter = CaptureMeter()
+    private var lastFlow: (value: Double, time: Double)?
+    var allowRefocus = false
+    var appleLog = false
+    private var checkpoint = FocusCheckpoint()
+    private var focusReference: Double?
+    private var previewDepth: (time: Double, metres: Double)?
+    private var focusTarget: (metres: Double, centre: Bool, lens: Float)?
+    private var focusGroup = 0
+    private var focusingSince: Double?
+    private var focusStable = LensStability()
+    private var warmSince: Double?
+    private var depthReduced = false
+    private var rateReduced = false
+    private var lastPressureCheck = -Double.infinity
+
     private let session = AVCaptureSession()
     private let videoOut = AVCaptureVideoDataOutput()
     private let depthOut = AVCaptureDepthDataOutput()
@@ -864,6 +911,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         observers.removeAll()
         queue.async { [self] in
             settleGeneration = UUID()
+            releaseTorch()
             if session.isRunning { session.stopRunning() }
         }
     }
@@ -897,7 +945,9 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else { throw LabError.configuration("camera input") }
         session.addInput(input)
-        videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        if !appleLog {
+            videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        }
         videoOut.alwaysDiscardsLateVideoFrames = true
         // Buffers at the active format's full size, never resized by the system (2026-11-18: the 4032×3024 arm must
         // be what it says; Apple may otherwise configure smaller output buffers automatically).
@@ -913,11 +963,25 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         try device.lockForConfiguration()
         device.activeFormat = videoFormat
         device.activeDepthDataFormat = depthFormat
+        if appleLog {
+            let supported = videoOut.availableVideoPixelFormatTypes
+            guard let pixel = [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                               kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange].first(where: { supported.contains($0) }) else {
+                device.unlockForConfiguration()
+                throw LabError.configuration("10-bit camera buffers unavailable. Turn off Apple Log.")
+            }
+            videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixel]
+        }
         self.fps = 1 / duration.seconds
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
         if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
-        if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
+        if device.isAutoFocusRangeRestrictionSupported {
+            // The near preference can pull a distant tap onto foreground clutter.
+            if profile != .handheld || scanMode == .smallObject { device.autoFocusRangeRestriction = .near }
+            else if scanMode == .scene { device.autoFocusRangeRestriction = .far }
+            else { device.autoFocusRangeRestriction = .none }
+        }
         if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
         if profile == .handheld { configureHandheld(device) }
         // activeFormat and sessionPreset reset this property; apply the policy afterwards.
@@ -967,6 +1031,17 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
 
     /// The active format and session preset can reset tone mapping and color settings.
     private func applyHandheldColor(_ device: AVCaptureDevice) throws {
+        if appleLog {
+            guard device.activeFormat.supportedColorSpaces.contains(.appleLog) else {
+                throw LabError.configuration("This format does not support Apple Log.")
+            }
+            device.activeColorSpace = .appleLog
+            guard device.activeColorSpace == .appleLog else { throw LabError.configuration("Apple Log did not activate.") }
+            let color = ["requested": "Apple Log", "actual": "Apple Log"]
+            cameraSetup["color_space"] = color
+            recordAutomaticSetup(["color_space": color, "global_tone_mapping": ["state": "log_transfer"]])
+            return
+        }
         let colorSupported = device.activeFormat.supportedColorSpaces.contains(.sRGB)
         if colorSupported { device.activeColorSpace = .sRGB }
         let toneSupported = device.activeFormat.isGlobalToneMappingSupported
@@ -1024,14 +1099,20 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         } else {
             setup["geometric_distortion_correction"] = "unsupported"
         }
-        if device.activeFormat.isVideoHDRSupported {
+        if !appleLog && device.activeFormat.isVideoHDRSupported {
             device.automaticallyAdjustsVideoHDREnabled = false
             device.isVideoHDREnabled = false
             setup["video_hdr"] = false
         } else {
             setup["video_hdr"] = "unsupported"
         }
-        setup["auto_focus_range"] = device.isAutoFocusRangeRestrictionSupported ? "near" : "unsupported"
+        if device.isAutoFocusRangeRestrictionSupported {
+            switch device.autoFocusRangeRestriction {
+            case .near: setup["auto_focus_range"] = "near"
+            case .far: setup["auto_focus_range"] = "far"
+            default: setup["auto_focus_range"] = "none"
+            }
+        } else { setup["auto_focus_range"] = "unsupported" }
         if device.isFocusModeSupported(.continuousAutoFocus) {
             device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false
             device.isFaceDrivenAutoFocusEnabled = false
@@ -1077,9 +1158,336 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
     override func focus(at point: CGPoint) {
         queue.async { [self] in
             settleGeneration = UUID()
+            tap = point
+            previewDepth = nil
+            focusReference = nil
+            checkpoint = FocusCheckpoint()
+            attemptedTorch = torchEnabled
+            gain = nil
+            lockedDuration = nil
+            resetMeter()
             feedback?.setLockedFocusRange(nil)
             if let device { LabCaptureSource.applyFocus(device, at: point) }
         }
+    }
+
+    private func resetMeter() {
+        stability = LensStability()
+        meter = CaptureMeter()
+        faintDetail = CaptureLight.Persistence()
+        fineDetail = false
+        lastFlow = nil
+        lowLight = CaptureLight.Persistence()
+        preparationLight = CaptureLight.Persistence()
+        latestLight = nil
+    }
+
+    /// During preparation, use the actual tap. During capture, require a fresh,
+    /// interior, depth-consistent box AND independent centre evidence. Losing
+    /// Vision never moves the meter to an arbitrary last-known box.
+    override func observeQuality(_ frame: inout RGBDRecordingWriter.Frame) {
+        guard profile == .handheld, let device, let pb = frame.pixelBuffer,
+              let t = frame.rgbTime, t.isFinite else { return }
+        if appleLog && (!FramePhotometry.tenBit(pb) || device.activeColorSpace != .appleLog) {
+            onError?("10-bit Apple Log delivery changed. Turn off Apple Log and retry.")
+            frame.pixelBuffer = nil
+            return
+        }
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let state = feedback?.state
+        var region = full
+        var scope = scanMode == .scene ? "scene" : "whole"
+        var trusted = scanMode == .scene
+        if writer == nil, let tap, scanMode != .scene {
+            let patch = CGRect(x: tap.x - 0.06, y: tap.y - 0.06, width: 0.12, height: 0.12).intersection(full)
+            if !patch.isNull, !patch.isEmpty { region = patch; scope = "tap" }
+        } else if scanMode != .scene, let state, state.tracking, state.inFrame,
+                  let roi = state.roi, let measured = frame.info["roi_measured_rgb_pts"] as? Double,
+                  t >= measured, t - measured < 0.12,
+                  let z = state.freshDistance(at: HostClock.now()),
+                  let anchor = frame.info["focus_distance_m"] as? Double,
+                  abs(z - anchor) < max(0.05, anchor * 0.25) {
+            region = roi.insetBy(dx: roi.width * 0.25, dy: roi.height * 0.25)
+            scope = "tracked_core"
+            trusted = true
+        }
+        guard !region.isNull, !region.isEmpty, let sample = FramePhotometry.sample(pb, subject: region) else { return }
+        var quality = sample.metadata
+        quality["scope"] = scope
+        frame.info["frame_quality"] = quality
+        frame.info["torch_level"] = device.torchLevel
+        let speed = (frame.info["roi_flow_px_per_s"] as? Double).map { $0 / Double(CVPixelBufferGetWidth(pb)) }
+        if writer == nil, tap != nil, gain == nil {
+            if allowRefocus, let z = focusDepth(frame, time: t) { previewDepth = (t, z) }
+            let target = sample.reading.subject
+            let lowContrast = Double(target.p95) - target.mean < 30 && target.bright < 0.01
+            fineDetail = faintDetail.observe(lowContrast ? 1 : 0, at: t) == 1
+            if let speed { lastFlow = (speed, t) }
+            let fresh = lastFlow.flatMap { t >= $0.time && t - $0.time < 0.1 ? $0.value : nil }
+            meter.add(rows: sample.rows, speed: state?.inFrame == true && state?.tracking == true ? fresh : nil, time: t)
+        }
+        if inScan {
+            managePressure(device, time: t)
+            frame.info["expected_depth_share"] = depthReduced && !rateReduced ? 0.5 : 1.0
+            frame.info["target_rgb_fps"] = rateReduced ? 15.0 : fps
+            frame.info["target_depth_fps"] = depthReduced ? 15.0 : fps
+            if allowRefocus, scanMode.isObject, exposurePolicy == .automatic {
+                updateFocus(device, frame: &frame, time: t)
+            }
+            let shaking = state?.tooFast == true || frame.info["focus_transition"] as? Bool == true
+            let clipped = trusted && sample.reading.direction != 0
+            // Missing measurements are unknown, never credit background as detail.
+            frame.info["quality_window_usable"] = ScanProgress.usable(trusted: trusted, moving: shaking,
+                clipped: clipped, blurry: state?.blurry == true)
+        }
+        guard exposurePolicy == .automatic, tap != nil else { return }
+        if writer == nil {
+            guard gain == nil else { return }
+            let needsLight = sample.reading.needsTorch(
+                meterISOSeconds: device.exposureDuration.seconds * Double(device.iso), workflow: handheldWorkflow)
+            // Evaluate freshness at callback arrival. Persistence still uses image
+            // timestamps so processing delays cannot manufacture a sustained signal.
+            let delivered = frame.info["host_delivery_time"] as? Double ?? t
+            latestLight = (delivered, preparationLight.observe(sample.reading.direction, at: t),
+                           lowLight.observe(needsLight ? 1 : 0, at: t) == 1)
+            return
+        }
+        guard let duration = lockedDuration, let initial = gain?.initialISO,
+              device.exposureMode == .custom, device.focusMode == .locked, device.whiteBalanceMode == .locked else { return }
+        let actual = device.exposureDuration.seconds
+        let current = Double(device.iso)
+        guard actual.isFinite, actual > 0, duration.seconds > 0, initial > 0 else { return }
+        if let iso = frame.info["iso"] as? Double, iso.isFinite {
+            frame.info["iso_relative_to_lock"] = iso / initial
+            let observed = frame.info["exposure_s"] as? Double ?? actual
+            frame.info["exposure_relative_to_lock"] = iso * observed / (initial * duration.seconds)
+        }
+        if let pending = pendingShutter {
+            if AutomaticCameraSetup.shutterMatches(actual, requested: pending.seconds)
+                && abs(current - pending.iso) <= max(1, pending.iso * 0.05) {
+                pendingShutter = nil
+            } else if t - pending.time > 1 {
+                shutterFrozen = true
+                pendingShutter = nil
+                frame.info["shutter_hold"] = "readback_timeout"
+            }
+            return
+        }
+        let direction = trusted ? sample.reading.direction : 0
+        let format = device.activeFormat
+        // Bound the gain controller in exposure units relative to the first lock.
+        let relative = actual / duration.seconds
+        let next = gain?.request(direction: direction, at: t, iso: current * relative,
+            minimum: Double(format.minISO) * relative, maximum: Double(format.maxISO) * relative).map { $0 / relative }
+        if inScan, !shutterFrozen, !meter.banding, gain?.awaitingReadback == false, gain?.disabled == false,
+           frame.info["focus_transition"] == nil {
+            if let speed { lastFlow = (speed, t) }
+            let flow = lastFlow.flatMap { t >= $0.time && t - $0.time <= 0.15 ? $0.value : nil }
+            let gyro = (frame.info["gyro_rad_s"] as? Double).map { $0 * (latestFocalScale?.value ?? 0.75) }
+            let motion = scanMode == .scene ? gyro : flow.map { max($0, gyro ?? 0) }
+            let maximum = min(AutomaticCameraSetup.motionBound(for: handheldWorkflow),
+                              format.maxExposureDuration.seconds, device.activeVideoMinFrameDuration.seconds)
+            if let seconds = motionShutter.step(at: t, motion: trusted && direction == 0 ? motion : nil,
+                seconds: actual, initial: duration.seconds, bound: maximum, iso: current,
+                minISO: Double(format.minISO), maxISO: Double(format.maxISO)) {
+                let time = CMTime(seconds: seconds, preferredTimescale: 1_000_000_000)
+                guard CMTimeCompare(time, format.minExposureDuration) >= 0,
+                      CMTimeCompare(time, format.maxExposureDuration) <= 0 else { return }
+                let target = min(format.maxISO, max(format.minISO, Float(current * actual / seconds)))
+                do {
+                    try device.lockForConfiguration()
+                    defer { device.unlockForConfiguration() }
+                    device.setExposureModeCustom(duration: time, iso: target, completionHandler: nil)
+                    pendingShutter = (seconds, Double(target), t)
+                    frame.info["next_shutter_request_s"] = seconds
+                    frame.info["next_iso_request"] = target
+                } catch { frame.info["shutter_hold"] = "configuration_unavailable" }
+                return
+            }
+        }
+        if gain?.disabled == true { frame.info["gain_hold"] = "readback_timeout" }
+        guard let next else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let active = device.activeFormat
+            let iso = min(active.maxISO, max(active.minISO, Float(next)))
+            device.setExposureModeCustom(duration: AVCaptureDevice.currentExposureDuration, iso: iso, completionHandler: nil)
+            frame.info["next_iso_request"] = iso
+        } catch {
+            gain?.configurationFailed()
+            frame.info["gain_hold"] = "configuration_unavailable"
+        }
+    }
+
+    /// Reduce load only after sustained pressure. Keep video as the sync master,
+    /// never invent a missing depth sample, and preserve the exposure duration.
+    private func managePressure(_ device: AVCaptureDevice, time: Double) {
+        guard !rateReduced, abs(fps - 30) < 0.01, time - lastPressureCheck >= 1 else { return }
+        lastPressureCheck = time
+        let pressure = device.systemPressureState.level
+        guard ProcessInfo.processInfo.thermalState == .fair || pressure == .fair || pressure == .serious else {
+            warmSince = nil
+            return
+        }
+        if warmSince == nil { warmSince = time }
+        guard let warmSince, time - warmSince >= (depthReduced ? 12 : 3),
+              let depth = device.activeDepthDataFormat else { return }
+        let half = CMTime(value: 1, timescale: 15)
+        func supports(_ format: AVCaptureDevice.Format) -> Bool {
+            format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 15 && $0.maxFrameRate >= 15 }
+        }
+        guard supports(depth) else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            if depthReduced && supports(device.activeFormat) {
+                device.activeVideoMaxFrameDuration = half
+                device.activeVideoMinFrameDuration = half
+                rateReduced = CMTimeCompare(device.activeVideoMinFrameDuration, half) == 0
+            }
+            // Leaving the independent divisor active after halving RGB gave
+            // 7.5 Hz depth on the 16 Pro Max. Let depth follow video again.
+            device.activeDepthDataMinFrameDuration = rateReduced ? .invalid : half
+            depthReduced = rateReduced || CMTimeCompare(device.activeDepthDataMinFrameDuration, half) == 0
+        } catch { return }
+    }
+
+    private func focusDepth(_ frame: RGBDRecordingWriter.Frame, time: Double) -> Double? {
+        guard let depth = frame.depth, let size = frame.depthSize, let pts = frame.depthTime,
+              abs(time - pts) <= 0.10, let delivered = frame.info["host_delivery_time"] as? Double,
+              (0...0.18).contains(delivered - pts),
+              let cal = frame.info["depth_cal"] as? [String: Any], cal["registered_to_rgb"] as? Bool == true,
+              let observation = frame.info["depth_observation"] as? [String: Any],
+              observation["accuracy"] as? String == "absolute" else { return nil }
+        return FocusDepth.foreground(depth, width: size.0, height: size.1)
+    }
+
+    /// Keep optical focus independent of long gaps in the advisory Vision box.
+    private func updateFocus(_ device: AVCaptureDevice, frame: inout RGBDRecordingWriter.Frame, time: Double) {
+        frame.info["focus_group"] = focusGroup
+        if let start = focusingSince {
+            frame.info["focus_transition"] = true
+            let stable = focusStable.observe(Double(device.lensPosition), at: time)
+            if time - start > 3 {
+                // A failed experiment must never exclude all subsequent frames.
+                focusingSince = nil
+                allowRefocus = false
+                focusTarget = nil
+                feedback?.setLockedFocusRange(nil)
+                frame.info["refocus_hold"] = "timeout"
+                return
+            }
+            guard time - start > 2 || (stable && !device.isAdjustingFocus && time - start > 0.6) else { return }
+            if device.focusMode != .locked {
+                do {
+                    try device.lockForConfiguration()
+                    defer { device.unlockForConfiguration() }
+                    device.focusMode = .locked
+                } catch { return }
+                return
+            }
+            guard stable, frame.info["K"] != nil else { return }
+            focusingSince = nil
+            focusGroup += 1
+            guard let target = focusTarget else { return }
+            focusTarget = nil
+            guard abs(device.lensPosition - target.lens) >= 0.003 else {
+                frame.info["refocus_hold"] = "lens_unchanged"
+                return
+            }
+            let focus = focusNearLock(device, target: target.metres, centre: target.centre)
+            focusReference = focus.range?.focusMetres ?? target.metres
+            feedback?.setLockedFocusRange(focus.range)
+            frame.info["refocus_result"] = focus.metadata
+            return
+        }
+        guard let state = feedback?.state, (recordingDeadline ?? .infinity) - time > 1.5 else { return }
+        let centre = !state.tracking
+        let distance: Double?
+        let point: CGPoint
+        if centre {
+            // Missing depth callbacks are normal when RGB is faster than LiDAR.
+            // Only an actual depth sample can advance the hold.
+            guard frame.depthTime != nil else { return }
+            distance = focusDepth(frame, time: time)
+            point = CGPoint(x: 0.5, y: 0.5)
+            frame.info["focus_centre_depth_m"] = distance
+        } else {
+            guard FocusCheckpoint.measured(frame.info), let roi = state.roi else { return }
+            distance = state.freshDistance(at: HostClock.now())
+            point = CGPoint(x: roi.midX, y: roi.midY)
+        }
+        let minimum = Double(max(0, device.minimumFocusDistance)) / 1000
+        let changed = FocusDepth.changed(from: focusReference, to: distance ?? 0, minimum: minimum,
+                                         blurry: !centre && state.blurry)
+        let slow = centre || (state.inFrame && (frame.info["roi_predicted_blur_px"] as? Double ?? .infinity)
+            <= 0.0015 * Double(format.width))
+        let valid = changed && slow && !state.tooFast
+            && (frame.info["gyro_rad_s"] as? Double ?? 1) < 0.18
+            && frame.info["K"] != nil
+        guard device.isFocusPointOfInterestSupported,
+              device.isFocusModeSupported(.autoFocus), device.isFocusModeSupported(.locked),
+              device.focusMode == .locked,
+              checkpoint.ready(time: time, distance: distance.map { max(minimum, $0) }, eligible: valid, usingCentre: centre),
+              let distance else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            focusTarget = (distance, centre, device.lensPosition)
+            device.focusPointOfInterest = point
+            device.focusMode = .autoFocus
+            focusingSince = time
+            focusStable = LensStability()
+            frame.info["refocus_source"] = centre ? "centre_foreground" : "tracked"
+            frame.info["refocus_target_m"] = distance
+            frame.info["focus_transition"] = true
+        } catch { frame.info["refocus_hold"] = "configuration_unavailable" }
+    }
+
+    private func releaseTorch() {
+        guard torchEnabled, let device, device.isTorchModeSupported(.off) else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            device.torchMode = .off
+            torchEnabled = false
+        } catch {
+            // A transient configuration lock must not leave the light on at the
+            // retry prompt. Never turn it off underneath a new preparation.
+            let generation = settleGeneration
+            queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self, self.settleGeneration == generation, self.session.isRunning,
+                      self.writer == nil else { return }
+                self.releaseTorch()
+            }
+        }
+    }
+
+    /// One low, constant light before lock. Never toggle it during a take. Re-meter
+    /// and refocus after switching it on, or continue unaided if hardware declines.
+    private func tryTorch(_ device: AVCaptureDevice) -> Bool {
+        guard !attemptedTorch, allowTorchAssist, scanMode != .scene, exposurePolicy == .automatic,
+              let tap, let light = latestLight, abs(HostClock.now() - light.delivered) < 0.15, light.needsTorch else { return false }
+        attemptedTorch = true
+        guard device.hasTorch, device.isTorchAvailable, device.isTorchModeSupported(.on),
+              ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else {
+            recordAutomaticSetup(["torch_assist": "unavailable"])
+            return false
+        }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            try device.setTorchModeOn(level: 0.08)
+        } catch {
+            recordAutomaticSetup(["torch_assist": "request_failed"])
+            return false
+        }
+        torchEnabled = true
+        recordAutomaticSetup(["torch_assist": "requested_before_lock", "torch_requested_level": 0.08])
+        resetMeter()
+        LabCaptureSource.applyFocus(device, at: tap)
+        return true
     }
 
     override func lockForCapture(completion: @escaping ([String: Any]) -> Void) {
@@ -1092,7 +1500,12 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             // Segmentation can take time; the bounded observation window starts when
             // preparation can actually observe AF/AE/WB, after seed selection completes.
             let started = HostClock.now()
-            self.pollSettle(device, state: CapturePolicy.Settle(started: started), generation: generation, completion: completion)
+            self.pollSettle(device, state: CapturePolicy.Settle(started: started), generation: generation) { [self] locks in
+                if generation == settleGeneration, locks["verified"] as? Bool != true {
+                    releaseTorch()
+                }
+                completion(locks)
+            }
         }
     }
 
@@ -1100,7 +1513,25 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                             completion: @escaping ([String: Any]) -> Void) {
         guard generation == settleGeneration else { return completion(["error": "settle cancelled"]) }
         var state = state
-        switch state.observe(at: HostClock.now(), adjusting: device.isAdjustingFocus || device.isAdjustingExposure || device.isAdjustingWhiteBalance) {
+        if HostClock.now() - state.started >= 0.75, tryTorch(device) {
+            let fresh = CapturePolicy.Settle(started: HostClock.now())
+            queue.asyncAfter(deadline: .now() + 0.05) { [self] in
+                pollSettle(device, state: fresh, generation: generation, completion: completion)
+            }
+            return
+        }
+        let now = HostClock.now()
+        let steady = stability.observe(Double(device.lensPosition), at: now)
+        let adjusting = device.isAdjustingFocus || device.isAdjustingExposure || device.isAdjustingWhiteBalance
+        var outcome = state.observe(at: now, adjusting: adjusting)
+        if outcome == .timedOut, steady, exposurePolicy == .automatic,
+           let light = latestLight, abs(now - light.delivered) < 0.15 {
+            // Try a lock on a stationary lens even if the auto flags never went quiet.
+            // verifyLocks must still see all three clean readbacks.
+            recordAutomaticSetup(["settle_fallback": "stationary_lens_after_timeout"])
+            outcome = .ready
+        }
+        switch outcome {
         case .waiting:
             queue.asyncAfter(deadline: .now() + 0.05) { [self] in
                 pollSettle(device, state: state, generation: generation, completion: completion)
@@ -1110,17 +1541,12 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             completion(["focus": false, "exposure": false, "white_balance": false,
                         "settle_timeout": true, "error": "AF/AE/WB did not settle within 5 seconds"])
         case .ready:
-            let requested: RequestedLock?
-            if exposurePolicy == .automatic {
-                guard let automatic = meteredLock(device) else {
-                    recordAutomaticSetup(["exposure": ["state": "unavailable"]])
-                    return completion(["focus": false, "exposure": false, "white_balance": false,
-                        "error": "Automatic exposure could not be set from the camera. Hold still, add soft light, then retry."])
-                }
-                requested = automatic
+            let requested = exposurePolicy == .automatic ? meteredLock(device) : nil
+            if let automatic = requested {
                 recordAutomaticSetup(["exposure": automatic.metadata])
-            } else {
-                requested = nil
+            } else if exposurePolicy == .automatic {
+                // A missing custom plan needn't discard a usable camera exposure.
+                recordAutomaticSetup(["exposure_fallback": "metered_plan_unavailable"])
             }
             let focus = focusNearLock(device)
             let custom = requested.map { ($0.duration, $0.iso) }
@@ -1139,34 +1565,49 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
         guard device.exposureMode == .continuousAutoExposure, device.isExposureModeSupported(.custom),
               frameLimit.seconds.isFinite, frameLimit.seconds > 0 else { return nil }
         let maximum = CMTimeMinimum(format.maxExposureDuration, frameLimit)
-        guard let plan = AutomaticCameraSetup.exposure(meterSeconds: meteredSeconds, meterISO: meteredISO,
+        let correction = latestLight.flatMap { abs(HostClock.now() - $0.delivered) < 0.15 ? $0.direction : nil } ?? 0
+        let ev = Double(correction) * 0.5
+        let mains = meter.banding ? CaptureMeter.mains(Locale.current.region?.identifier) : nil
+        guard let plan = AutomaticCameraSetup.exposure(meterSeconds: meteredSeconds, meterISO: meteredISO * exp2(ev),
             meterOffset: meterOffset, workflow: handheldWorkflow, minSeconds: format.minExposureDuration.seconds,
-            maxSeconds: maximum.seconds, minISO: Double(format.minISO), maxISO: Double(format.maxISO)) else { return nil }
+            maxSeconds: maximum.seconds, minISO: Double(format.minISO), maxISO: Double(format.maxISO),
+            motionPerWidth: meter.speed, mainsHz: mains) else { return nil }
         let duration = CMTimeMinimum(maximum, CMTimeMaximum(format.minExposureDuration,
             CMTime(seconds: plan.shutter, preferredTimescale: 1_000_000_000)))
         let iso = Float(plan.iso)
         var metadata: [String: Any] = ["state": "requested", "brightness_iso_s": plan.brightness,
             "meter_provenance": "device_ae_at_tapped_point_after_settle", "meter_iso": meteredISO,
+            "initial_correction_ev": ev, "strategy": "motion_shutter_with_bounded_gain_v2",
+            "torch_level_at_lock": device.torchLevel,
             "meter_exposure_s": meteredSeconds, "motion_bound_s": plan.motionBound, "light_shutter_s": plan.lightShutter,
             "requested_exposure_s": duration.seconds, "requested_iso": iso, "unclamped_iso": plan.isoUnclamped,
             "shutter_min_s": format.minExposureDuration.seconds, "shutter_max_s": maximum.seconds,
             "iso_min": format.minISO, "iso_max": format.maxISO, "reason": plan.reason,
             "light_advice": plan.lightAdvice.rawValue, "light_advice_text": plan.lightAdvice.text]
+        metadata["preview_motion_widths_s"] = meter.speed
+        let snapped = mains.map { abs(duration.seconds - 0.5 / Double($0)) < 0.00001 } ?? false
+        recordAutomaticSetup(["flicker": ["bands_observed": meter.banding, "local_mains_hint_hz": mains ?? 0,
+            "decision": snapped ? "half_cycle" : "motion_bound"] as [String: Any]])
         if meterOffset.isFinite { metadata["meter_exposure_target_offset_ev"] = meterOffset }
         return RequestedLock(duration: duration, iso: iso, metadata: metadata)
     }
 
-    private func focusNearLock(_ device: AVCaptureDevice) -> LockedFocus {
+    private func focusNearLock(_ device: AVCaptureDevice, target: Double? = nil, centre: Bool = false) -> LockedFocus {
         let now = HostClock.now()
         let minimum = device.minimumFocusDistance > 0 ? Double(device.minimumFocusDistance) / 1000 : nil
         var info: [String: Any] = ["model": "thin_lens_defocus", "validation": "provisional_device_validation_pending",
                                    "minimum_distance_guidance_m": CaptureWarnings.nearLimit(minimumFocusMetres: minimum)]
-        guard let distance = feedback?.state.freshDistance(at: now), feedback?.state.tracking == true else {
+        let tracked = feedback?.state.tracking == true ? feedback?.state.freshDistance(at: now) : nil
+        let centralTap = tap.map { abs($0.x - 0.5) < 0.1 && abs($0.y - 0.5) < 0.1 } ?? false
+        let fallback = previewDepth.flatMap { centralTap && abs(now - $0.time) < 0.2 ? $0.metres : nil }
+        guard let distance = target ?? tracked ?? fallback else {
             info["state"] = "fresh_roi_distance_unavailable"
             return LockedFocus(range: nil, metadata: info)
         }
+        info["measured_distance_m"] = distance
         info["focus_distance_m"] = distance
-        info["distance_source"] = "fresh_timestamp_associated_lidar_roi_median_at_lock_request"
+        info["distance_source"] = (centre || (target == nil && tracked == nil))
+            ? "registered_centre_foreground_at_lock_request" : "fresh_timestamp_associated_lidar_roi_median_at_lock_request"
         let aperture = latestEXIFAperture ?? Double(device.lensAperture)
         guard let focalLength = latestFocalLengthMM, let scale = latestFocalScale, abs(now - scale.time) <= 0.15,
               let range = CaptureWarnings.FocusRange(focusMetres: distance, focalLengthMM: focalLength,
@@ -1174,6 +1615,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
             info["state"] = "optical_parameters_unavailable"
             return LockedFocus(range: nil, metadata: info)
         }
+        info["focus_distance_m"] = range.focusMetres
         info["state"] = "estimated"
         info["focal_length_mm"] = focalLength
         info["focal_length_source"] = "sample_EXIF.FocalLength"
@@ -1200,18 +1642,20 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                 ceiling: effectiveCeiling, observedCeiling: actualCeiling)
             var problems = CapturePolicy.lockProblems(sample)
             if let requested {
-                if abs(sample.duration - requested.duration.seconds) > max(0.00002, requested.duration.seconds * 0.02) {
-                    problems.append("custom shutter did not match the request")
-                }
-                if let motionBound = requested.metadata["motion_bound_s"] as? Double, sample.duration > motionBound + 0.00002 {
-                    problems.append("custom shutter exceeded the motion bound")
+                if let problem = AutomaticCameraSetup.shutterProblem(actual: sample.duration,
+                    requested: requested.duration.seconds, workflow: handheldWorkflow) {
+                    problems.append(problem)
                 }
                 if !device.iso.isFinite || abs(device.iso - requested.iso) > max(1, requested.iso * 0.05) {
                     problems.append("custom ISO did not match the request")
                 }
+            }
+            if exposurePolicy == .automatic {
+                if !device.iso.isFinite || device.iso <= 0 { problems.append("ISO unavailable") }
                 if let frame = format.avFrameDuration,
                    CMTimeCompare(device.activeVideoMinFrameDuration, frame) != 0
-                    || CMTimeCompare(device.activeVideoMaxFrameDuration, frame) != 0 {
+                    || CMTimeCompare(device.activeVideoMaxFrameDuration, frame) != 0
+                    || sample.duration > frame.seconds + 0.00002 {
                     problems.append("frame cadence changed")
                 }
             }
@@ -1222,14 +1666,44 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                             generation: generation, completion: completion)
             case .relock:
                 let newFocus = focusNearLock(device)
-                let again = LabCaptureSource.applyLocks(device, customExposure: requested.map { ($0.duration, $0.iso) })
+                var retry = requested
+                if var plan = requested, sample.exposure, !sample.adjustingExposure,
+                   let correction = AutomaticCameraSetup.shorterLock(requested: plan.duration.seconds,
+                    actual: sample.duration, iso: Double(plan.iso), minimum: device.activeFormat.minExposureDuration.seconds,
+                    maxISO: Double(device.activeFormat.maxISO)) {
+                    plan.metadata["first_requested_exposure_s"] = plan.duration.seconds
+                    plan.metadata["first_requested_iso"] = plan.iso
+                    plan.metadata["first_actual_exposure_s"] = sample.duration
+                    plan.duration = CMTimeMaximum(device.activeFormat.minExposureDuration,
+                        CMTime(seconds: correction.seconds, preferredTimescale: 1_000_000_000))
+                    plan.iso = min(device.activeFormat.maxISO, max(device.activeFormat.minISO, Float(correction.iso)))
+                    plan.metadata["requested_exposure_s"] = plan.duration.seconds
+                    plan.metadata["requested_iso"] = plan.iso
+                    retry = plan
+                }
+                let again = LabCaptureSource.applyLocks(device, customExposure: retry.map { ($0.duration, $0.iso) })
                 let relock: [String: Any] = ["t_locked": again["t_locked"] ?? NSNull(), "problems_before": problems,
                                              "error": again["error"] ?? NSNull()]
                 locks["relock"] = relock
-                verifyLocks(device, locks: locks, check: check, requested: requested, focus: newFocus,
+                verifyLocks(device, locks: locks, check: check, requested: retry, focus: newFocus,
                             generation: generation, completion: completion)
             case .verified, .failed:
                 let verified = outcome == .verified
+                if !verified, let requested, exposurePolicy == .automatic {
+                    // One bounded fallback. Re-read the actual fixed lock with all
+                    // mode and cadence checks intact. No adaptive gain in this mode.
+                    var failure = requested.metadata
+                    failure["problems"] = problems
+                    if sample.duration.isFinite { failure["actual_exposure_s"] = sample.duration }
+                    if device.iso.isFinite { failure["actual_iso"] = device.iso }
+                    failure["relock"] = locks["relock"]
+                    recordAutomaticSetup(["exposure_fallback": "custom_readback_failed"])
+                    var fixed = LabCaptureSource.applyLocks(device)
+                    fixed["custom_attempt"] = failure
+                    verifyLocks(device, locks: fixed, check: CapturePolicy.LockReadback(started: HostClock.now()),
+                                requested: nil, focus: focus, generation: generation, completion: completion)
+                    return
+                }
                 locks["verified"] = verified
                 locks["t_verified"] = HostClock.now()
                 locks["readback_samples"] = check.samples
@@ -1245,8 +1719,7 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                 locks["wb_gains"] = [gains.redGain, gains.greenGain, gains.blueGain]
                 if !verified {
                     locks["lock_problems"] = problems
-                    locks["error"] = "Camera lock could not be verified (\(problems.joined(separator: ", "))). "
-                        + "Hold the phone and object still in brighter, even light, then retry."
+                    locks["error"] = "The camera couldn’t hold its settings. Tap Retry to try again."
                 }
                 var setup: [String: Any] = [:]
                 if let requested {
@@ -1255,11 +1728,15 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                     exposure["actual_exposure_s"] = locks["exposure_s"]
                     exposure["actual_iso"] = locks["iso"]
                     exposure["actual_mode"] = device.exposureMode.rawValue
+                    exposure["shutter_error_s"] = sample.duration - requested.duration.seconds
                     setup["exposure"] = exposure
                     locks["automatic_exposure"] = exposure
                 } else {
+                    let fallback = exposurePolicy == .automatic
                     var manual: [String: Any] = ["state": verified ? "verified" : "verification_failed",
-                        "actual_mode": device.exposureMode.rawValue, "meter_provenance": "device_auto_exposure_then_lock"]
+                        "actual_mode": device.exposureMode.rawValue,
+                        "meter_provenance": fallback ? "device_current_exposure_then_lock" : "device_auto_exposure_then_lock"]
+                    if fallback && verified { locks["exposure_scope"] = "verified_fixed_fallback" }
                     manual["requested_ceiling_s"] = exposurePolicy.requestedSeconds
                     manual["applied_ceiling_s"] = effectiveCeiling
                     manual["actual_exposure_s"] = locks["exposure_s"]
@@ -1267,6 +1744,20 @@ final class AVFLabSource: LabCaptureSource, AVCaptureDataOutputSynchronizerDeleg
                     setup["exposure"] = manual
                 }
                 if verified {
+                    if exposurePolicy == .automatic {
+                        let highRate = fineDetail || appleLog
+                        handheldSettings["fine_detail_encoding"] = highRate
+                        handheldSettings["video_bits_per_pixel_frame"] = highRate ? 0.32 : 0.25
+                        handheldSettings["video_bitrate_bps"] = RGBDRecordingWriter.videoBitrate(
+                            width: format.width, height: format.height, fps: fps, fineDetail: highRate)
+                    }
+                    if requested != nil {
+                        gain = CaptureLight.Gain(initialISO: Double(device.iso))
+                        lockedDuration = device.exposureDuration
+                        locks["exposure_scope"] = "verified_initial_exposure_motion_shutter_bounded_gain"
+                    }
+                    cameraSetup["torch_on"] = device.isTorchActive
+                    focusReference = focus.range?.focusMetres ?? (focus.metadata["measured_distance_m"] as? Double)
                     feedback?.setLockedFocusRange(focus.range)
                     setup["focus"] = focus.metadata
                 } else {

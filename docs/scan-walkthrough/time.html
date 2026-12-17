@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ScanForge · Recording walkthrough</title><link rel="stylesheet" href="theme.css">
+<style>
+:root{--prep: var(--chart-5); --feat: var(--chart-1); --solve: var(--chart-3); --stereo: var(--chart-2); --shape: var(--chart-4);}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-sans);color:var(--foreground);font-size:13px;line-height:1.4}
+h2{font-size:15px;margin:0 0 2px;font-weight:650}
+.sub{color:var(--muted-foreground);font-size:12px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;margin:10px 0 4px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+.t{font-weight:650;font-size:13.5px;margin:0 0 6px}
+.card p{margin:6px 0 0;font-size:12px;color:var(--muted-foreground)}
+.card b{color:var(--foreground)}
+.eq{font-family:var(--font-mono);font-size:12px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0}
+.eq .box{border:1px solid var(--border);border-radius:6px;padding:2px 7px;background:var(--background)}
+.res{font-family:var(--font-mono);font-size:22px;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{padding:5px 4px;border-bottom:1px solid var(--border);text-align:right}
+th{font-weight:600;color:var(--muted-foreground);font-size:11px}
+td:first-child,th:first-child{text-align:left}
+td{font-family:var(--font-mono)}
+td:first-child{font-family:var(--font-sans)}
+#tip{position:fixed;pointer-events:none;background:var(--popover);color:var(--popover-foreground);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;display:none;z-index:9}
+@media (max-width:520px){.grid{grid-template-columns:1fr}}
+</style></head><body>
+<header><nav aria-label="Walkthrough"><a href="flow.html">Pipeline</a><a href="scan3d.html">3D tour</a><a href="time.html">Timings</a></nav>
+<h1>How ScanForge built the December 13 scans</h1>
+<p>Historical replay · The diagrams and timings show the original recordings. The duck illustrates the stages with fewer cameras and a coarser grid. The numbers in the 3D voxel display describe the illustration.</p>
+<details open><summary>What changed in the current pipeline</summary>
+<p>Capture adapts focus and exposure during recording. The PC uses quality measurements and object masks to pick frames. Both modes now try object features and anchor pairs first. For a stationary scan, the gyro checks the result. An unstable scale or a failed reconstruction can trigger a second solve using the room.</p>
+<p>The accelerated Windows build runs feature extraction, matching and stereo on the GPU. Stereo chooses partners by viewing direction. Consistent depth can carve into the outline without a final outline restore. The exported size still comes from sensor measurements.</p></details></header>
+<h2>4 · Where your 65-second recordings spend their time</h2>
+<div class="sub">Measured on the PC (RTX 5080). The darker bars show stock COLMAP. The lighter bars show the accelerated replay with the original camera strategy. Both include the recorded preparation time.</div>
+<div class="legend">
+  <span><i style="background:var(--prep)"></i>Prepare: ingest, segment, dataset</span>
+  <span><i style="background:var(--feat)"></i>Features &amp; matches</span>
+  <span><i style="background:var(--solve)"></i>Solve cameras</span>
+  <span><i style="background:var(--stereo)"></i>Stereo depth</span>
+  <span><i style="background:var(--shape)"></i>Shape &amp; export</span>
+</div>
+<svg id="bars" width="100%" height="270" viewBox="0 0 712 270"></svg>
+
+<div class="grid">
+  <div class="card">
+    <div class="t">Why standing takes longer: matching</div>
+    <div class="eq"><span class="box">16,124 pairs</span>×<span class="box">~3,900 features each side</span>=<span class="res" style="color:var(--feat)">23.0 min</span></div>
+    <div class="eq"><span class="box">47,060 pairs</span>×<span class="box">~350 features each side</span>=<span class="res" style="color:var(--feat)">6.9 min</span></div>
+    <p>In hand matched <b>3× more pairs</b> (the anchor try plus the all-pairs retry) yet took a third of the time: a standing pair cost <b>~85 ms</b>, an in-hand pair <b>~9 ms</b>. The room’s table, floor and walls supply the 11× extra features.</p>
+  </div>
+  <div class="card">
+    <div class="t">Why stereo shrinks to seconds</div>
+    <div class="eq"><span class="box">120 views</span>·<span class="box">2 passes</span>: <span class="res" style="color:var(--stereo)">7.2 min → 14 s</span></div>
+    <p>Same views, resolution and iterations: the accelerated PatchMatch is <b>27–31× faster</b>. With the original cameras it gave <b>byte-identical</b> GLB/STL/PLY on both scans.</p>
+    <p>After that, <b>matching</b> (standing) and <b>solving cameras</b> (in hand: 3 mapper runs, slower on the new build) are what is left to attack.</p>
+  </div>
+</div>
+
+<div class="card" style="margin-top:10px">
+  <div class="t">Result against the printed CAD part (original server)</div>
+  <table>
+    <tr><th></th><th>Views used</th><th>Directions seen</th><th>Within 1 mm</th><th>Within 2 mm</th><th>LiDAR vs model</th></tr>
+    <tr><td>Standing</td><td>299 / 299</td><td>59 %</td><td>68.2 %</td><td>90.4 %</td><td>3.3 mm</td></tr>
+    <tr><td>In hand</td><td>268 / 299</td><td>84 %</td><td>60.4 %</td><td>86.0 %</td><td>3.1 mm</td></tr>
+  </table>
+  <p>“Within 1 mm” = F-score at 1 mm: how much of the model and the CAD lie within 1 mm of each other. Standing is sharper where it looks; in hand sees more of the object.</p>
+</div>
+<div id="tip"></div>
+<script>
+const NS='http://www.w3.org/2000/svg';
+function el(p,t,a){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);p.appendChild(e);return e}
+const stages=[['prep','Prepare'],['feat','Features & matches'],['solve','Solve cameras'],['stereo','Stereo depth'],['shape','Shape & export']];
+// seconds: prep=ingest+seg+obs, feat=features+matching, solve=mapping, stereo=depth, shape=prior+other
+const rows=[
+ {name:'Standing',sub:'stock',d:{prep:110.98+203.45+46.28,feat:31.3+1378.6,solve:484.0,stereo:434.4,shape:138.9+106.69}},
+ {name:'',sub:'accelerated',d:{prep:110.98+203.45+46.28,feat:13.9+529.7,solve:453.3,stereo:14.4,shape:124.32+109.27},light:1},
+ {name:'In hand',sub:'stock',d:{prep:126.72+191.67+50.55,feat:17.6+416.0,solve:225.3,stereo:397.5,shape:119.36+90.41}},
+ {name:'',sub:'accelerated',d:{prep:126.72+191.67+50.55,feat:15.7+48.3,solve:525.9,stereo:14.9,shape:136.62+116.53},light:1},
+];
+const s=document.getElementById('bars'),tip=document.getElementById('tip');
+const X0=92,W=560,max=3000,sc=W/max;
+const fmt=v=>{v=Math.round(v);return v>=60?`${Math.floor(v/60)}m ${String(v%60).padStart(2,'0')}s`:`${v}s`};
+for(let m=0;m<=50;m+=10){const x=X0+m*60*sc;
+ el(s,'line',{x1:x,y1:6,x2:x,y2:236,stroke:'var(--border)','stroke-dasharray':m?'2 3':''});
+ const t=el(s,'text',{x,y:252,'font-size':10.5,fill:'var(--muted-foreground)','text-anchor':'middle'});t.textContent=m+' min';}
+let y=14;
+rows.forEach((r,i)=>{
+ if(i===2)y+=22;
+ const h=r.light?30:36;
+ if(r.name){const t=el(s,'text',{x:0,y:y+15,'font-size':12.5,'font-weight':650,fill:'var(--foreground)'});t.textContent=r.name;}
+ const st=el(s,'text',{x:0,y:y+(r.name?30:19),'font-size':10.5,fill:'var(--muted-foreground)'});st.textContent=r.sub;
+ let x=X0,tot=0;
+ stages.forEach(([k,lab])=>{const v=r.d[k];tot+=v;const w=v*sc;
+  const rc=el(s,'rect',{x,y,width:Math.max(w-1.5,1),height:h,rx:3,fill:`var(--${k})`,opacity:r.light?.5:1});
+  rc.addEventListener('mousemove',e=>{tip.style.display='block';tip.style.left=(e.clientX+12)+'px';tip.style.top=(e.clientY+12)+'px';tip.textContent=`${lab}: ${fmt(v)}`});
+  rc.addEventListener('mouseleave',()=>tip.style.display='none');
+  if(w>34){const t=el(s,'text',{x:x+w/2,y:y+h/2+4,'font-size':10.5,'text-anchor':'middle',fill:'var(--background)','font-weight':600,'pointer-events':'none'});t.textContent=fmt(v).replace(/ \d+s$/,'m').replace(/m 0?/,'m ');t.textContent=v>=60?Math.round(v/60)+'m':Math.round(v)+'s';}
+  x+=w;});
+ const t=el(s,'text',{x:x+6,y:y+h/2+4,'font-size':12,'font-weight':700,fill:'var(--foreground)','font-family':'var(--font-mono)'});t.textContent=fmt(tot);
+ y+=h+8;
+});
+</script>
+</body></html>
