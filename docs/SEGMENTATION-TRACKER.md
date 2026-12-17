@@ -441,8 +441,10 @@ two runs give byte-identical labels, so every change below was required to keep 
   handed to the video session's feature cache (`TrackerModels.prepare`).
 - Labels, thumbnails and review images are written by a thread pool while the GPU tracks later frames. A frame is
   handed over once its row can no longer change (it is not waiting in an entry confirmation).
-- `labels.widen_uncertain` computes its distance transforms on the object's box grown by the band (identical
-  result, checked on 1,320 masks).
+- Frames the driver will not give SAM (excluded, or unobservable and untapped) are not encoded ahead.
+- Not adopted: `labels.widen_uncertain` on a crop around the object. OpenCV's precise distance transform differs in
+  the last float bit with the image width, which flipped 8-12 band pixels at fractional band widths (review, GPT);
+  with publishing hidden behind tracking the full-frame transform costs nothing on the critical path.
 - The image model shares the video model's weights (all 741 are present there with identical values).
 - Not adopted: cuDNN attention forced on (7 % faster, changes every label file).
 

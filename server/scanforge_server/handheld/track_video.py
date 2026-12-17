@@ -833,8 +833,15 @@ def run_tracker(job_dir, request, models):
     def load(i, ahead=False):
         rgb = image(i)
         # The next frame's encoder features are computed here, in the prefetch thread, while the
-        # driver is still on the current frame (TrackerModels.prepare: bit-identical results).
-        return rgb, depth_of(i), (prepare(rgb) if ahead and prepare is not None else None)
+        # driver is still on the current frame (TrackerModels.prepare: bit-identical results). Frames
+        # the driver will not give SAM (excluded, or unobservable and untapped) are not encoded.
+        prepared = None
+        if ahead and prepare is not None and not excluded(ids[i], corrections):
+            tapped = i == start_index or str(ids[i]) in corrections.get('points', {})
+            view, _ = cues.observability(cv2.cvtColor(cues.shrink(rgb, size), cv2.COLOR_RGB2GRAY), cfg)
+            if view == 'ok' or tapped:
+                prepared = prepare(rgb)
+        return rgb, depth_of(i), prepared
 
     detector = {'calls': 0, 'by_trigger': Counter(), 'frames': []}
 
