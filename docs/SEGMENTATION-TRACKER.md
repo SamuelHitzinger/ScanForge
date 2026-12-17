@@ -425,3 +425,53 @@ test of the hand *evidence* (`cues.hand_evidence`), so on recordings whose hand 
 (setdown, release_recontact, support_contact, underside, and the regression suite's turn_a) the hand is never
 detected and ends up as background. That is a property of the test renders (real hands pass: the in-hand ducks
 have a hand label in 238 of 238 and 197 of 240 frames); it is left as it is.
+
+## Speed without changing a pixel (2026-12-17)
+
+Profile on 300 real frames of the Dec 13 in-hand scan (RTX 5080, bf16, idle GPU), 102-105 ms per frame:
+image encoder 45 ms (compute-bound: batches of 1 to 16 frames all cost 44-47 ms a frame), memory attention
+24 ms (cross-attention, 4096 queries against 28,736 memory tokens at width 256; the memory-efficient SDPA kernel
+is the fastest one available here: math 8.0, plain matmul 5.0 against 4.2 ms a call; flash and cuDNN do not run
+at this shape in the Windows build), mask decoder, memory encoder and preprocessing ~10 ms, the driver's CPU cues
+~21 ms. Writing labels, thumbnails and review images added ~30 s per 1,200 frames. The tracker is deterministic:
+two runs give byte-identical labels, so every change below was required to keep every output byte.
+
+- The next frame's encoder features are computed in the prefetch thread on a second CUDA stream (same batch-1
+  kernels; the encoder depends on the pixels alone) while the driver still judges the current frame, and are
+  handed to the video session's feature cache (`TrackerModels.prepare`).
+- Labels, thumbnails and review images are written by a thread pool while the GPU tracks later frames. A frame is
+  handed over once its row can no longer change (it is not waiting in an entry confirmation).
+- `labels.widen_uncertain` computes its distance transforms on the object's box grown by the band (identical
+  result, checked on 1,320 masks).
+- The image model shares the video model's weights (all 741 are present there with identical values).
+- Not adopted: cuDNN attention forced on (7 % faster, changes every label file).
+
+Checked byte for byte (every file in the staging directory, and the report minus timings) against the previous
+code on five slices: both Dec 13 scans (300 frames each) and three November jobs (260, 200, 400 frames) that
+cover a backward pass of up to 157 frames, 54 conditioned frames, 31 re-seed attempts, a prior re-prompt, lost and
+uncertain frames and 20 hand-detector calls. In-hand slice on an idle GPU: 104 -> 75 ms per frame, 39.7 -> 25.2 s
+for the run, peak VRAM 3.10 -> 2.78 GB. Expected on a full 1,200-frame scan: ~3.3 -> ~2 min for the stage.
+
+## Smaller models, and what a phone can use (2026-12-17)
+
+Measured inside this tracker (same guards, colour model, hand gating) against the Large tracker's labels, on the
+five slices above. Large is not ground truth; frames where they disagree most were inspected by eye.
+
+| model | easy slices (Dec 13), object IoU mean | hard slices a / b / c, mean (frames < 0.8) |
+|---|---|---|
+| SAM 2.1 base+ | 0.995 | 0.972 (4) / 0.988 (0) / 0.903 (31) |
+| SAM 2.1 small | 0.994 | collapses on a (lost from the seed) / 0.985 (0) / 0.917 (34) |
+| SAM 2.1 tiny | 0.995 | 0.973 (4) / 0.958 (0) / 0.946 (12) |
+| EdgeTAM | 0.994 | collapses on a / 0.940 (0) / 0.926 (21) |
+
+Slice a is the near-miss seed recording (a tap 5 px beside the toy); slice c has a textured checkerboard behind the
+object, where the small models' masks are holey and spill onto the board (Large's are clean). So no smaller model
+alone keeps the Large tracker's masks on hard footage.
+
+A hybrid does: the small model's tracked mask as the prompt (box, interior point, hand as a negative point) for
+SAM 2.1-L's **image** head, frame by frame. Its agreement with the Large tracker equals that of the same image
+head prompted from Large's own masks (slice c: 0.985 mean, minimum 0.91, for tiny, EdgeTAM, base+ and the Large
+control alike; slice a with tiny 0.995; slice b with EdgeTAM 0.989; no frame below 0.8). For a phone this means:
+track identity with a small model during the recording, then re-cut the frames reconstruction uses (~300) with the
+Large image model. Apple publishes Core ML packages of SAM 2.1 Large's image model (`apple/coreml-sam2.1-large`);
+its time on the phone is not measured. Scripts and results: `ScanForgeServer/data/experiments/seg-speed-20261217/`.
