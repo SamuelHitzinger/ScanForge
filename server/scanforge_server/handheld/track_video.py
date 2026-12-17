@@ -1020,13 +1020,22 @@ def run_tracker(job_dir, request, models):
     ready, done, published = queue.Queue(), deque(), {}
     publisher_error = []
 
+    ended = threading.Event()   # the publisher has read the end marker
+
+    def items():
+        while (item := ready.get()) is not None:
+            yield item
+        ended.set()
+
     def publisher():
         try:
-            for i, row, review in ordered_map(lambda item: (item[0], *publish(item)), iter(ready.get, None)):
+            for i, row, review in ordered_map(lambda item: (item[0], *publish(item)), items()):
                 published[i] = (row, review)
         except BaseException as exc:   # re-raised on the tracking thread
             publisher_error.append(exc)
-            while ready.get() is not None:   # drain so the tracking thread never blocks
+            # Drain up to the end marker so the tracking thread's join returns; ordered_map may already
+            # have read it (a failure among the last frames in flight), and then nothing is left to read.
+            while not ended.is_set() and ready.get() is not None:
                 pass
     overlap = not cfg['refine_working_masks']
     publisher_thread = threading.Thread(target=publisher, name='publish-labels', daemon=True) if overlap else None
@@ -1035,6 +1044,8 @@ def run_tracker(job_dir, request, models):
 
     def release(waiting=()):
         """Hand every finished frame, except those still waiting for an entry confirmation, to the publisher."""
+        if publisher_error:
+            raise publisher_error[0]   # a frame could not be published: stop tracking now
         held = {e['fid'] for e in waiting}
         while overlap and done and done[0] not in held:
             fid = done.popleft()

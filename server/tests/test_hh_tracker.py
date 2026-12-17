@@ -561,3 +561,29 @@ def test_a_newly_seen_differently_lit_side_is_not_a_colour_failure():
     sheet = np.zeros_like(body)
     sheet[0:30, 0:100] = True
     assert Guard(cfg).judge(sheet, 3., ratio_model.log_ratio(image), np.zeros_like(body), 0.)[1] == 'colour'
+
+
+def test_a_publish_failure_raises_instead_of_hanging(tmp_path, monkeypatch):
+    """Labels are written while tracking continues; a frame that cannot be written (full disk) must stop the run
+    with its error, also when it is among the last frames still in flight after the end of the queue."""
+    import threading
+    from scanforge_server.handheld import track_video
+    original = track_video.labels.save
+    for bad in range(5):
+        req, image, whole = duck_job(tmp_path / str(bad))
+        def save(path, value, bad=bad):
+            if path.name == f'f_{bad:06d}.png' and 'labels_track' in path.parts:
+                raise OSError('disk full')
+            return original(path, value)
+        monkeypatch.setattr(track_video.labels, 'save', save)
+        outcome = []
+        def run():
+            try:
+                run_tracker(tmp_path / str(bad), req, FakeTracker(image, whole))
+            except OSError as exc:
+                outcome.append(str(exc))
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(30)
+        assert not worker.is_alive(), f'hung on frame {bad}'
+        assert outcome == ['disk full']
