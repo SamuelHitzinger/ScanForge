@@ -3,6 +3,7 @@
 from __future__ import annotations
 from collections import Counter
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -390,11 +391,16 @@ def st_observations(ctx):
             payload = point_payload(depth, label, label_K, camera, image, image_K, spaces, fid)
             payload["focus_confident_machine"] = (payload["labels"] == 1) & confident
             name = f"f_{fid:06d}.npz"
-            np.savez_compressed(staging / name, **payload)
+            # Compressed in memory, then written once: the hash and size come from the same bytes the file
+            # holds (zipfile writes a BytesIO exactly as a file), so the file is not read back to hash it.
+            buffer = io.BytesIO()
+            np.savez_compressed(buffer, **payload)
+            data = buffer.getvalue()
+            (staging / name).write_bytes(data)
             row["points"] = {
                 "path": f"prepared/{dataset_revision}/{name}",
-                "sha256": sha256(staging / name),
-                "bytes": (staging / name).stat().st_size,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "bytes": len(data),
                 "count": len(payload["points_camera_m"]),
                 "object_count": int(payload["focus_confident_machine"].sum()),
                 "rgb_preview_source": color_ref,
@@ -425,7 +431,10 @@ def st_observations(ctx):
         refinement = refine_frames.refine(root, staging, target, changes.values(), table, ingest, directory,
                                            statuses, spaces, ctx.cancel, provenance=ctx.provenance)
         total = max(1, len(catalog["frames"]))
-        for index, row in enumerate(ordered_map(build, catalog["frames"], cancel=ctx.cancel)):
+        # Nearly all of build is zlib compression, which releases the GIL: use every logical core but one
+        # (the default pool stops at 8). Rows come back in input order, so the output is unchanged.
+        workers = max(1, min(16, (os.cpu_count() or 2) - 1))
+        for index, row in enumerate(ordered_map(build, catalog["frames"], workers=workers, cancel=ctx.cancel)):
             frames.append(row)
             ctx.progress((index + 1) / total, "Categorizing segmented scan data")
         manifest = {
