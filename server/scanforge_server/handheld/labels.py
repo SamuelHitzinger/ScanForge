@@ -179,8 +179,21 @@ def widen_uncertain(labels, px: float) -> np.ndarray:
     obj = labels == OBJECT
     if px <= 0 or not obj.any() or obj.all():
         return out
-    to_boundary = np.where(obj, _distance_to(~obj), _distance_to(obj))
-    out[(to_boundary <= px) & (labels != OCCLUDER)] = UNCERTAIN
+    # Only pixels within ``px`` of the object can change, so the distances are computed on the object's
+    # box grown by more than ``px`` (clipped to the image): every object pixel lies inside it, and a pixel
+    # within ``px`` of the boundary has its nearest pixel of the other kind inside it too. The result is
+    # identical to the full-frame transform at a fraction of its cost.
+    ys, xs = np.nonzero(obj.any(1))[0], np.nonzero(obj.any(0))[0]
+    pad = int(np.ceil(px)) + 2
+    y0, y1 = max(0, ys[0] - pad), min(obj.shape[0], ys[-1] + pad + 1)
+    x0, x1 = max(0, xs[0] - pad), min(obj.shape[1], xs[-1] + pad + 1)
+    crop = obj[y0:y1, x0:x1]
+    if crop.all():
+        to_boundary = _distance_to(~crop)
+    else:
+        to_boundary = np.where(crop, _distance_to(~crop), _distance_to(crop))
+    region = out[y0:y1, x0:x1]
+    region[(to_boundary <= px) & (labels[y0:y1, x0:x1] != OCCLUDER)] = UNCERTAIN
     return out
 
 

@@ -505,6 +505,18 @@ class TrackerModels:
         self.video = Sam2VideoModel.from_pretrained(SAM_ID, **kw(SAM_ID), dtype=self.dtype).to(self.device).eval()
         self.iproc = Sam2Processor.from_pretrained(SAM_ID, **kw(SAM_ID))
         self.sam = Sam2Model.from_pretrained(SAM_ID, **kw(SAM_ID), dtype=self.dtype).to(self.device).eval()
+        # The image model is a subset of the video checkpoint: every one of its weights is also in the video
+        # model, with the same values. Share those tensors (its own forward code stays) instead of holding a
+        # second copy on the GPU; a weight that differed in any way would keep its own copy.
+        shared = dict(self.video.named_parameters())
+        with torch.no_grad():
+            for name, weight in self.sam.named_parameters():
+                twin = shared.get(name)
+                if (twin is not None and twin.shape == weight.shape and twin.dtype == weight.dtype
+                        and torch.equal(twin, weight)):
+                    weight.data = twin.data
+        if self.device == 'cuda':
+            torch.cuda.empty_cache()
         self.gproc = AutoProcessor.from_pretrained(GDINO_ID, **kw(GDINO_ID))
         # GDINO's deformable attention remains float32.
         self.gdino = AutoModelForZeroShotObjectDetection.from_pretrained(GDINO_ID, **kw(GDINO_ID)).to(self.device).eval()
@@ -560,12 +572,49 @@ class TrackerModels:
         self.vproc.add_inputs_to_inference_session(session, frame_idx=index, obj_ids=ids,
                                                   input_masks=[masks[k] for k in ids], original_size=image_size)
 
-    def propagate(self, session, image, index):
+    def prepare(self, image):
+        """A frame's model input and image-encoder features, computed ahead of its turn (call it from the
+        prefetch thread). The encoder output depends on the pixels alone, so it can run while the driver is
+        still judging the previous frame; it runs on its own CUDA stream with the same batch-1 kernels as
+        inside the video model, so the features, and every mask after them, are bit-identical. Returns
+        (frame, features, event); ``propagate`` waits for the event on the GPU, not on the CPU."""
+        torch = self.torch
+        if self.device != 'cuda':
+            return None
+        stream = getattr(self, '_side_stream', None)
+        if stream is None:
+            stream = self._side_stream = torch.cuda.Stream()
+            stream.wait_stream(torch.cuda.current_stream())   # the weights were loaded on the default stream
+        with torch.inference_mode(), torch.cuda.stream(stream):
+            frame = self.vproc(images=Image.fromarray(image), device=self.device, return_tensors='pt').pixel_values[0]
+            frame = frame.to(self.device, self.dtype)
+            features = self.video.get_image_features(frame.unsqueeze(0), return_dict=True)
+            features = {'vision_feats': features.fpn_hidden_states, 'vision_pos_embeds': features.fpn_position_encoding}
+            event = torch.cuda.Event()
+            event.record(stream)
+        return frame, features, event
+
+    def propagate(self, session, image, index, prepared=None):
         """(object mask, hand mask or None, object-presence logit) for the next frame. The hand is
-        None unless SAM still finds it present: a hand that left the view is no occluder."""
-        frame = self.vproc(images=Image.fromarray(image), device=self.device, return_tensors='pt').pixel_values[0]
+        None unless SAM still finds it present: a hand that left the view is no occluder.
+        ``prepared``: this frame's ``prepare`` result (features computed ahead), or None."""
+        if prepared is not None:
+            frame, features, event = prepared
+            current = self.torch.cuda.current_stream()
+            current.wait_event(event)
+            # Made on the side stream, used on this one: the allocator must not reuse them early.
+            frame.record_stream(current)
+            for tensors in features.values():
+                for tensor in tensors:
+                    tensor.record_stream(current)
+            # The session keeps only this frame's features (as its own cache of size 1 does); the
+            # image head's embeddings() reads them from here.
+            session.cache._vision_features = {index: features}
+        else:
+            frame = self.vproc(images=Image.fromarray(image), device=self.device, return_tensors='pt').pixel_values[0]
+            frame = frame.to(self.device, self.dtype)
         with self.torch.inference_mode():
-            out = self.video(inference_session=session, frame_idx=index, frame=frame.to(self.device, self.dtype),
+            out = self.video(inference_session=session, frame_idx=index, frame=frame,
                              reverse=session._hh_reverse)
         session._hh_frame = (index, frame)
         masks = self.vproc.post_process_masks([out.pred_masks.float()], original_sizes=[image.shape[:2]])[0]
@@ -779,8 +828,13 @@ def run_tracker(job_dir, request, models):
             return {'depth': d['depth'], 'valid': d['valid'],
                     'timing_uncertainty_s': float(d['t_unc_ms']) / 1000 if 't_unc_ms' in d else 0.}
 
-    def load(i):
-        return image(i), depth_of(i)
+    prepare = getattr(models, 'prepare', None)
+
+    def load(i, ahead=False):
+        rgb = image(i)
+        # The next frame's encoder features are computed here, in the prefetch thread, while the
+        # driver is still on the current frame (TrackerModels.prepare: bit-identical results).
+        return rgb, depth_of(i), (prepare(rgb) if ahead and prepare is not None else None)
 
     detector = {'calls': 0, 'by_trigger': Counter(), 'frames': []}
 
@@ -902,7 +956,7 @@ def run_tracker(job_dir, request, models):
                              'tap the object on another frame')
         start_index = min(allowed, key=lambda i: (abs(i - seed_index), i))
         warnings.append(f'The seed frame was excluded; frame {ids[start_index]} anchors the target instead.')
-    seed_rgb, seed_depth = load(start_index)
+    seed_rgb, seed_depth, _ = load(start_index)
     full_shape = seed_rgb.shape[:2]
     size = cues.work_size(full_shape, cfg['work_side'])
     scale = size[0] / full_shape[1]
@@ -918,6 +972,74 @@ def run_tracker(job_dir, request, models):
     if seed_obj is None:
         raise ValueError('The seed tap does not resolve to an object; tap the object again')
     seed_small = small(seed_obj)
+    index_of = {fid: i for i, fid in enumerate(ids)}
+    spread = set(np.linspace(0, len(frames) - 1, min(cfg['review_spread_count'], len(frames)), dtype=int))
+    def publish(item):
+        """Labels, thumbnail and review image of one tracked frame; uses no model unless masks are refined."""
+        i, (frame, row) = item
+        review = None
+        fid = frame['id']
+        obj, hand, contested = raw[fid]
+        lab = labels.compose(obj, hand, contact_band_px=cfg['contact_band_px'], disagreement=contested)
+        if not hand.any():
+            lab = labels.widen_uncertain(lab, cfg['no_hand_band_px'])
+        row, lab = apply_review_corrections(row, lab, corrections)
+        row['bidirectional_checked'] = False
+        row['disagreement_px'] = None
+        labels.save(stage / f'labels_track/f_{fid:06d}.png', lab)
+        if frame.get('use', {}).get('pose'):
+            with Image.open(root / f'images/f_{fid:06d}.jpg') as im:
+                working = labels.resize_nearest(lab, im.size)
+                if cfg['refine_working_masks'] and reconstruction_usable(row):
+                    from . import refine_masks  # it imports this module
+                    refined, row['refine'] = refine_masks.working_labels(
+                        np.asarray(im.convert('RGB'))[..., ::-1], obj, hand, contested, models, cfg)
+                    working = working if refined is None else refined
+            labels.save(stage / f'labels/f_{fid:06d}.png', working)
+            row['working_label_counts'] = labels.label_counts(working)
+        rgb = image(i)
+        thumb = root / f'hh/seg/thumbs/f_{fid:06d}.jpg'
+        thumb.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(labels.overlay(rgb, lab, max_side=256)).save(thumb, quality=82)
+        # Confidently absent or unobservable frames need no look; an unexplained loss does.
+        confident_absence = (row['identity_status'] == 'lost' and not row.get('excluded')
+                             and not row.get('scores', {}).get('unexplained'))
+        kind = ('seed' if fid == int(seed['frame_id']) else 'anchor' if str(fid) in corrections.get('points', {}) else
+                'reacquire' if any(e['event'] == 'reacquired' and e['id'] == fid for e in events) else
+                'uncertain' if not reconstruction_usable(row) and not confident_absence else 'spread')
+        if (i in spread and not confident_absence) or kind != 'spread':
+            review = write_review_image(root, rgb, lab, frame, spaces, kind, request.get('camera_position', 'back'))
+        return row, review
+
+    # Labels, thumbnails and review images are written while the GPU tracks later frames: a frame is handed
+    # to the publisher once its row can no longer change (it is not waiting in an entry confirmation, which
+    # relabels the waiting frames). The files and rows are those of publishing everything at the end. With
+    # refined working masks the models run in publish, so it stays after tracking, on this thread.
+    import queue
+    import threading
+    ready, done, published = queue.Queue(), deque(), {}
+    publisher_error = []
+
+    def publisher():
+        try:
+            for i, row, review in ordered_map(lambda item: (item[0], *publish(item)), iter(ready.get, None)):
+                published[i] = (row, review)
+        except BaseException as exc:   # re-raised on the tracking thread
+            publisher_error.append(exc)
+            while ready.get() is not None:   # drain so the tracking thread never blocks
+                pass
+    overlap = not cfg['refine_working_masks']
+    publisher_thread = threading.Thread(target=publisher, name='publish-labels', daemon=True) if overlap else None
+    if publisher_thread is not None:
+        publisher_thread.start()
+
+    def release(waiting=()):
+        """Hand every finished frame, except those still waiting for an entry confirmation, to the publisher."""
+        held = {e['fid'] for e in waiting}
+        while overlap and done and done[0] not in held:
+            fid = done.popleft()
+            ready.put((index_of[fid], (frames[index_of[fid]], rows[fid])))
+
     step_count = 0
     accepted_areas = []
     pool = ThreadPoolExecutor(max_workers=1)
@@ -935,17 +1057,19 @@ def run_tracker(job_dir, request, models):
             backoff, occlusion_suspect = None, False
             tentative = []   # consecutive weak entries awaiting M-of-N confirmation
             last_seen = None  # the last accepted mask (small) and its position in this direction
-            pending = pool.submit(load, order[0])
+            pending = pool.submit(load, order[0], True)
             for position, i in enumerate(order):
                 began = time.perf_counter()
+                release(tentative)
                 fid, frame = ids[i], frames[i]
-                rgb, depth = pending.result()
-                pending = pool.submit(load, order[position + 1]) if position + 1 < len(order) else None
+                rgb, depth, prepared = pending.result()
+                pending = pool.submit(load, order[position + 1], True) if position + 1 < len(order) else None
                 if excluded(fid, corrections):
                     # Excluded or rejected frames never reach SAM memory, the colour model or the guards.
                     rows[fid] = {'id': fid, 'identity_status': 'lost', 'tracklet_id': None, 'candidate': None,
                                  'excluded': True, 'scores': {'reason': 'excluded_by_review'}}
                     raw[fid] = (np.zeros(full_shape, bool), np.zeros(full_shape, bool), None)
+                    done.append(fid)
                     previous, tentative = 'lost', []
                     continue
                 small_rgb = cues.shrink(rgb, size)
@@ -961,6 +1085,7 @@ def run_tracker(job_dir, request, models):
                     rows[fid] = {'id': fid, 'identity_status': 'lost', 'tracklet_id': None, 'candidate': None,
                                  'scores': {'reason': 'unobservable', 'view': view, **view_stats},
                                  'direction': 'backward' if reverse else 'forward'}
+                    done.append(fid)
                     timings.append(time.perf_counter() - began)
                     step_count += 1
                     progress(.9 * step_count / len(ids), f'Following target {step_count}/{len(ids)}: {view}')
@@ -1029,7 +1154,9 @@ def run_tracker(job_dir, request, models):
                     inputs[2] = hand_prompt
                 if inputs:
                     models.prompt(session, index, inputs, full_shape)
-                obj, hand, logit = models.propagate(session, rgb, index)
+                obj, hand, logit = (models.propagate(session, rgb, index, prepared) if prepared is not None
+                                    else models.propagate(session, rgb, index))
+                hand_absent = hand is None
                 hand = hand if hand is not None else np.zeros_like(obj)
                 # Pixels both objects claim are neither target nor hand: UNCERTAIN in the labels.
                 contested = obj & hand
@@ -1038,7 +1165,7 @@ def run_tracker(job_dir, request, models):
                     refined, _ = models.image_mask(rgb, points=[interior_point(obj)] + background_taps,
                                                    point_labels=[1] + [0] * len(background_taps))
                     obj = obj & refined
-                hand_small = small(hand)
+                hand_small = np.zeros((size[1], size[0]), bool) if hand_absent else small(hand)
                 coloured = ratio > cfg['colour_tau']
                 obj_small = small(obj)
                 presence_logit, reprompted, prompt_info = logit, False, None
@@ -1211,56 +1338,27 @@ def run_tracker(job_dir, request, models):
                              'candidate': 'anchor' if anchor else 'prior' if reprompted else 'propagation',
                              'scores': {**scores, 'reason': 'trusted_anchor' if anchor and status == 'tracking' else reason},
                              'direction': 'backward' if reverse else 'forward', 'sam_index': index}
+                done.append(fid)
                 timings.append(time.perf_counter() - began)
                 step_count += 1
                 progress(.9 * step_count / len(ids), f'Following target {step_count}/{len(ids)}: {status}')
+            release()   # this direction is over: an unconfirmed entry stays as it is
     finally:
         pool.shutdown(wait=True)
+        if publisher_thread is not None:
+            ready.put(None)
+            publisher_thread.join()
+    if publisher_error:
+        raise publisher_error[0]
     rows_list = [rows[fid] for fid in ids]
     if not hand_found:
         warnings.append('No hand was found. Object boundaries use a wider uncertain band; review hand/occluder pixels.')
     review_index = []
-    spread = set(np.linspace(0, len(frames) - 1, min(cfg['review_spread_count'], len(frames)), dtype=int))
-    def publish(item):
-        """Labels, thumbnail and review image of one tracked frame; uses no model unless masks are refined."""
-        i, (frame, row) = item
-        review = None
-        fid = frame['id']
-        obj, hand, contested = raw[fid]
-        lab = labels.compose(obj, hand, contact_band_px=cfg['contact_band_px'], disagreement=contested)
-        if not hand.any():
-            lab = labels.widen_uncertain(lab, cfg['no_hand_band_px'])
-        row, lab = apply_review_corrections(row, lab, corrections)
-        row['bidirectional_checked'] = False
-        row['disagreement_px'] = None
-        labels.save(stage / f'labels_track/f_{fid:06d}.png', lab)
-        if frame.get('use', {}).get('pose'):
-            with Image.open(root / f'images/f_{fid:06d}.jpg') as im:
-                working = labels.resize_nearest(lab, im.size)
-                if cfg['refine_working_masks'] and reconstruction_usable(row):
-                    from . import refine_masks  # it imports this module
-                    refined, row['refine'] = refine_masks.working_labels(
-                        np.asarray(im.convert('RGB'))[..., ::-1], obj, hand, contested, models, cfg)
-                    working = working if refined is None else refined
-            labels.save(stage / f'labels/f_{fid:06d}.png', working)
-            row['working_label_counts'] = labels.label_counts(working)
-        rgb = image(i)
-        thumb = root / f'hh/seg/thumbs/f_{fid:06d}.jpg'
-        thumb.parent.mkdir(parents=True, exist_ok=True)
-        Image.fromarray(labels.overlay(rgb, lab, max_side=256)).save(thumb, quality=82)
-        # Confidently absent or unobservable frames need no look; an unexplained loss does.
-        confident_absence = (row['identity_status'] == 'lost' and not row.get('excluded')
-                             and not row.get('scores', {}).get('unexplained'))
-        kind = ('seed' if fid == int(seed['frame_id']) else 'anchor' if str(fid) in corrections.get('points', {}) else
-                'reacquire' if any(e['event'] == 'reacquired' and e['id'] == fid for e in events) else
-                'uncertain' if not reconstruction_usable(row) and not confident_absence else 'spread')
-        if (i in spread and not confident_absence) or kind != 'spread':
-            review = write_review_image(root, rgb, lab, frame, spaces, kind, request.get('camera_position', 'back'))
-        return row, review
-
-    # Frames are independent here; with refinement the models run, which stay on this thread.
-    published = ordered_map(publish, enumerate(zip(frames, rows_list)), workers=1 if cfg['refine_working_masks'] else None)
-    for i, (row, review) in enumerate(published):
+    if not overlap:
+        # With refinement the models run in publish, which stay on this thread.
+        published = dict(enumerate(ordered_map(publish, enumerate(zip(frames, rows_list)), workers=1)))
+    for i in range(len(frames)):
+        row, review = published[i]
         rows_list[i] = row
         if review is not None:
             review_index.append(review)
