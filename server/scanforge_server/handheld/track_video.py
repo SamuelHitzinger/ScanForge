@@ -43,6 +43,7 @@ import gc
 import json
 from pathlib import Path
 import shutil
+import sys
 import time
 
 import cv2
@@ -702,6 +703,10 @@ class TrackerModels:
                 'model_load_seconds': self.load_seconds}
 
     def close(self):
+        side = getattr(self, '_side_stream', None)
+        if side is not None:
+            side.synchronize()   # work prepared ahead still reads the weights
+            self._side_stream = None
         for name in ('video', 'sam', 'gdino'):
             setattr(self, name, None)
         gc.collect()
@@ -1005,7 +1010,8 @@ def run_tracker(job_dir, request, models):
             labels.save(stage / f'labels/f_{fid:06d}.png', working)
             row['working_label_counts'] = labels.label_counts(working)
         rgb = image(i)
-        thumb = root / f'hh/seg/thumbs/f_{fid:06d}.jpg'
+        # Into the staging directory: the job's live thumbs/ and review/ change only once tracking succeeded.
+        thumb = stage / f'thumbs/f_{fid:06d}.jpg'
         thumb.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(labels.overlay(rgb, lab, max_side=256)).save(thumb, quality=82)
         # Confidently absent or unobservable frames need no look; an unexplained loss does.
@@ -1015,7 +1021,8 @@ def run_tracker(job_dir, request, models):
                 'reacquire' if any(e['event'] == 'reacquired' and e['id'] == fid for e in events) else
                 'uncertain' if not reconstruction_usable(row) and not confident_absence else 'spread')
         if (i in spread and not confident_absence) or kind != 'spread':
-            review = write_review_image(root, rgb, lab, frame, spaces, kind, request.get('camera_position', 'back'))
+            review = write_review_image(root, rgb, lab, frame, spaces, kind, request.get('camera_position', 'back'),
+                                        output_dir=stage / 'review')
         return row, review
 
     # Labels, thumbnails and review images are written while the GPU tracks later frames: a frame is handed
@@ -1028,6 +1035,7 @@ def run_tracker(job_dir, request, models):
     publisher_error = []
 
     ended = threading.Event()   # the publisher has read the end marker
+    abandon = threading.Event()  # tracking failed: publish nothing more
 
     def items():
         while (item := ready.get()) is not None:
@@ -1036,7 +1044,7 @@ def run_tracker(job_dir, request, models):
 
     def publisher():
         try:
-            for i, row, review in ordered_map(lambda item: (item[0], *publish(item)), items()):
+            for i, row, review in ordered_map(lambda item: (item[0], *publish(item)), items(), cancel=abandon):
                 published[i] = (row, review)
         except BaseException as exc:   # re-raised on the tracking thread
             publisher_error.append(exc)
@@ -1363,7 +1371,12 @@ def run_tracker(job_dir, request, models):
             release()   # this direction is over: an unconfirmed entry stays as it is
     finally:
         pool.shutdown(wait=True)
+        side = getattr(models, '_side_stream', None)
+        if side is not None:
+            side.synchronize()   # an encoder pass prepared ahead must end before the models can be released
         if publisher_thread is not None:
+            if sys.exc_info()[0] is not None:
+                abandon.set()
             ready.put(None)
             publisher_thread.join()
     if publisher_error:
@@ -1380,15 +1393,17 @@ def run_tracker(job_dir, request, models):
         rows_list[i] = row
         if review is not None:
             review_index.append(review)
-    atomic_json(root / 'hh/review/index.json', review_index)
     (stage / 'review').mkdir(exist_ok=True)
-    shutil.copy2(root / 'hh/review/index.json', stage / 'review/index.json')
+    (root / 'hh/review').mkdir(parents=True, exist_ok=True)
     for entry in review_index:
-        shutil.copy2(root / 'hh/review' / entry['image'], stage / 'review' / entry['image'])
+        shutil.copy2(stage / 'review' / entry['image'], root / 'hh/review' / entry['image'])
+    atomic_json(root / 'hh/review/index.json', review_index)
+    shutil.copy2(root / 'hh/review/index.json', stage / 'review/index.json')
     (stage / 'thumbs').mkdir(exist_ok=True)
+    (root / 'hh/seg/thumbs').mkdir(parents=True, exist_ok=True)
     for frame in frames:
         name = f'f_{frame["id"]:06d}.jpg'
-        shutil.copy2(root / 'hh/seg/thumbs' / name, stage / 'thumbs' / name)
+        shutil.copy2(stage / 'thumbs' / name, root / 'hh/seg/thumbs' / name)
     review_reasons = review_needs(rows_list, frames, cfg)
     if any(e['event'] == 'hand_inside_seed' for e in events):
         # Colour, depth and skin say "a distinct, skin-like part that stands out", not "a hand": a skin-coloured
